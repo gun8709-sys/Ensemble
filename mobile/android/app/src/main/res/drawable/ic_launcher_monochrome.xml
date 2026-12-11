@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- scripts/app-icon.mjs 가 만든다. 고칠 때는 그 파일을 고친다. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="54" android:translateY="57.2" android:scaleX="0.16" android:scaleY="0.16">
+        <path android:pathData="M-152 -26 C-168 -88 -158 -140 -134 -158 Q-122 -166 -110 -156 C-90 -140 -72 -126 -54 -112 Z M-138 -56 C-146 -96 -140 -126 -128 -138 Q-121 -142 -114 -136 C-102 -124 -90 -114 -80 -106 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <group android:scaleX="-1">
+            <path android:pathData="M-152 -26 C-168 -88 -158 -140 -134 -158 Q-122 -166 -110 -156 C-90 -140 -72 -126 -54 -112 Z M-138 -56 C-146 -96 -140 -126 -128 -138 Q-121 -142 -114 -136 C-102 -124 -90 -114 -80 -106 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        </group>
+        <path android:pathData="M-160 20 C-160 -78 -90 -128 0 -128 C90 -128 160 -78 160 20 C160 92 92 124 0 124 C-92 124 -160 92 -160 20 Z M-118.5 22 A56.5 56.5 0 1 0 -5.5 22 A56.5 56.5 0 1 0 -118.5 22 Z M-109.5 22 A47.5 47.5 0 1 0 -14.5 22 A47.5 47.5 0 1 0 -109.5 22 Z M-89 22 A27 31 0 1 0 -35 22 A27 31 0 1 0 -89 22 Z M-82 11 A10 10 0 1 0 -62 11 A10 10 0 1 0 -82 11 Z M5.5 22 A56.5 56.5 0 1 0 118.5 22 A56.5 56.5 0 1 0 5.5 22 Z M14.5 22 A47.5 47.5 0 1 0 109.5 22 A47.5 47.5 0 1 0 14.5 22 Z M35 22 A27 31 0 1 0 89 22 A27 31 0 1 0 35 22 Z M42 11 A10 10 0 1 0 62 11 A10 10 0 1 0 42 11 Z M-11 70 Q0 65 11 70 Q7 80 0 81 Q-7 80 -11 70 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+    </group>
+</vector>

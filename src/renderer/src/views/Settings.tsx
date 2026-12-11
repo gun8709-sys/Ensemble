@@ -1,0 +1,369 @@
+// 설정: AI 계정, 휴대폰 연결, 세션 정리·버스, 화면.
+
+import { motion } from 'motion/react';
+import { Check, CloudDownload, Eye, EyeOff, KeyRound, RotateCw, Monitor, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, Zap } from 'lucide-react';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
+import type { IMobileConnectStatus } from '@core/mobileConnect';
+import type { IPcUpdateStatus } from '@core/pcUpdate';
+import type { IStartupSettings } from '@shared/protocol';
+import { encodeQr } from '@core/qrCode';
+import { Tip } from '../components/Floating';
+import { confirmAction } from '../components/Prompt';
+import { Chip, EASE, IconButton, Segmented } from '../components/ui';
+import { openLoginGuide, ProviderDetail } from '../components/Usage';
+import { hub, mobile, native, transport, updater } from '../lib/engine';
+import { formatAgo, formatDuration } from '../lib/format';
+import { attempt, toast, useStore } from '../lib/store';
+import { GRADIENTS, setGradient, setTheme, ThemeChoice, useGradient, useTheme } from '../lib/theme';
+
+function Section({ icon: Icon, title, children, action }: { icon: typeof Sun; title: string; children: ReactNode; action?: ReactNode }) {
+	return (
+		<motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, ease: EASE }} className="rounded-2xl border border-line bg-panel p-4">
+			<div className="mb-3 flex items-center gap-2">
+				<Icon size={16} className="text-accent" />
+				<div className="flex-1 text-[13.5px] font-semibold">{title}</div>
+				{action}
+			</div>
+			{children}
+		</motion.section>
+	);
+}
+
+function Toggle({ on, onChange, label }: { on: boolean; onChange: (value: boolean) => void; label: string }) {
+	return (
+		<Tip label={label}>
+			<button type="button" role="switch" aria-checked={on} onClick={() => onChange(!on)} className={`relative h-5 w-9 rounded-full transition-colors duration-200 ${on ? 'bg-accent' : 'bg-line-strong'}`}>
+				<motion.span className="absolute top-0.5 h-4 w-4 rounded-full bg-white shadow" animate={{ left: on ? 18 : 2 }} transition={{ duration: 0.18, ease: EASE }} />
+			</button>
+		</Tip>
+	);
+}
+
+function Qr({ text }: { text: string }) {
+	const matrix = useMemo(() => encodeQr(text, 'M'), [text]);
+	const size = matrix.length;
+	return (
+		<svg viewBox={`-2 -2 ${size + 4} ${size + 4}`} className="h-48 w-48 rounded-xl bg-white p-1" shapeRendering="crispEdges">
+			{matrix.flatMap((row, y) => row.map((dark, x) => dark ? <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill="#111" /> : null))}
+		</svg>
+	);
+}
+
+function MobileSection() {
+	const status = useStore(state => state.mobile);
+	const [showSecret, setShowSecret] = useState(false);
+	const [relay, setRelay] = useState({ host: '', lanHost: '', port: '' });
+	useEffect(() => {
+		if (status) {
+			setRelay({ host: status.relay.host, lanHost: status.relay.lanHost, port: String(status.relay.port || '') });
+		}
+	}, [status?.relay.host, status?.relay.lanHost, status?.relay.port]);
+
+	if (!transport.local) {
+		return null;
+	}
+	const update = (work: Promise<IMobileConnectStatus>) => void attempt(work, '바꾸지 못했습니다');
+	return (
+		<Section icon={Smartphone} title="휴대폰 연결" action={status && <Toggle on={status.enabled} onChange={value => update(mobile.setEnabled(value))} label={status.enabled ? '휴대폰 연결 끄기' : '휴대폰 연결 켜기'} />}>
+			{!status ? <div className="text-[12px] text-faint">불러오는 중</div> : (
+				<div className="space-y-4 text-[12.5px]">
+					<div className="flex flex-wrap items-center gap-2">
+						<Chip tone={status.running ? 'ok' : status.enabled ? 'warn' : 'plain'}>{status.running ? '듣는 중' : status.enabled ? (status.error ? '다시 여는 중' : '여는 중') : '꺼짐'}</Chip>
+						<span className="text-muted">포트 {status.port}</span>
+						{status.addresses.map(address => <Chip key={address.host}><Wifi size={11} />{address.kind === 'tailscale' ? 'Tailscale' : '같은 Wi-Fi'} {address.host}</Chip>)}
+						{status.error && <span className="text-bad">{status.error}</span>}
+					</div>
+					{status.approval && (
+						<div className="flex items-center gap-3 rounded-xl bg-warn-soft p-3">
+							<div className="flex-1">
+								<div className="font-medium">{status.approval.device} 이(가) 연결을 청합니다</div>
+								<div className="text-muted">휴대폰에 뜬 확인 번호가 <span className="font-mono text-[15px] font-semibold text-fg">{status.approval.confirm}</span> 이면 허용하세요 ({status.approval.seconds}초)</div>
+							</div>
+							<button type="button" onClick={() => update(mobile.decidePairing(status.approval!.id, false))} className="h-8 rounded-lg px-3 text-muted hover:bg-sunken">거부</button>
+							<button type="button" onClick={() => update(mobile.decidePairing(status.approval!.id, true))} className="h-8 rounded-lg bg-accent px-3 font-medium text-white">허용</button>
+						</div>
+					)}
+					<div className="flex flex-wrap items-start gap-4">
+						{status.pairing ? (
+							<div className="flex items-center gap-4">
+								<Qr text={status.pairing.uri} />
+								<div className="space-y-1.5">
+									<div className="font-medium">휴대폰 앙상블 앱으로 QR 을 찍으세요</div>
+									<div className="text-muted">페어링 코드 <span className="font-mono text-[15px] font-semibold tracking-widest text-fg">{status.pairing.code}</span></div>
+									<div className="text-faint">{formatDuration(status.pairing.seconds * 1000)} 남음{status.pairing.viaRelay ? ' · 집 밖에서도 됩니다 (NAS 중계)' : ' · 같은 Wi-Fi 에서만'}</div>
+									<button type="button" onClick={() => update(mobile.cancelPairing())} className="h-7 rounded-lg px-2 text-muted hover:bg-sunken">그만두기</button>
+								</div>
+							</div>
+						) : (
+							<button type="button" disabled={!status.running} onClick={() => update(mobile.beginPairing())} className="h-8 rounded-lg bg-accent px-3 font-medium text-white disabled:opacity-50">새 휴대폰 연결</button>
+						)}
+					</div>
+					{status.devices.length > 0 && (
+						<div className="space-y-1">
+							<div className="text-[11.5px] font-medium text-faint">연결된 기기</div>
+							{status.devices.map(device => (
+								<div key={device.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-sunken">
+									<Smartphone size={14} className="text-muted" />
+									<span className="font-medium">{device.name}</span>
+									<Chip>{device.via === 'relay' ? 'NAS 중계' : '같은 망'}</Chip>
+									<span className="flex-1 text-faint">마지막 접속 {formatAgo(device.lastSeen)}</span>
+									<IconButton icon={Trash2} tone="danger" label="연결 끊기 (이 기기의 출입권을 버림)" onClick={() => void confirmAction('기기 연결 끊기', `${device.name} 의 연결을 끊을까요? 다시 쓰려면 새로 페어링해야 합니다.`, '끊기', true).then(ok => ok && update(mobile.revokeDevice(device.id)))} />
+								</div>
+							))}
+						</div>
+					)}
+					<div className="space-y-2 border-t border-line pt-3">
+						<div className="flex items-center gap-2">
+							<Radio size={14} className="text-muted" />
+							<span className="flex-1 font-medium">NAS 중계 (집 밖에서 연결)</span>
+							<Chip tone={status.relay.state === '연결됨' ? 'ok' : 'plain'}>{status.relay.state}</Chip>
+							<Toggle on={status.relay.enabled} onChange={value => update(mobile.configureRelay({ enabled: value }))} label={status.relay.enabled ? '중계 끄기' : '중계 켜기'} />
+						</div>
+						{status.relay.error && <div className="text-bad">{status.relay.error}</div>}
+						<div className="grid grid-cols-[1fr_1fr_90px] gap-2">
+							<input value={relay.host} onChange={event => setRelay({ ...relay, host: event.target.value })} placeholder="밖에서 쓰는 주소 (DDNS)" className="h-8 rounded-lg border border-line bg-sunken px-2 outline-none focus:border-accent" />
+							<input value={relay.lanHost} onChange={event => setRelay({ ...relay, lanHost: event.target.value })} placeholder="NAS 내부 주소" className="h-8 rounded-lg border border-line bg-sunken px-2 outline-none focus:border-accent" />
+							<input value={relay.port} onChange={event => setRelay({ ...relay, port: event.target.value.replace(/\D/g, '') })} placeholder="포트" className="h-8 rounded-lg border border-line bg-sunken px-2 outline-none focus:border-accent" />
+						</div>
+						<div className="flex items-center gap-2">
+							<span className="text-muted">비밀키</span>
+							<span className="selectable flex-1 truncate font-mono text-[11.5px]">{showSecret ? status.relay.secret : '•'.repeat(24)}</span>
+							<IconButton icon={showSecret ? EyeOff : Eye} label={showSecret ? '비밀키 가리기' : '비밀키 보기 (NAS 에 옮겨 적을 때)'} onClick={() => setShowSecret(!showSecret)} />
+							<IconButton icon={KeyRound} label="비밀키 새로 만들기 (휴대폰은 같은 Wi-Fi 에서 한 번 다시 접속해야 함)" onClick={() => void confirmAction('비밀키 새로 만들기', '새 비밀키를 NAS 에 다시 적어야 하고, 휴대폰은 같은 Wi-Fi 에서 한 번 다시 접속해야 합니다.', '새로 만들기', true).then(ok => ok && update(mobile.configureRelay({ newSecret: true })))} />
+							<button type="button" onClick={() => update(mobile.configureRelay({ host: relay.host.trim(), lanHost: relay.lanHost.trim(), port: Number(relay.port) || undefined }))} className="h-8 rounded-lg bg-sunken px-3 hover:bg-line">저장</button>
+						</div>
+					</div>
+				</div>
+			)}
+		</Section>
+	);
+}
+
+const CLEANUP_OPTIONS = [
+	{ ms: 0, label: '정리 안 함' },
+	{ ms: 60 * 60 * 1000, label: '1시간' },
+	{ ms: 3 * 60 * 60 * 1000, label: '3시간' },
+	{ ms: 6 * 60 * 60 * 1000, label: '6시간' },
+	{ ms: 12 * 60 * 60 * 1000, label: '12시간' },
+	{ ms: 24 * 60 * 60 * 1000, label: '하루' },
+];
+
+/** Windows 시작 때 자동 실행·트레이 모드 (PC 창에서만). */
+function StartupSection() {
+	const [settings, setSettings] = useState<IStartupSettings | undefined>();
+	useEffect(() => {
+		void native?.getStartup().then(setSettings).catch(() => undefined);
+	}, []);
+	if (!settings || !native) {
+		return null;
+	}
+	const api = native;
+	const change = async (next: { autoStart?: boolean; trayMode?: boolean }, done: string) => {
+		const result = await attempt(api.setStartup(next), '바꾸지 못했습니다');
+		if (result) {
+			setSettings(result);
+			toast(done, 'ok');
+		}
+	};
+	return (
+		<Section icon={Power} title="시작과 트레이">
+			<div className="space-y-3 text-[12.5px]">
+				<div className="flex items-center gap-3">
+					<span className="flex-1">
+						Windows 시작 때 자동 실행 <span className="text-faint">(로그인하면 앙상블을 켬)</span>
+						{settings.blocked && <span className="ml-1 text-warn">작업 관리자 → 시작 앱에서 꺼져 있어 켜지지 않습니다</span>}
+					</span>
+					<Toggle on={settings.autoStart} onChange={value => void change({ autoStart: value }, value ? 'Windows 시작 때 앙상블을 켭니다' : '자동 실행을 껐습니다')} label={settings.autoStart ? '자동 실행 끄기' : '자동 실행 켜기'} />
+				</div>
+				<div className="flex items-center gap-3">
+					<span className="flex-1">트레이 모드 <span className="text-faint">(창을 닫아도 트레이에서 계속 돌고, 자동 실행 때는 창 없이 시작)</span></span>
+					<Toggle on={settings.trayMode} onChange={value => void change({ trayMode: value }, value ? '창을 닫으면 트레이로 숨깁니다' : '창을 닫으면 앙상블을 끝냅니다')} label={settings.trayMode ? '트레이 모드 끄기' : '트레이 모드 켜기'} />
+				</div>
+			</div>
+		</Section>
+	);
+}
+
+/** 빌드 번호(빌드 시각)를 사람이 읽는 날짜로. 0 이면 개발 실행. */
+function buildLabel(build: number): string {
+	return build ? new Date(build).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' 빌드' : '개발 실행';
+}
+
+/** 받아 둔 패치를 언제 어떻게 적용하는지. */
+function applyLine(apply: IPcUpdateStatus['apply']): string {
+	if (!apply || apply.mode === 'restart') {
+		return '앱 바깥 틀이 바뀌어 다시 시작해야 적용됩니다 (하던 대화는 그대로 남습니다)';
+	}
+	if (apply.requested) {
+		return '적용하는 중 · 창이 잠깐 새로 고쳐집니다';
+	}
+	return apply.busy
+		? `일하는 세션 ${apply.busy}개가 끝나면 저절로 적용합니다 (앙상블은 꺼지지 않습니다)`
+		: '곧 저절로 적용합니다 (앙상블은 꺼지지 않고 창만 잠깐 새로 고쳐집니다)';
+}
+
+/** PC 앱 업데이트: NAS·개발 폴더에서 받아 둔 패치를 끄지 않고 적용한다. 앱 바깥 틀이 바뀐 패치만 다시 시작한다. */
+function UpdateSection() {
+	const status = useStore(state => state.update);
+	const [checking, setChecking] = useState(false);
+	const [note, setNote] = useState<string | undefined>();
+	if (!status) {
+		return null;
+	}
+	const busy = checking || status.state === 'checking' || status.state === 'downloading';
+	const line = status.state === 'checking' ? 'NAS 에서 새 버전을 찾는 중'
+		: status.state === 'downloading' ? '새 버전을 받는 중'
+			: status.state === 'ready' ? undefined
+				: status.state === 'idle' ? (status.checkedAt ? `최신입니다 · ${formatAgo(status.checkedAt)} 확인` : '아직 확인하지 않았습니다')
+					: status.message ?? '';
+	return (
+		<Section icon={CloudDownload} title="앙상블 업데이트" action={
+			<IconButton icon={RefreshCw} label="NAS 에서 새 버전 확인" disabled={busy} className={busy ? '[&_svg]:animate-spin' : ''} onClick={async () => {
+				setChecking(true);
+				setNote(undefined);
+				const result = await attempt(updater.check(), '확인하지 못했습니다');
+				setChecking(false);
+				if (result?.message && result.state !== 'error' && result.state !== 'off') {
+					setNote(result.message);
+				}
+			}} />
+		}>
+			<div className="space-y-3 text-[12.5px]">
+				<div className="flex flex-wrap items-center gap-2">
+					<span className="text-muted">지금</span>
+					<span className="font-medium">{status.current.version}</span>
+					<span className="text-faint">{buildLabel(status.current.build)}</span>
+					{status.current.patched && <Chip tone="accent">패치</Chip>}
+				</div>
+				{status.ready ? (
+					<motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="flex items-center gap-3 rounded-xl p-3 grad-soft ring-1 ring-[color-mix(in_srgb,var(--g2)_25%,transparent)]">
+						<CloudDownload size={16} className="shrink-0 text-accent" />
+						<div className="min-w-0 flex-1">
+							<div className="font-medium">새 버전 {status.ready.version} 준비됨</div>
+							<div className="text-[11.5px] text-muted">{buildLabel(status.ready.build)} · {applyLine(status.apply)}</div>
+						</div>
+						{status.apply?.mode === 'hot' ? (
+							<Tip label={status.apply.busy ? `일하는 세션 ${status.apply.busy}개는 잠깐 끊겼다가 새 코드로 이어서 합니다` : '앙상블을 끄지 않고 지금 적용합니다 (창만 잠깐 새로 고쳐짐)'}>
+								<button type="button" disabled={status.apply.requested} onClick={() => void attempt(updater.apply(), '적용하지 못했습니다')} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-white shadow-sm hover:brightness-110 disabled:opacity-60">
+									<Zap size={13} />{status.apply.requested ? '적용하는 중' : '지금 적용'}
+								</button>
+							</Tip>
+						) : (
+							<button type="button" onClick={() => native?.restart()} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-white shadow-sm hover:brightness-110">
+								<RotateCw size={13} />다시 시작
+							</button>
+						)}
+					</motion.div>
+				) : (
+					<div className={status.state === 'error' ? 'text-bad' : status.state === 'off' ? 'text-warn' : 'text-muted'}>{line}</div>
+				)}
+				{note && <div className="text-[11.5px] text-faint">{note}</div>}
+			</div>
+		</Section>
+	);
+}
+
+/** 그라데이션 고르기: 견본을 누르면 앱 전체 색이 부드럽게 바뀐다. 이름은 풍선으로 보인다. */
+function GradientPicker() {
+	const current = useGradient();
+	return (
+		<div className="flex flex-wrap items-center gap-2">
+			{GRADIENTS.map(item => {
+				const active = item.id === current;
+				return (
+					<Tip key={item.id} label={item.label}>
+						<button
+							type="button"
+							data-gradient={item.id}
+							onClick={() => setGradient(item.id)}
+							aria-label={item.label}
+							aria-pressed={active}
+							className="relative h-9 w-14 rounded-xl transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0"
+							style={{ backgroundImage: 'var(--grad)', boxShadow: '0 6px 16px -8px var(--g1)' }}
+						>
+							{active && (
+								<motion.span layoutId="gradient-active" className="absolute -inset-[3px] rounded-[14px] ring-2 ring-fg/70" transition={{ duration: 0.25, ease: EASE }} />
+							)}
+							{active && <Check size={15} strokeWidth={3} className="absolute inset-0 m-auto text-white drop-shadow" />}
+						</button>
+					</Tip>
+				);
+			})}
+		</div>
+	);
+}
+
+export function SettingsView() {
+	const providers = useStore(state => state.providers);
+	const snapshot = useStore(state => state.snapshot);
+	const theme = useTheme();
+	const [checking, setChecking] = useState(false);
+	const bus = snapshot?.bus;
+
+	return (
+		<div className="h-full overflow-y-auto">
+			<div className="drag sticky top-0 z-10 flex h-12 items-center gap-2 bg-bg/80 px-6 backdrop-blur">
+				<SettingsIcon size={17} className="text-accent" /><span className="text-[15px] font-semibold">설정</span>
+			</div>
+			<div className="mx-auto max-w-3xl space-y-4 px-6 pb-10 pt-2">
+				<Section icon={KeyRound} title="AI 계정 · 남은 사용량" action={
+					<IconButton icon={RefreshCw} label="로그인과 사용량 다시 확인" className={checking ? '[&_svg]:animate-spin' : ''} onClick={async () => {
+						setChecking(true);
+						await attempt(hub.refreshProviders(), '확인하지 못했습니다');
+						setChecking(false);
+					}} />
+				}>
+					<div className="grid gap-3 md:grid-cols-2">
+						{providers.map(provider => (
+							<div key={provider.kind} className="rounded-xl border border-line p-3">
+								<ProviderDetail provider={provider} />
+								{(!provider.installed || provider.loggedIn === false) ? (
+									<button type="button" onClick={() => openLoginGuide(provider.kind)} className="mt-3 h-8 w-full rounded-lg bg-warn-soft text-[12.5px] font-medium text-warn hover:brightness-110">{provider.installed ? '로그인 안내 보기' : '설치 안내 보기'}</button>
+								) : (
+									<button type="button" onClick={() => openLoginGuide(provider.kind)} className="mt-2 text-[11.5px] text-faint hover:text-fg">다른 계정으로 다시 로그인</button>
+								)}
+							</div>
+						))}
+					</div>
+				</Section>
+
+				{transport.local && <UpdateSection />}
+
+				<MobileSection />
+
+				{transport.local && native && <StartupSection />}
+
+				<Section icon={Radio} title="세션">
+					<div className="space-y-3 text-[12.5px]">
+						<div className="flex items-center gap-3">
+							<span className="flex-1">오래 쉰 세션 정리 <span className="text-faint">(프로세스만 끄고 대화는 남김, 늘 깨어 있는 세션은 빼고)</span></span>
+							<select value={snapshot?.idleCleanupMs ?? 0} onChange={event => void attempt(hub.setIdleCleanup(Number(event.target.value)))} className="h-8 rounded-lg border border-line bg-sunken px-2 outline-none">
+								{CLEANUP_OPTIONS.map(option => <option key={option.ms} value={option.ms}>{option.label}</option>)}
+							</select>
+						</div>
+						<div className="flex items-center gap-3">
+							<span className="flex-1">세션 버스 <span className="text-faint">(다른 앱의 세션과 메시지를 주고받음)</span>{bus?.error && <span className="ml-1 text-bad">{bus.error}</span>}</span>
+							<Chip tone={bus?.running ? 'ok' : 'plain'}>{bus?.running ? `연결됨 · 다른 세션 ${bus.externalSessions.length}` : '꺼짐'}</Chip>
+							<Toggle on={!!bus?.running} onChange={value => void attempt(value ? hub.startBus() : hub.stopBus()).then(result => result && toast(result.running ? '버스에 연결했습니다' : '버스를 껐습니다'))} label={bus?.running ? '버스 끄기' : '버스 켜기'} />
+						</div>
+					</div>
+				</Section>
+
+				<Section icon={Monitor} title="화면">
+					<div className="mb-4 flex items-center gap-3 text-[12.5px]">
+						<span className="flex-1">색</span>
+						<GradientPicker />
+					</div>
+					<div className="flex items-center gap-3 text-[12.5px]">
+						<span className="flex-1">밝기</span>
+						<Segmented<ThemeChoice> value={theme} onChange={setTheme} options={[
+							{ value: 'system', label: <Monitor size={13} />, tip: '시스템 따라' },
+							{ value: 'light', label: <Sun size={13} />, tip: '밝게' },
+							{ value: 'dark', label: <Moon size={13} />, tip: '어둡게' },
+						]} />
+					</div>
+				</Section>
+			</div>
+		</div>
+	);
+}

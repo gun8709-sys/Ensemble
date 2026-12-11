@@ -1,0 +1,476 @@
+// 대화: 왼쪽에 세션 목록, 오른쪽에 고른 세션과의 대화.
+
+import { AnimatePresence, motion } from 'motion/react';
+import {
+	ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, MessageCircleQuestion, MessagesSquare,
+	MoreHorizontal, Paperclip, Pencil, Pin, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
+} from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { IProviderOptions, ISessionHubSession, IToolEntry, SessionEntry } from '@core/sessionHub';
+import { Menu, Tip } from '../components/Floating';
+import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
+import { Markdown } from '../components/Markdown';
+import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
+import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
+import { ContextMeter, openLoginGuide, ProviderBadge, useProvider } from '../components/Usage';
+import { useDraft } from '../lib/drafts';
+import { hub, native } from '../lib/engine';
+import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
+import { useNow, useSession, useSessions } from '../lib/hooks';
+import { defaultModelLabel, effortsFor } from '../lib/models';
+import { localImageUrl } from '../lib/localFiles';
+import { lastChatSession, navigate, openChat } from '../lib/nav';
+import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
+import { attempt, forgetHistory, loadHistory, useStore } from '../lib/store';
+import { renameSession, sessionMenu } from './AgentCard';
+import { openNewSession } from './NewSession';
+import { QuestionCard } from './Question';
+
+// ---- 세션 목록 ----
+
+function SessionRow({ session, active }: { session: ISessionHubSession; active: boolean }) {
+	return (
+		<button
+			type="button"
+			onClick={() => openChat(session.id)}
+			className={cx('group relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors', active ? 'text-fg' : 'text-muted hover:bg-sunken hover:text-fg')}
+		>
+			{active && <motion.span layoutId="chat-active" className="grad-pill absolute inset-0 rounded-lg" transition={{ duration: 0.22, ease: EASE }} />}
+			<span className="relative flex items-center gap-2"><StateDot state={session.state} questions={session.pendingQuestions} /><KindGlyph kind={session.kind} size={12} /></span>
+			<span className="relative min-w-0 flex-1">
+				<span className="block truncate text-[12.5px] font-medium">{session.name}</span>
+				<span className="block truncate text-[11px] text-faint">{session.work?.task ?? session.lastActivity ?? folderLabel(session.cwd, session.id)}</span>
+			</span>
+			{session.pendingQuestions > 0 && <span className="relative rounded-full bg-warn px-1.5 text-[10px] font-semibold text-white">{session.pendingQuestions}</span>}
+		</button>
+	);
+}
+
+function SessionList({ activeId }: { activeId: string | undefined }) {
+	const sessions = useSessions();
+	const groups = useStore(state => state.snapshot?.groups);
+	const [query, setQuery] = useState('');
+	const filtered = sessions.filter(session => !query || `${session.name} ${session.cwd} ${session.issueKey ?? ''}`.toLowerCase().includes(query.toLowerCase()));
+	const sorted = filtered.toSorted((a, b) => b.lastActivityAt - a.lastActivityAt);
+	const sections = [
+		...(groups ?? []).toSorted((a, b) => a.order - b.order).map(group => ({ id: group.id, name: group.name, items: sorted.filter(session => session.groupId === group.id) })),
+		{ id: '', name: (groups?.length ?? 0) ? '그룹 없음' : '', items: sorted.filter(session => !session.groupId || !groups?.some(group => group.id === session.groupId)) },
+	].filter(section => section.items.length);
+
+	return (
+		<div className="flex w-64 shrink-0 flex-col border-r border-line bg-bg">
+			<div className="drag flex h-12 items-center gap-1 px-3">
+				<div className="flex-1 text-[13px] font-semibold">대화</div>
+				<IconButton icon={Plus} label="새 세션" onClick={() => openNewSession()} />
+			</div>
+			<div className="px-2 pb-2">
+				<div className="flex h-8 items-center gap-1.5 rounded-lg bg-sunken px-2 text-muted focus-within:ring-1 focus-within:ring-accent">
+					<Search size={13} />
+					<input value={query} onChange={event => setQuery(event.target.value)} placeholder="세션 찾기" className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-faint" />
+				</div>
+			</div>
+			<div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+				{sections.map(section => (
+					<div key={section.id || 'loose'} className="mb-2">
+						{section.name && <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">{section.name}</div>}
+						{section.items.map(session => <SessionRow key={session.id} session={session} active={session.id === activeId} />)}
+					</div>
+				))}
+				{!sections.length && <div className="px-2 py-6 text-center text-[12px] text-faint">{query ? '맞는 세션이 없습니다' : '세션이 없습니다'}</div>}
+			</div>
+		</div>
+	);
+}
+
+// ---- 대화 항목 ----
+
+function toolIcon(name: string) {
+	if (/bash|shell|exec|command|powershell/i.test(name)) {
+		return SquareTerminal;
+	}
+	if (/read|view|cat/i.test(name)) {
+		return FileText;
+	}
+	if (/edit|write|patch|apply/i.test(name)) {
+		return Pencil;
+	}
+	if (/grep|glob|search|find/i.test(name)) {
+		return Search;
+	}
+	if (/web|fetch|browser|http/i.test(name)) {
+		return Globe;
+	}
+	return Wrench;
+}
+
+const ToolRow = memo(function ToolRow({ entry }: { entry: IToolEntry }) {
+	const [open, setOpen] = useState(false);
+	const Icon = toolIcon(entry.name);
+	return (
+		<div className="group">
+			<button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] text-muted transition-colors hover:bg-sunken hover:text-fg">
+				<ChevronRight size={12} className={cx('shrink-0 text-faint transition-transform duration-150', open && 'rotate-90')} />
+				<Icon size={13} className="shrink-0" />
+				<span className="shrink-0 font-medium text-fg/80">{entry.name}</span>
+				<span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{entry.title}</span>
+				{entry.status === 'running' ? <Loader2 size={13} className="shrink-0 animate-spin text-accent" /> : entry.status === 'error' ? <XCircle size={13} className="shrink-0 text-bad" /> : <Check size={13} className="shrink-0 text-ok opacity-60" />}
+			</button>
+			<AnimatePresence initial={false}>
+				{open && (
+					<motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.18, ease: EASE }} className="overflow-hidden">
+						<div className="selectable ml-7 mt-1 space-y-1.5">
+							{entry.input && <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-2 font-mono text-[11.5px] text-muted">{entry.input}</pre>}
+							{entry.output && <pre className={cx('max-h-80 overflow-auto whitespace-pre-wrap rounded-lg p-2 font-mono text-[11.5px]', entry.status === 'error' ? 'bg-bad-soft text-bad' : 'bg-sunken text-muted')}>{entry.output}</pre>}
+						</div>
+					</motion.div>
+				)}
+			</AnimatePresence>
+		</div>
+	);
+});
+
+function Thinking({ text, streaming }: { text: string; streaming?: boolean }) {
+	const [open, setOpen] = useState(false);
+	return (
+		<div>
+			<button type="button" onClick={() => setOpen(!open)} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-faint hover:bg-sunken hover:text-muted">
+				<Brain size={13} className={streaming ? 'animate-pulse text-accent' : ''} />
+				{streaming ? '생각하는 중' : '생각'}
+				<ChevronRight size={12} className={cx('transition-transform', open && 'rotate-90')} />
+			</button>
+			{open && <div className="ml-2 border-l-2 border-line pl-3 text-[12.5px] italic text-muted"><Markdown text={text} /></div>}
+		</div>
+	);
+}
+
+const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; sessionId: string }) {
+	switch (entry.type) {
+		case 'user':
+			return (
+				<div className="flex flex-col items-end">
+					<div className="mb-0.5 flex items-center gap-1.5 text-[11px] text-faint">
+						{entry.from && <span className="inline-flex items-center gap-1 text-accent"><ArrowRightLeft size={11} />{entry.from.name}</span>}
+						{entry.broadcast && <Chip tone="accent">관리창 지시</Chip>}
+						{entry.quick && <Chip tone="accent">바로 묻기</Chip>}
+						{entry.waiting && <Tip label="일하는 중이라 아직 읽지 않았습니다"><span className="inline-flex items-center gap-0.5"><Clock size={11} />안 읽음</span></Tip>}
+						<span>{formatClock(entry.ts)}</span>
+					</div>
+					<div className={cx('selectable max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md px-3.5 py-2 text-[13px]', entry.from ? 'bg-accent-soft' : 'grad-soft ring-1 ring-[color-mix(in_srgb,var(--g2)_22%,transparent)]')}>
+						{entry.text}
+						{entry.attachments?.length ? (
+							<div className="mt-1.5 flex flex-wrap gap-1">
+								{entry.attachments.map((attachment, index) => attachment.data
+									? <img key={index} src={`data:${attachment.mimeType};base64,${attachment.data}`} alt={attachment.name} className="max-h-40 rounded-lg" />
+									: attachment.mimeType.startsWith('image/') && localImageUrl(attachment.path)
+										? <img key={index} src={localImageUrl(attachment.path)} alt={attachment.name} title={attachment.name} className="max-h-40 rounded-lg" />
+										: <Chip key={index}><Paperclip size={11} />{attachment.name}</Chip>)}
+							</div>
+						) : null}
+					</div>
+				</div>
+			);
+		case 'assistant':
+			return (
+				<div>
+					{(entry.quick || entry.forwarded) && (
+						<div className="mb-1 flex gap-1">
+							{entry.quick && <Chip tone="accent">즉시 답</Chip>}
+							{entry.forwarded && <Chip>하던 일에도 전함</Chip>}
+						</div>
+					)}
+					<div className={cx('text-[13.5px]', entry.streaming && 'caret')}><Markdown text={entry.text} /></div>
+				</div>
+			);
+		case 'thinking':
+			return <Thinking text={entry.text} streaming={entry.streaming} />;
+		case 'tool':
+			return <ToolRow entry={entry} />;
+		case 'notice': {
+			const Icon = entry.level === 'error' ? XCircle : entry.level === 'warning' ? TriangleAlert : Info;
+			return (
+				<div className={cx('flex items-start gap-2 rounded-xl px-3 py-2 text-[12px]', entry.level === 'error' ? 'bg-bad-soft text-bad' : entry.level === 'warning' ? 'bg-warn-soft text-warn' : 'bg-sunken text-muted')}>
+					<Icon size={14} className="mt-0.5 shrink-0" />
+					<div className="selectable"><Markdown text={entry.text} /></div>
+				</div>
+			);
+		}
+		case 'question':
+			return <QuestionCard sessionId={sessionId} entry={entry} />;
+		case 'result':
+			return (
+				<div className="flex items-center gap-2 py-1 text-[11px] text-faint">
+					<span className="h-px flex-1 bg-line" />
+					{entry.ok ? <Check size={12} className="text-ok" /> : <XCircle size={12} className="text-bad" />}
+					<span>{entry.ok ? '끝' : '멈춤'} · {formatDuration(entry.durationMs)}</span>
+					<span className="h-px flex-1 bg-line" />
+				</div>
+			);
+		case 'handoff':
+			return (
+				<div className="rounded-xl border border-dashed border-line-strong px-3 py-2 text-[12px]">
+					<div className="mb-1 flex items-center gap-1.5 font-medium"><ArrowRightLeft size={13} className="text-accent" />인계 · {entry.fromName} → {entry.toName}</div>
+					<div className="line-clamp-6 text-muted"><Markdown text={entry.text} /></div>
+				</div>
+			);
+	}
+});
+
+// ---- 입력 ----
+
+function Composer({ session, options }: { session: ISessionHubSession; options: IProviderOptions | undefined }) {
+	const [text, setText, clear] = useDraft(`chat:${session.id}`);
+	const { attachments, setAttachments, remove: removeAttachment, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments();
+	const [slashIndex, setSlashIndex] = useState(0);
+	const input = useRef<HTMLTextAreaElement>(null);
+	const busy = session.state === 'busy';
+	const provider = useProvider(session.kind);
+	const blocked = provider && (!provider.installed || provider.loggedIn === false);
+
+	useEffect(() => {
+		setAttachments([]);
+		input.current?.focus();
+	}, [session.id]);
+
+	useEffect(() => {
+		const element = input.current;
+		if (element) {
+			element.style.height = 'auto';
+			element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
+		}
+	}, [text]);
+
+	const slash = text.startsWith('/') && !text.includes(' ') && !text.includes('\n')
+		? (options?.slashCommands ?? []).filter(command => `/${command}`.startsWith(text)).slice(0, 8)
+		: [];
+
+	const send = async (quick = false) => {
+		const value = text.trim();
+		if (!value && !attachments.length) {
+			return;
+		}
+		const files = attachments;
+		clear();
+		setAttachments([]);
+		if (quick) {
+			await attempt(hub.askNow(session.id, value), '묻지 못했습니다');
+		} else {
+			await attempt(hub.sendMessage(session.id, value, files), '보내지 못했습니다');
+		}
+	};
+
+	const empty = !text.trim() && !attachments.length;
+	return (
+		<div className="shrink-0 px-6 pb-4">
+			<div className="relative mx-auto max-w-3xl">
+				<AnimatePresence>
+					{slash.length > 0 && (
+						<motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 4 }} transition={{ duration: 0.14 }} className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-line bg-raised p-1 shadow-xl">
+							{slash.map((command, index) => (
+								<button key={command} type="button" onMouseDown={event => { event.preventDefault(); setText(`/${command} `); }} className={cx('block w-full rounded-lg px-2 py-1 text-left font-mono text-[12px]', index === slashIndex % slash.length ? 'bg-sunken text-fg' : 'text-muted')}>/{command}</button>
+							))}
+						</motion.div>
+					)}
+				</AnimatePresence>
+				{blocked && provider && (
+					<button type="button" onClick={() => openLoginGuide(session.kind)} className="mb-2 flex w-full items-center gap-2 rounded-xl bg-warn-soft px-3 py-2 text-left text-[12px] text-warn">
+						<TriangleAlert size={14} /> {provider.label} {provider.installed ? '로그인이 필요합니다' : '이(가) 설치되어 있지 않습니다'}. 눌러서 안내 보기
+					</button>
+				)}
+				<div {...dropProps} className={cx('grad-focus glass rounded-2xl border bg-panel shadow-lg shadow-black/[0.03]', dragging ? 'border-accent' : 'border-line')}>
+					<AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
+					<div className="flex items-end gap-1.5 p-2">
+						<AttachButton onPick={pickAttachments} />
+						<textarea
+							ref={input}
+							rows={1}
+							value={text}
+							onChange={event => { setText(event.target.value); setSlashIndex(0); }}
+							onPaste={onPaste}
+							onKeyDown={event => {
+								if (slash.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+									event.preventDefault();
+									setSlashIndex(index => index + (event.key === 'ArrowDown' ? 1 : slash.length - 1));
+									return;
+								}
+								if (slash.length && event.key === 'Tab') {
+									event.preventDefault();
+									setText(`/${slash[slashIndex % slash.length]} `);
+									return;
+								}
+								if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+									event.preventDefault();
+									void send();
+								}
+							}}
+							placeholder={busy ? '일하는 중 · 보내면 하던 일 뒤에 읽습니다' : `${session.name}에게 메시지`}
+							className="selectable max-h-64 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13.5px] outline-none placeholder:text-faint"
+						/>
+						{busy && !empty && <IconButton icon={MessageCircleQuestion} label="지금 바로 답 받기 (하던 일은 계속)" onClick={() => void send(true)} />}
+						<AnimatePresence mode="wait" initial={false}>
+							{empty && busy ? (
+								<motion.span key="stop" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={{ duration: 0.14 }}>
+									<IconButton icon={Square} label="멈추기" tone="danger" size="md" className="bg-bad-soft" onClick={() => void attempt(hub.interrupt(session.id))} />
+								</motion.span>
+							) : (
+								<motion.span key="send" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={{ duration: 0.14 }}>
+									<IconButton icon={Send} label={busy ? '하던 일 뒤에 읽게 보내기' : '보내기'} tone="accent" size="md" disabled={empty} onClick={() => void send()} />
+								</motion.span>
+							)}
+						</AnimatePresence>
+					</div>
+				</div>
+				<ComposerSettings session={session} options={options} />
+			</div>
+		</div>
+	);
+}
+
+// ---- 머리 ----
+
+/** 입력창 아래: 모델 · 생각 깊이 · 권한. 일하는 중에 바꿔도 되는 것은 바로 적용되고, 아니면 시계 표시가 붙는다. */
+function ComposerSettings({ session, options }: { session: ISessionHubSession; options: IProviderOptions | undefined }) {
+	if (!options) {
+		return null;
+	}
+	const labelOf = (choices: readonly { id: string; label: string }[], id: string) => choices.find(choice => choice.id === id)?.label ?? (id || '기본');
+	const models = options.models.length ? [{ id: '', label: defaultModelLabel(options) }, ...options.models] : [];
+	const efforts = options.efforts.length ? [{ id: '', label: '기본 깊이' }, ...effortsFor(options, session.model)] : [];
+	const open = OPEN_PERMISSIONS.has(session.permissionMode);
+	return (
+		<div className="mt-1.5 flex flex-wrap items-center gap-0.5 px-1">
+			<SettingSelect icon={Cpu} label={options.modelNotice ? `모델 · ${options.modelNotice}` : '모델'} value={session.model ?? ''} options={models} pending={settingPending(session, 'model')}
+				onChange={value => void changeSessionSetting(session, 'model', { model: value || null }, labelOf(models, value))} />
+			<SettingSelect icon={Brain} label="생각 깊이" value={session.effort ?? ''} options={efforts} pending={settingPending(session, 'effort')}
+				onChange={value => void changeSessionSetting(session, 'effort', { effort: value || null }, labelOf(efforts, value))} />
+			<SettingSelect icon={open ? ShieldAlert : ShieldCheck} tone={open ? 'warn' : 'plain'} label="권한" value={session.permissionMode} options={options.permissionModes} pending={settingPending(session, 'permissionMode')}
+				onChange={value => void changeSessionSetting(session, 'permissionMode', { permissionMode: value }, labelOf(options.permissionModes, value))} />
+		</div>
+	);
+}
+
+function ChatHeader({ session }: { session: ISessionHubSession }) {
+	const provider = useProvider(session.kind);
+	const busy = session.state === 'busy';
+	const now = useNow(1000, busy);
+	return (
+		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-[150px]">
+			<StateDot state={session.state} questions={session.pendingQuestions} />
+			<KindGlyph kind={session.kind} size={15} />
+			<button type="button" onDoubleClick={() => void renameSession(session)} className="min-w-0 truncate text-[14px] font-semibold">{session.name}</button>
+			<span className="shrink-0 text-[11.5px] text-faint">{busy && session.turnStartedAt ? `${STATE_LABEL.busy} · ${formatDuration(now - session.turnStartedAt)}` : STATE_LABEL[session.state]}</span>
+			{session.keepAwake && <Pin size={12} className="text-faint" />}
+			{session.issueKey && <Chip>{session.issueKey}</Chip>}
+			<div className="flex-1" />
+			<ContextMeter session={session} size="md" />
+			{provider && <ProviderBadge provider={provider} compact />}
+			<IconButton icon={FolderOpen} label={`작업 폴더 열기 · ${session.cwd}`} onClick={() => void native?.openPath(session.cwd)} />
+			<Menu items={sessionMenu(session)}>
+				<IconButton icon={MoreHorizontal} label="더 보기" />
+			</Menu>
+		</div>
+	);
+}
+
+// ---- 대화 화면 ----
+
+const PAGE = 160;
+
+function ChatPanel({ session }: { session: ISessionHubSession }) {
+	const history = useStore(state => state.histories[session.id]);
+	const [options, setOptions] = useState<IProviderOptions | undefined>();
+	const [limit, setLimit] = useState(PAGE);
+	const scroller = useRef<HTMLDivElement>(null);
+	const stick = useRef(true);
+
+	useEffect(() => {
+		setLimit(PAGE);
+		stick.current = true;
+		void loadHistory(session.id);
+		return () => {
+			// 다른 대화로 옮겨도 잠깐은 들고 있다가 내려놓는다.
+			const id = session.id;
+			setTimeout(() => {
+				if (lastChatSession() !== id) {
+					forgetHistory(id);
+				}
+			}, 120_000);
+		};
+	}, [session.id]);
+
+	useEffect(() => {
+		void hub.getProviderOptions(session.kind).then(setOptions, () => undefined);
+	}, [session.kind]);
+
+	useLayoutEffect(() => {
+		const element = scroller.current;
+		if (element && stick.current) {
+			element.scrollTop = element.scrollHeight;
+		}
+	}, [history]);
+
+	const onScroll = useCallback(() => {
+		const element = scroller.current;
+		if (element) {
+			stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+		}
+	}, []);
+
+	const shown = useMemo(() => history ? history.slice(Math.max(0, history.length - limit)) : [], [history, limit]);
+	const hiddenCount = (history?.length ?? 0) - shown.length;
+
+	return (
+		<div className="flex min-w-0 flex-1 flex-col">
+			<ChatHeader session={session} />
+			<div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+				<div className="mx-auto max-w-3xl space-y-3 px-6 py-5">
+					{hiddenCount > 0 && (
+						<div className="text-center">
+							<button type="button" onClick={() => { stick.current = false; setLimit(value => value + PAGE); }} className="rounded-lg px-3 py-1 text-[12px] text-muted hover:bg-sunken">이전 대화 {hiddenCount}개 더 보기</button>
+						</div>
+					)}
+					{!history && <div className="flex justify-center py-10 text-faint"><Loader2 className="animate-spin" size={18} /></div>}
+					{history && !history.length && <Empty icon={MessagesSquare} title="아직 대화가 없습니다">아래에 첫 메시지를 적어 보세요. 첫 메시지를 보내면 에이전트가 깨어납니다.</Empty>}
+					{shown.map(entry => (
+						<motion.div key={entry.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: EASE }}>
+							<Entry entry={entry} sessionId={session.id} />
+						</motion.div>
+					))}
+					{session.state === 'busy' && history && !history.some(entry => (entry.type === 'assistant' || entry.type === 'thinking') && entry.streaming) && (
+						<div className="flex items-center gap-2 px-2 text-[12px] text-faint"><Loader2 size={13} className="animate-spin text-accent" />{session.work?.note ?? session.lastActivity ?? '일하는 중'}</div>
+					)}
+				</div>
+			</div>
+			<Composer session={session} options={options} />
+		</div>
+	);
+}
+
+export function ChatView({ sessionId }: { sessionId: string | undefined }) {
+	const sessions = useSessions();
+	const ready = useStore(state => state.ready);
+	const fallback = sessionId ?? sessions.toSorted((a, b) => b.lastActivityAt - a.lastActivityAt)[0]?.id;
+	const session = useSession(fallback);
+
+	useEffect(() => {
+		if (ready && sessionId && !sessions.some(item => item.id === sessionId)) {
+			navigate({ name: 'chat' });
+		}
+	}, [ready, sessionId, sessions]);
+
+	return (
+		<div className="flex h-full min-w-0">
+			<SessionList activeId={session?.id} />
+			{session ? <ChatPanel key={session.id} session={session} /> : (
+				<div className="flex flex-1 flex-col">
+					<div className="drag h-12 shrink-0" />
+					<div className="flex flex-1 items-center justify-center">
+						<Empty icon={MessagesSquare} title="세션을 고르세요">
+							왼쪽에서 세션을 고르거나 <button type="button" className="text-accent underline" onClick={() => openNewSession()}>새 세션</button>을 만드세요.
+						</Empty>
+					</div>
+				</div>
+			)}
+		</div>
+	);
+}
+

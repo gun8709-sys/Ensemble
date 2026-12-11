@@ -1,0 +1,35 @@
+// 화면이 PC 파일을 보이거나 여는 길. 에이전트 글에 든 경로는 믿지 않는다.
+// - 저절로 읽는 것(그림 미리 보기)은 드라이브 경로만: UNC(\\서버)·file://서버 를 읽으면 SMB 연결로 로그인 정보(NTLM)가 새어 나간다.
+// - 눌러서 여는 것은 문서·그림·소리·영상만 기본 앱으로 열고, 실행 파일·스크립트·바로 가기 등은 폴더에서 보여 준다.
+
+import { isAutoReadablePath, isOpenableFile } from '@core/markdownPaths';
+import { native } from './engine';
+import { toast } from './store';
+
+/** 그림으로 보여도 되는 로컬 파일이면 화면 주소, 아니면 undefined. */
+export function localImageUrl(path: string | undefined): string | undefined {
+	return native && isAutoReadablePath(path) ? native.fileUrl(path) : undefined;
+}
+
+/** 로컬 파일을 연다. 허용한 종류만 기본 앱으로 열고, 그 밖은 폴더에서 보여 준다. */
+export function openLocalFile(path: string): void {
+	if (!native) {
+		return;
+	}
+	if (!isAutoReadablePath(path)) {
+		toast('네트워크 경로(UNC)나 드라이브 경로가 아닌 파일은 열지 않습니다', 'error');
+		return;
+	}
+	// 확장자 없는 경로(폴더 링크 등)는 실행 파일이 아니므로 연다 (main 이 다시 stat 해서 폴더·허용 종류만 연다)
+	const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+	if (isOpenableFile(path) || !name.includes('.')) {
+		void native.openPath(path).then(error => {
+			if (error) {
+				toast(error, 'error');
+			}
+		});
+	} else {
+		native.showItemInFolder(path);
+		toast('실행할 수 있는 파일은 바로 열지 않고 폴더에서 보여 줍니다', 'info');
+	}
+}

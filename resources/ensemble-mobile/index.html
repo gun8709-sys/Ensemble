@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+	<meta name="color-scheme" content="light dark">
+	<meta name="theme-color" content="#F1EDE2" media="(prefers-color-scheme: light)">
+	<meta name="theme-color" content="#211D18" media="(prefers-color-scheme: dark)">
+	<meta name="referrer" content="no-referrer">
+	<title>앙상블</title>
+	<link rel="icon" href="/m/icon.svg" type="image/svg+xml">
+	<style>
+		/* 로딩 화면: app.css·app.js 를 받기 전에 이 글만으로 바로 그린다. 받는 동안 어디까지 왔는지 단계로 보인다. */
+		html { background: #FAF7EF; }
+		.splash {
+			--s-bg: #FAF7EF; --s-text: #3B3228; --s-muted: #6B5E4E; --s-line: #DDD4C2; --s-accent: #795323; --s-ok: #2E9E4F; --s-bad: #C4432B;
+			position: fixed; inset: 0; z-index: 2000;
+			display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+			padding: 24px; background: var(--s-bg); color: var(--s-text);
+			font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", "Malgun Gothic", sans-serif;
+			transition: opacity 0.25s ease;
+		}
+		@media (prefers-color-scheme: dark) {
+			html { background: #1B1814; }
+			.splash { --s-bg: #1B1814; --s-text: #EDE6D8; --s-muted: #A89B87; --s-line: #3D362D; --s-accent: #D2A566; --s-ok: #4CBF6C; --s-bad: #F0705A; }
+		}
+		/* 앱에서 밝기를 골랐으면(app.js 가 data-mode 를 붙인다) 휴대폰 설정 대신 그것을 따른다. */
+		html[data-mode="light"] { background: #FAF7EF; }
+		html[data-mode="light"] .splash { --s-bg: #FAF7EF; --s-text: #3B3228; --s-muted: #6B5E4E; --s-line: #DDD4C2; --s-accent: #795323; --s-ok: #2E9E4F; --s-bad: #C4432B; }
+		html[data-mode="dark"] { background: #1B1814; }
+		html[data-mode="dark"] .splash { --s-bg: #1B1814; --s-text: #EDE6D8; --s-muted: #A89B87; --s-line: #3D362D; --s-accent: #D2A566; --s-ok: #4CBF6C; --s-bad: #F0705A; }
+		.splash.leaving { opacity: 0; pointer-events: none; }
+		.splash-mark { width: 68px; height: 68px; animation: splash-breathe 1.6s ease-in-out infinite; }
+		.splash-title { font-size: 20px; font-weight: 700; letter-spacing: 0.02em; }
+		.splash-bar { width: min(220px, 60vw); height: 4px; border-radius: 2px; background: var(--s-line); overflow: hidden; }
+		.splash-bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--s-accent); animation: splash-run 1.1s ease-in-out infinite; }
+		.splash-steps { display: grid; gap: 8px; margin: 6px 0 0; padding: 0; list-style: none; color: var(--s-muted); }
+		.splash-steps li { display: flex; align-items: center; gap: 10px; }
+		.splash-steps li[data-state="done"], .splash-steps li[data-state="active"] { color: var(--s-text); }
+		.splash-steps li[data-state="active"] { font-weight: 600; }
+		.splash-steps b { position: relative; flex: none; box-sizing: border-box; width: 18px; height: 18px; border: 2px solid var(--s-line); border-radius: 50%; }
+		.splash-steps [data-state="active"] b { border-color: var(--s-accent); border-right-color: transparent; animation: splash-spin 0.8s linear infinite; }
+		.splash-steps [data-state="done"] b { border-color: var(--s-ok); background: var(--s-ok); }
+		.splash-steps [data-state="done"] b::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+		.splash-steps [data-state="retry"] b { border-color: var(--s-bad); border-right-color: transparent; animation: splash-spin 1.4s linear infinite; }
+		.splash-note { min-height: 1.5em; max-width: 300px; margin: 0; color: var(--s-muted); font-size: 13px; text-align: center; }
+		.splash-slow { max-width: 300px; margin: 0; color: var(--s-muted); font-size: 13px; text-align: center; opacity: 0; animation: splash-show 0.3s ease 8s forwards; }
+		@keyframes splash-breathe { 50% { transform: scale(0.94); } }
+		@keyframes splash-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+		@keyframes splash-spin { to { transform: rotate(360deg); } }
+		@keyframes splash-show { to { opacity: 1; } }
+		@media (prefers-reduced-motion: reduce) {
+			.splash-mark, .splash-bar i { animation: none; }
+		}
+	</style>
+</head>
+<body>
+	<div id="splash" class="splash" role="status" aria-live="polite">
+		<svg class="splash-mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><clipPath id="ens-clip"><path d="M132 16 L380 16 A116 116 0 0 1 496 132 L496 380 A116 116 0 0 1 380 496 L132 496 A116 116 0 0 1 16 380 L16 132 A116 116 0 0 1 132 16 Z"/></clipPath></defs><g clip-path="url(#ens-clip)"><path d="M132 16 L380 16 A116 116 0 0 1 496 132 L496 380 A116 116 0 0 1 380 496 L132 496 A116 116 0 0 1 16 380 L16 132 A116 116 0 0 1 132 16 Z" fill="#2E3A66"/><path d="M182 190 A170 170 0 1 0 522 190 A170 170 0 1 0 182 190 Z" fill="#5A75C8" fill-opacity="0.45"/><path d="M54 96 A26 26 0 1 0 106 96 A26 26 0 1 0 54 96 Z" fill="#FFE7A3"/><path d="M70 88 A24 24 0 1 0 118 88 A24 24 0 1 0 70 88 Z" fill="#2E3A66"/><path d="M70 181 Q71.98 188.02 79 190 Q71.98 191.98 70 199 Q68.02 191.98 61 190 Q68.02 188.02 70 181 Z" fill="#FFFFFF" fill-opacity="0.7"/><path d="M150 53 Q151.54 58.46 157 60 Q151.54 61.54 150 67 Q148.46 61.54 143 60 Q148.46 58.46 150 53 Z" fill="#FFFFFF" fill-opacity="0.6"/><path d="M246 58 L474 100 L474 270 L246 300 Z" fill="#56627A" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M261.96 77.53 L458.04 109.31 L458.04 259.85 L261.96 281.31 Z" fill="#1A2440"/><path d="M277.92 110.26 L341.76 117.99" fill="none" stroke="#7CF29A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M355.44 119.65 L405.6 125.72" fill="none" stroke="#FFE07A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M296.16 148.66 L373.68 154.12" fill="none" stroke="#FF9BD2" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M387.36 155.09 L432.96 158.31" fill="none" stroke="#8FD3FF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M296.16 184.84 L355.44 186.03" fill="none" stroke="#7CF29A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M369.12 186.3 L396.48 186.85" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M277.92 221.59 L328.08 220.05" fill="none" stroke="#FFE07A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M341.76 219.64 L414.72 217.41" fill="none" stroke="#FF9BD2" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M296.16 257.21 L314.4 255.74" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M348 286 L374 282 L374 318 L348 322 Z" fill="#7D889C" stroke="#3A2A22" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M306 326 A56 11 0 1 0 418 326 A56 11 0 1 0 306 326 Z" fill="#7D889C" stroke="#3A2A22" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(198 252) scale(0.78 0.78)"><path d="M110 262 C200 270 230 200 196 150" fill="none" stroke="#3A2A22" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/><path d="M110 262 C200 270 230 200 196 150" fill="none" stroke="#5E4032" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/><path d="M-96 40 C-70 6 70 6 96 40 C150 96 172 212 142 266 C120 304 -120 304 -142 266 C-172 212 -150 96 -96 40 Z" fill="#FFF1DE" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M-60 70 C-90 130 -96 200 -80 250" fill="none" stroke="#EFD7BC" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.8"/><path d="M-104 290 A34 16 0 1 0 -36 290 A34 16 0 1 0 -104 290 Z" fill="#5E4032" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M36 290 A34 16 0 1 0 104 290 A34 16 0 1 0 36 290 Z" fill="#5E4032" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M108 70 C146 120 160 190 146 246" fill="none" stroke="#BFF3FF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.85"/></g><g transform="translate(192 222) scale(0.78 0.78)"><g transform="rotate(8)"><path d="M130 8 A20 46 0 1 0 170 8 A20 46 0 1 0 130 8 Z" fill="none" stroke="#F2B84B" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M150 -34 Q166 -10 164 20" fill="none" stroke="#BFF3FF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/><path d="M148 64 L196 52" fill="none" stroke="#3A2A22" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.5"/><path d="M148 78 L194 84" fill="none" stroke="#3A2A22" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.5"/><path d="M-152 -26 C-168 -88 -158 -140 -134 -158 Q-122 -166 -110 -156 C-90 -140 -72 -126 -54 -112 Z" fill="#5E4032" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><g transform="scale(-1 1)"><path d="M-152 -26 C-168 -88 -158 -140 -134 -158 Q-122 -166 -110 -156 C-90 -140 -72 -126 -54 -112 Z" fill="#5E4032" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M-160 20 C-160 -78 -90 -128 0 -128 C90 -128 160 -78 160 20 C160 92 92 124 0 124 C-92 124 -160 92 -160 20 Z" fill="#FFF1DE" stroke="#3A2A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><path d="M-120 60 C-80 112 80 112 120 60 C100 104 60 124 0 124 C-60 124 -100 104 -120 60 Z" fill="#EFD7BC" fill-opacity="0.9"/><path d="M112 -84 C146 -54 156 -14 152 30" fill="none" stroke="#BFF3FF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.85"/><path d="M150 -10 L104 -96" fill="none" stroke="#F2B84B" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></g></g></g></svg>
+		<div class="splash-title">앙상블</div>
+		<div class="splash-bar"><i></i></div>
+		<ol class="splash-steps">
+			<li data-step="link" data-state="done"><b></b>PC와 연결</li>
+			<li data-step="screen" data-state="active"><b></b>화면 받기</li>
+			<li data-step="state"><b></b>PC 상태 받기</li>
+		</ol>
+		<p class="splash-note"></p>
+		<p class="splash-slow">연결이 느립니다. 조금만 더 기다려 주세요.</p>
+	</div>
+	<div id="app"></div>
+	<link rel="stylesheet" href="/m/app.css">
+	<script src="/m/app.js"></script>
+</body>
+</html>

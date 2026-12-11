@@ -1,0 +1,46 @@
+{
+	"name": "ensemble",
+	"productName": "Ensemble",
+	"version": "3.0.0",
+	"description": "여러 AI 에이전트 세션을 한 화면에서 맡기고 지켜보는 앙상블",
+	"private": true,
+	"main": "./out/main/index.js",
+	"scripts": {
+		"dev": "node scripts/guard.mjs run && electron-vite dev",
+		"build": "node scripts/build.mjs",
+		"start": "node scripts/guard.mjs run && electron-vite preview",
+		"try": "node scripts/try-app.mjs",
+		"pnpm:devPreinstall": "node scripts/guard.mjs install",
+		"typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+		"test": "pnpm run test:engine",
+		"test:engine": "tsc -p tsconfig.test.json && node scripts/build-engine-test.mjs && node --test --test-concurrency=1 \"test/engine/*.test.mjs\"",
+		"test:ui": "vitest run",
+		"pc:patch": "node scripts/pc-patch.mjs",
+		"pc:exe": "node scripts/pc-exe.mjs",
+		"mobile:patch": "node mobile/scripts/mobile-patch.mjs",
+		"mobile:relay": "node mobile/scripts/publish-relay.mjs",
+		"mobile:apk": "node mobile/scripts/build-android.mjs"
+	},
+	"dependencies": {
+		"lucide-react": "^1.89.0",
+		"motion": "^15.0.2",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
+		"react-markdown": "^10.1.0",
+		"remark-gfm": "^4.0.1"
+	},
+	"devDependencies": {
+		"@tailwindcss/vite": "^4.3.5",
+		"@types/node": "^24.10.0",
+		"@types/react": "^19.2.0",
+		"@types/react-dom": "^19.2.0",
+		"@vitejs/plugin-react": "^6.3.1",
+		"electron": "45.7.0",
+		"electron-vite": "^6.0.0",
+		"tailwindcss": "^4.3.5",
+		"typescript": "~6.0.3",
+		"vite": "^8.4.2",
+		"vitest": "^5.1.2"
+	},
+	"packageManager": "pnpm@12.16.0"
+}

@@ -1,0 +1,162 @@
+// 앱 틀: 왼쪽 그림 단추 줄, 가운데 화면, 알림 띠와 대화상자.
+
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { CheckCircle2, Inbox, Info, KanbanSquare, LayoutGrid, MessagesSquare, Settings, TriangleAlert, Unplug } from 'lucide-react';
+import { useEffect } from 'react';
+import { Tip } from './components/Floating';
+import { PromptHost } from './components/Prompt';
+import { EASE } from './components/ui';
+import { LoginGuideDialog } from './components/Usage';
+import { connected, native } from './lib/engine';
+import { cx, oneLine } from './lib/format';
+import { navigate, Route, useRoute } from './lib/nav';
+import { onReport, useStore } from './lib/store';
+import { ChatView } from './views/Chat';
+import { CommandCenter } from './views/CommandCenter';
+import { NewSessionDialog } from './views/NewSession';
+import { ReportsView } from './views/Reports';
+import { SettingsView } from './views/Settings';
+import { TasksView } from './views/Tasks';
+
+const RAIL: readonly { name: Route['name']; icon: typeof LayoutGrid; label: string }[] = [
+	{ name: 'center', icon: LayoutGrid, label: '관리창' },
+	{ name: 'chat', icon: MessagesSquare, label: '대화' },
+	{ name: 'tasks', icon: KanbanSquare, label: 'AI일감' },
+	{ name: 'reports', icon: Inbox, label: '보고' },
+];
+
+function RailButton({ item, active, badge, dot }: { item: typeof RAIL[number]; active: boolean; badge?: number; dot?: boolean }) {
+	return (
+		<Tip label={item.label} placement="right">
+			<button
+				type="button"
+				onClick={() => navigate({ name: item.name } as Route)}
+				className={cx('no-drag relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors duration-150', active ? 'text-accent' : 'text-faint hover:bg-sunken hover:text-fg')}
+			>
+				{active && <motion.span layoutId="rail-active" className="grad-pill absolute inset-0 rounded-xl" transition={{ duration: 0.25, ease: EASE }} />}
+				<item.icon size={19} strokeWidth={1.8} className="relative" />
+				{!!badge && <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-warn px-1 text-center text-[10px] font-semibold leading-4 text-white">{badge}</span>}
+				{dot && <span className="absolute right-1 top-1 h-2 w-2 rounded-full ring-2 ring-canvas" style={{ backgroundImage: 'var(--grad)' }} />}
+			</button>
+		</Tip>
+	);
+}
+
+function Rail({ route }: { route: Route }) {
+	const questions = useStore(state => state.questions.filter(question => question.entry.answer === undefined).length);
+	const busy = useStore(state => state.snapshot?.sessions.filter(session => session.state === 'busy').length ?? 0);
+	const updateReady = useStore(state => !!state.update?.ready);
+	return (
+		<nav className="drag flex w-14 shrink-0 flex-col items-center gap-1 border-r border-line bg-bg pb-3 pt-2">
+			<Tip label={busy ? `앙상블 · ${busy}개 세션이 일하는 중` : '앙상블'} placement="right">
+				<div className="mb-2 flex h-9 w-9 items-center justify-center">
+					{/* 앱 아이콘(노래하는 세 친구). 일하는 세션이 있으면 콩콩 뛴다. */}
+					<motion.img
+						src="icons/app.svg"
+						alt=""
+						draggable={false}
+						className="h-8 w-8 select-none drop-shadow-sm"
+						animate={busy ? { y: [0, -3, 0, 0], rotate: [0, -4, 4, 0] } : { y: 0, rotate: 0 }}
+						transition={busy ? { duration: 1.6, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.3 }}
+					/>
+				</div>
+			</Tip>
+			{RAIL.map(item => <RailButton key={item.name} item={item} active={route.name === item.name} badge={item.name === 'center' ? questions : undefined} />)}
+			<div className="flex-1" />
+			<RailButton item={{ name: 'settings', icon: Settings, label: updateReady ? '설정 · 새 버전 준비됨' : '설정' }} active={route.name === 'settings'} dot={updateReady} />
+		</nav>
+	);
+}
+
+function Toasts() {
+	const toasts = useStore(state => state.toasts);
+	return (
+		<div className="pointer-events-none fixed bottom-24 left-1/2 z-[70] flex -translate-x-1/2 flex-col items-center gap-2">
+			<AnimatePresence>
+				{toasts.map(toast => {
+					const Icon = toast.kind === 'error' ? TriangleAlert : toast.kind === 'ok' ? CheckCircle2 : Info;
+					return (
+						<motion.div
+							key={toast.id}
+							layout
+							initial={{ opacity: 0, y: 12, scale: 0.96 }}
+							animate={{ opacity: 1, y: 0, scale: 1 }}
+							exit={{ opacity: 0, y: 6, scale: 0.97 }}
+							transition={{ duration: 0.2, ease: EASE }}
+							className={cx('glass flex max-w-md items-center gap-2 rounded-xl border px-3 py-2 text-[12.5px] shadow-lg', toast.kind === 'error' ? 'border-bad/30 bg-raised text-bad' : 'border-line bg-raised text-fg')}
+						>
+							<Icon size={14} className={toast.kind === 'ok' ? 'text-ok' : undefined} />{toast.text}
+						</motion.div>
+					);
+				})}
+			</AnimatePresence>
+		</div>
+	);
+}
+
+/** 창을 보고 있지 않을 때 끝난 일·질문을 운영체제 알림으로 알린다. */
+function useDesktopNotifications(): void {
+	useEffect(() => onReport(report => {
+		if (!native || (document.visibilityState === 'visible' && document.hasFocus())) {
+			return;
+		}
+		if (report.kind === 'done' || report.kind === 'failed' || report.kind === 'question') {
+			const title = `${report.sessionName ?? '앙상블'} · ${report.kind === 'done' ? '보고' : report.kind === 'failed' ? '멈춤' : '질문'}`;
+			native.notify(title, oneLine(report.text.replace(/[#*`>_]/g, ''), 160));
+		}
+	}), []);
+}
+
+function Screen({ route }: { route: Route }) {
+	switch (route.name) {
+		case 'center': return <CommandCenter />;
+		case 'chat': return <ChatView sessionId={route.sessionId} />;
+		case 'tasks': return <TasksView issueKey={route.issueKey} />;
+		case 'reports': return <ReportsView />;
+		case 'settings': return <SettingsView />;
+	}
+}
+
+export function App() {
+	const route = useRoute();
+	useDesktopNotifications();
+
+	if (!connected) {
+		return (
+			<div className="flex h-full items-center justify-center">
+				<div className="flex flex-col items-center gap-2 text-muted">
+					<Unplug size={28} className="text-faint" />
+					<div className="text-[14px] font-medium text-fg">엔진에 연결되지 않았습니다</div>
+					<div className="text-[12px]">앙상블 앱 안에서 여세요.</div>
+				</div>
+			</div>
+		);
+	}
+
+	return (
+		<MotionConfig reducedMotion="user" transition={{ duration: 0.2, ease: EASE }}>
+			<div className="app-backdrop" aria-hidden />
+			<div className="relative z-[1] flex h-full">
+				<Rail route={route} />
+				<main className="relative min-w-0 flex-1 overflow-hidden">
+					<AnimatePresence mode="wait" initial={false}>
+						<motion.div
+							key={route.name}
+							className="absolute inset-0"
+							initial={{ opacity: 0, y: 6 }}
+							animate={{ opacity: 1, y: 0 }}
+							exit={{ opacity: 0, y: -4, transition: { duration: 0.1 } }}
+							transition={{ duration: 0.2, ease: EASE }}
+						>
+							<Screen route={route} />
+						</motion.div>
+					</AnimatePresence>
+				</main>
+			</div>
+			<Toasts />
+			<NewSessionDialog />
+			<LoginGuideDialog />
+			<PromptHost />
+		</MotionConfig>
+	);
+}

@@ -1,0 +1,6428 @@
+// 앙상블 모바일 화면. PC 의 앙상블이 내려주고, 휴대폰 앱(웹뷰)이나 브라우저가 띄운다.
+// 빌드 없이 그대로 쓰는 스크립트다. PC 와는 /remote/* 주소로만 이야기한다.
+(function () {
+	'use strict';
+
+	/** 휴대폰 앱이 넣어 주는 다리. 브라우저로 열면 없다. */
+	const bridge = window.EnsembleApp || null;
+
+	// ---- 테마 (밝기·색) ----
+	// 휴대폰 앱이면 앱에 저장한다(같은 Wi-Fi·중계 등 주소가 달라도 같은 테마). 브라우저나 옛 앱은 이 주소의 저장소에 둔다.
+	const THEME_KEY = 'ensemble.theme';
+	const THEME_MODES = [['system', '휴대폰 설정'], ['light', '밝게'], ['dark', '어둡게']];
+	/** 색 테마. [id, 이름, 밝을 때 색, 어두울 때 색]. 종이 말고는 PC 의 그라데이션 테마와 같은 강조색이다. */
+	/** [이름, 보이는 이름, 밝을 때 강조색, 어두울 때 강조색, 그라데이션 세 색(종이는 없음)]. 색은 app.css 의 data-palette 규칙과 같다. */
+	const THEME_PALETTES = [
+		['paper', '종이', '#795323', '#D2A566', null],
+		['aurora', '오로라', '#6D5CF5', '#9A8CFF', ['#7C5CFF', '#4F8CFF', '#22C3B5']],
+		['ocean', '바다', '#2563EB', '#60A5FA', ['#22D3EE', '#3B82F6', '#6366F1']],
+		['forest', '숲', '#0F9F7A', '#34D399', ['#34D399', '#14B8A6', '#A3E635']],
+		['blossom', '벚꽃', '#DB2777', '#F472B6', ['#F472B6', '#E879F9', '#A78BFA']],
+		['sunset', '노을', '#E5484D', '#FF8A8F', ['#FF5E7E', '#FF8A4C', '#FFC145']],
+		['nebula', '은하', '#7C3AED', '#B794FF', ['#6366F1', '#A855F7', '#EC4899']],
+	];
+	const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+	function readTheme() {
+		let saved = null;
+		try {
+			saved = bridge && bridge.uiTheme ? JSON.parse(bridge.uiTheme()) : null;
+		} catch (error) {
+			saved = null;
+		}
+		if (!saved || !saved.mode) {
+			try {
+				saved = JSON.parse(localStorage.getItem(THEME_KEY) || 'null');
+			} catch (error) {
+				saved = null;
+			}
+		}
+		const mode = saved && THEME_MODES.some(item => item[0] === saved.mode) ? saved.mode : 'system';
+		const palette = saved && THEME_PALETTES.some(item => item[0] === saved.palette) ? saved.palette : 'paper';
+		return { mode, palette };
+	}
+
+	let theme = readTheme();
+
+	/** 고른 테마를 화면에 입힌다. 밝기가 "휴대폰 설정"이면 휴대폰의 어두운 모드를 따른다. */
+	function applyTheme() {
+		const dark = theme.mode === 'dark' || (theme.mode === 'system' && darkQuery.matches);
+		const html = document.documentElement;
+		html.dataset.mode = dark ? 'dark' : 'light';
+		html.dataset.palette = theme.palette;
+		html.style.colorScheme = dark ? 'dark' : 'light';
+		// 브라우저의 위 막대 색(휴대폰 앱에서는 앱이 따로 맞춘다).
+		const side = getComputedStyle(html).getPropertyValue('--side').trim();
+		document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
+			meta.removeAttribute('media');
+			if (side) {
+				meta.setAttribute('content', side);
+			}
+		});
+	}
+
+	function setTheme(changes) {
+		theme = { ...theme, ...changes };
+		try {
+			localStorage.setItem(THEME_KEY, JSON.stringify(theme));
+		} catch (error) {
+			// 저장소를 못 써도 이번에는 바꾼다.
+		}
+		try {
+			if (bridge && bridge.setUiTheme) {
+				bridge.setUiTheme(JSON.stringify(theme));
+			}
+		} catch (error) {
+			// 옛 앱: 이 주소에만 남는다.
+		}
+		applyTheme();
+	}
+
+	darkQuery.addEventListener('change', () => {
+		if (theme.mode === 'system') {
+			applyTheme();
+		}
+	});
+	applyTheme();
+
+	// ---- 로딩 화면 (index.html 의 #splash) ----
+	// 화면 파일을 다 받아 이 글이 돌기 시작했으니 "화면 받기"는 끝났다. 첫 PC 상태를 받아 그리면 걷는다.
+	const splash = document.getElementById('splash');
+	let booted = !splash;
+	function bootStep(step, value) {
+		const node = splash && splash.querySelector('[data-step="' + step + '"]');
+		if (node) {
+			node.dataset.state = value;
+		}
+	}
+	function bootNote(text) {
+		const note = splash && splash.querySelector('.splash-note');
+		if (note) {
+			note.textContent = text || '';
+		}
+	}
+	/** 첫 화면을 그렸거나 더 기다릴 까닭이 없으면 로딩 화면을 걷는다. */
+	function bootDone() {
+		if (booted) {
+			return;
+		}
+		booted = true;
+		splash.classList.add('leaving');
+		setTimeout(() => splash.remove(), 300);
+	}
+	bootStep('screen', 'done');
+	bootStep('state', 'active');
+	// 무슨 일이 있어도 로딩 화면에 갇히지 않는다.
+	setTimeout(bootDone, 20000);
+	// 화면 틀: 넓은 화면(펼친 폴드, 태블릿)에서는 PC 처럼 왼쪽에 그림 막대(rail)와 목록(side)을 두고, 오른쪽(view)에 본문을 둔다.
+	// 좁은 화면(휴대폰)에서는 rail 과 side 를 감추고 view 만 쓴다. 각 화면은 view(root) 에 그린다.
+	const appRoot = document.getElementById('app');
+	const rail = document.createElement('nav');
+	rail.className = 'rail';
+	rail.setAttribute('aria-label', '화면');
+	const side = document.createElement('aside');
+	side.className = 'side';
+	const root = document.createElement('div');
+	root.className = 'view';
+	// 처음 화면("PC에 연결하는 중…")은 본문으로 옮긴다.
+	while (appRoot.firstChild) {
+		root.appendChild(appRoot.firstChild);
+	}
+	appRoot.appendChild(rail);
+	appRoot.appendChild(side);
+	appRoot.appendChild(root);
+	/** 펼친 폴드·태블릿처럼 넓은 화면. 접거나 펴면 화면을 다시 그린다. */
+	const wideQuery = window.matchMedia('(min-width: 700px)');
+	const isWide = () => wideQuery.matches;
+
+	const state = {
+		snapshot: null,
+		gen: 0,
+		sessionId: null,
+		entries: null,
+		rev: 0,
+		failures: 0,
+		offline: false,
+		unpaired: false,
+		drafts: new Map(),
+		attachments: [],
+		sending: false,
+		/** 관리 화면: 고른 세션, 지시 대상 방식, 상태 거르기, 쓰던 지시. */
+		selected: new Set(),
+		target: 'auto',
+		filter: 'all',
+		commandDraft: '',
+		/** 관리 화면 지시에 붙인 사진·파일. */
+		commandAttachments: [],
+		/** 새 세션 화면에 쓰던 이름·첫 메시지와 고른 에이전트. */
+		newDraft: { name: '', message: '', kind: '' },
+		/** 알아서 맡기기: 받을 세션 미리 보기와 사용자가 직접 고른 세션. */
+		plan: null,
+		planOverride: undefined,
+		/** 대화에서 뒤로 갈 곳 (관리 또는 세션 목록). */
+		home: '#/',
+		reports: null,
+		reportFilter: 'all',
+		/** 보고 화면에서 뒤로 갈 곳과, 펼친 뒤 보여 줄 파일 번호. */
+		reportBack: '#/reports',
+		reportFocus: undefined,
+		lastHash: '#/',
+		/** AI일감 보드: 받은 일감, 못 받았을 때의 까닭, 상태 거르기. */
+		tasks: null,
+		tasksError: '',
+		taskFilter: 'all',
+		/** 에이전트 종류별 설정 목록 (모델·생각 깊이·권한). 대화 화면이 처음 열 때 받는다. */
+		kindOptions: {},
+		/** 관리 화면에서 알아서 맡길 때 새 세션을 만들게 되면 쓸 모델·생각 깊이·권한. 고르기 전에는 null. */
+		dispatchSettings: null,
+	};
+
+	// ---- 쓰다 만 글 ----
+	// 대화·관리 지시·새 세션에 쓰던 글은 앱을 닫거나 휴대폰이 꺼져도 남도록 기기에 적어 둔다. 보내면 지운다.
+
+	const DRAFT_KEY = 'ensemble.drafts.v1';
+	let draftTimer = 0;
+
+	function restoreDrafts() {
+		try {
+			const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+			if (!saved || typeof saved !== 'object') {
+				return;
+			}
+			for (const pair of Array.isArray(saved.chat) ? saved.chat : []) {
+				if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string' && pair[1]) {
+					state.drafts.set(pair[0], pair[1]);
+				}
+			}
+			if (typeof saved.command === 'string') {
+				state.commandDraft = saved.command;
+			}
+			const fresh = saved.newSession;
+			if (fresh && typeof fresh === 'object') {
+				state.newDraft = { name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
+			}
+		} catch {
+			// 기기 저장소를 쓸 수 없다. 쓰던 글은 이번에만 남는다.
+		}
+	}
+
+	/** 쓰던 글을 기기에 적는다. now 가 아니면 잠깐 모았다가 적는다. */
+	function saveDrafts(now) {
+		clearTimeout(draftTimer);
+		const write = () => {
+			try {
+				const chat = [...state.drafts].filter(pair => pair[0] && pair[1]);
+				localStorage.setItem(DRAFT_KEY, JSON.stringify({ chat, command: state.commandDraft, newSession: state.newDraft }));
+			} catch {
+				// 기기 저장소를 쓸 수 없다.
+			}
+		};
+		if (now) {
+			write();
+		} else {
+			draftTimer = setTimeout(write, 300);
+		}
+	}
+
+	restoreDrafts();
+	// 앱을 내리거나 닫기 직전에는 모은 글을 바로 적는다.
+	document.addEventListener('visibilitychange', () => {
+		if (document.hidden) {
+			saveDrafts(true);
+		}
+	});
+	window.addEventListener('pagehide', () => saveDrafts(true));
+
+	// ---- 작은 도구 ----
+
+	function el(tag, className, text) {
+		const node = document.createElement(tag);
+		if (className) {
+			node.className = className;
+		}
+		if (text !== undefined && text !== null) {
+			node.textContent = text;
+		}
+		return node;
+	}
+
+	function button(className, text, onClick) {
+		const node = el('button', className, text);
+		node.type = 'button';
+		node.addEventListener('click', onClick);
+		return node;
+	}
+
+	/** 그림 글자(픽토그램). 글은 선으로, { fill } 은 채운 모양으로 그린다. */
+	const ICONS = {
+		back: 'M15 5l-7 7 7 7',
+		plus: 'M12 5v14M5 12h14',
+		more: 'M5 12h.01M12 12h.01M19 12h.01',
+		image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
+		attach: 'M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9',
+		file: 'M6 3h8l5 5v13H6zM14 3v5h5',
+		send: 'M12 19V5M6 11l6-6 6 6',
+		stop: { fill: 'M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z' },
+		zap: 'M13 2 4.5 13.5H11L10 22l8.5-11.5H13z',
+		clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
+		alarm: 'M12 9v4l2 2M5 3 2 6M19 3l3 3M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0z',
+		trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+		close: 'M6 6l12 12M18 6 6 18',
+		expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+		play: { fill: 'M8 5.6v12.8a1 1 0 0 0 1.53.85l10.2-6.4a1 1 0 0 0 0-1.7L9.53 4.75A1 1 0 0 0 8 5.6z' },
+		pause: { fill: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z' },
+		rotate: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+		external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+		sun: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+		moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z',
+		hurry: 'M4 6l7 6-7 6zM13 6l7 6-7 6z',
+		broadcast: 'M3 10v4h4l6 4V6l-6 4zM17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11',
+		apply: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+		folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+		forward: 'M14 5l6 6-6 6M20 11H9a5 5 0 0 0-5 5v3',
+		// 넓은 화면의 그림 막대
+		manage: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+		sessions: 'M4 5h16v11H9l-5 4z',
+		tasks: 'M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v7h-4z',
+		reports: 'M4 4h16v16H4zM4 14h5l1.5 2h3l1.5-2h5',
+		// 일감 흐름의 사건 종류
+		born: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z',
+		assign: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M19 8v6M16 11h6',
+		work: 'M7 5l12 7-12 7z',
+		step: 'M5 12l5 5 9-10',
+		message: 'M4 5h16v11H9l-5 4z',
+		feedback: 'M4 5h16v11H9l-5 4zM12 8v3M12 13.5h.01',
+		question: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.7M12 17h.01',
+		answer: 'M10 8l-5 5 5 5M5 13h9a5 5 0 0 1 5 5v1',
+		fork: 'M6 3v12M6 21a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM18 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM18 9a9 9 0 0 1-9 9',
+		join: 'M6 21V9M6 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM18 21a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM6 9a9 9 0 0 0 9 9',
+		handoff: 'M4 8h15l-4-4M20 16H5l4 4',
+		report: 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7',
+		commit: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v6M12 16v6',
+		push: 'M12 16V4M7 9l5-5 5 5M5 20h14',
+		status: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16z',
+		note: 'M9 3h6l-1 6 3 3H7l3-3zM12 12v9',
+		todo: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16z',
+		doing: 'M7 5l12 7-12 7z',
+		done: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM8 12l3 3 5-6',
+		unknown: 'M9 6v12M15 6v12',
+		open: 'M12 3a9 9 0 1 0 9 9',
+		// 일감 칩
+		agents: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6',
+		calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+		history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
+		target: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 12h.01',
+		chevron: 'M9 6l6 6-6 6',
+		// 대화 화면의 설정 고르기
+		cpu: 'M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM10 10h4v4h-4z',
+		brain: 'M12 5a3 3 0 0 0-5.6-1.5A3 3 0 0 0 4 8a3 3 0 0 0 0 5 3 3 0 0 0 2.5 4.5A3 3 0 0 0 12 19zM12 5a3 3 0 0 1 5.6-1.5A3 3 0 0 1 20 8a3 3 0 0 1 0 5 3 3 0 0 1-2.5 4.5A3 3 0 0 1 12 19z',
+		shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
+		shieldOpen: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM12 8v5M12 16h.01',
+		fold: 'M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16',
+		caret: 'M7 10l5 5 5-5',
+	};
+
+	function svgIcon(name) {
+		const ns = 'http://www.w3.org/2000/svg';
+		const shape = ICONS[name];
+		const filled = typeof shape === 'object';
+		const svg = document.createElementNS(ns, 'svg');
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('fill', 'none');
+		svg.setAttribute('stroke', filled ? 'none' : 'currentColor');
+		svg.setAttribute('stroke-width', name === 'more' ? '3' : '2');
+		svg.setAttribute('stroke-linecap', 'round');
+		svg.setAttribute('stroke-linejoin', 'round');
+		svg.setAttribute('aria-hidden', 'true');
+		const path = document.createElementNS(ns, 'path');
+		path.setAttribute('d', filled ? shape.fill : shape);
+		if (filled) {
+			path.setAttribute('fill', 'currentColor');
+		}
+		svg.appendChild(path);
+		return svg;
+	}
+
+	/** 이름표를 단다. 아이콘만 있어도 길게 누르거나 마우스를 올리면 무엇인지 보인다. */
+	function tip(node, text) {
+		node.dataset.tip = text;
+		node.setAttribute('aria-label', text);
+		return node;
+	}
+
+	/** 그림 글자 단추. label 은 이름표로 보인다. */
+	function iconButton(name, label, onClick, className) {
+		const node = button('icon' + (className ? ' ' + className : ''), '', onClick);
+		node.appendChild(svgIcon(name));
+		return tip(node, label);
+	}
+
+	/** 글 옆에 붙이는 작은 그림 글자. */
+	function badge(name, label) {
+		const node = el('span', 'mark');
+		node.appendChild(svgIcon(name));
+		return tip(node, label);
+	}
+
+	// ---- 이름표: 길게 누르기(터치)·마우스 올리기 ----
+
+	let tipNode = null;
+	let tipTimer = 0;
+	let tipHideTimer = 0;
+	let tipPress = null;
+	let swallowClick = false;
+
+	function showTip(target) {
+		if (!target.isConnected || !target.dataset.tip) {
+			return;
+		}
+		if (!tipNode) {
+			tipNode = el('div', 'tip');
+			tipNode.setAttribute('role', 'tooltip');
+			document.body.appendChild(tipNode);
+		}
+		clearTimeout(tipHideTimer);
+		tipNode.textContent = target.dataset.tip;
+		tipNode.classList.add('show');
+		const box = target.getBoundingClientRect();
+		const left = Math.max(8, Math.min(window.innerWidth - tipNode.offsetWidth - 8, box.left + box.width / 2 - tipNode.offsetWidth / 2));
+		const above = box.top - tipNode.offsetHeight - 8;
+		tipNode.style.left = left + 'px';
+		tipNode.style.top = (above >= 8 ? above : box.bottom + 8) + 'px';
+	}
+
+	function hideTip(delay) {
+		clearTimeout(tipTimer);
+		clearTimeout(tipHideTimer);
+		tipHideTimer = setTimeout(() => {
+			if (tipNode) {
+				tipNode.classList.remove('show');
+			}
+		}, delay || 0);
+	}
+
+	function tipTarget(event) {
+		return event.target && event.target.closest ? event.target.closest('[data-tip]') : null;
+	}
+
+	document.addEventListener('pointerdown', event => {
+		hideTip();
+		const target = tipTarget(event);
+		if (!target || event.pointerType === 'mouse') {
+			return;
+		}
+		tipPress = { x: event.clientX, y: event.clientY };
+		tipTimer = setTimeout(() => {
+			// 길게 누르면 이름표만 보이고, 손을 떼도 누른 것으로 치지 않는다.
+			swallowClick = true;
+			showTip(target);
+		}, 450);
+	}, true);
+	document.addEventListener('pointermove', event => {
+		if (tipPress && Math.hypot(event.clientX - tipPress.x, event.clientY - tipPress.y) > 10) {
+			tipPress = null;
+			clearTimeout(tipTimer);
+		}
+	}, true);
+	const endPress = () => {
+		if (!tipPress) {
+			return;
+		}
+		tipPress = null;
+		clearTimeout(tipTimer);
+		if (swallowClick) {
+			hideTip(1600);
+			setTimeout(() => { swallowClick = false; }, 400);
+		}
+	};
+	// 글을 쓰거나 화면을 밀면 이름표를 바로 치운다.
+	document.addEventListener('input', () => hideTip(), true);
+	document.addEventListener('scroll', () => hideTip(), true);
+	document.addEventListener('pointerup', endPress, true);
+	document.addEventListener('pointercancel', endPress, true);
+	document.addEventListener('click', event => {
+		if (swallowClick) {
+			swallowClick = false;
+			event.preventDefault();
+			event.stopPropagation();
+		}
+	}, true);
+	document.addEventListener('contextmenu', event => {
+		if (tipTarget(event)) {
+			event.preventDefault();
+		}
+	});
+	document.addEventListener('pointerover', event => {
+		const target = event.pointerType === 'mouse' ? tipTarget(event) : null;
+		if (target) {
+			clearTimeout(tipTimer);
+			tipTimer = setTimeout(() => showTip(target), 350);
+		}
+	});
+	document.addEventListener('pointerout', event => {
+		const target = event.pointerType === 'mouse' ? tipTarget(event) : null;
+		if (target && !target.contains(event.relatedTarget)) {
+			hideTip();
+		}
+	});
+
+	const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+	function ago(ts) {
+		if (!ts) {
+			return '';
+		}
+		const seconds = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+		if (seconds < 60) {
+			return '방금';
+		}
+		if (seconds < 3600) {
+			return Math.floor(seconds / 60) + '분 전';
+		}
+		if (seconds < 86400) {
+			return Math.floor(seconds / 3600) + '시간 전';
+		}
+		if (seconds < 86400 * 7) {
+			return Math.floor(seconds / 86400) + '일 전';
+		}
+		const date = new Date(ts);
+		return (date.getMonth() + 1) + '월 ' + date.getDate() + '일';
+	}
+
+	function duration(ms) {
+		const seconds = Math.round(ms / 1000);
+		return seconds < 60 ? seconds + '초' : Math.floor(seconds / 60) + '분 ' + (seconds % 60) + '초';
+	}
+
+	const STATE_LABEL = { busy: '작업 중', awake: '대기', idle: '쉬는 중', error: '오류' };
+	const KIND_LABEL = { 'claude': 'Claude', 'codex': 'Codex' };
+
+	let toastTimer = 0;
+	function toast(message) {
+		let node = document.querySelector('.toast');
+		if (!node) {
+			node = el('div', 'toast');
+			node.setAttribute('role', 'status');
+			document.body.appendChild(node);
+		}
+		node.textContent = message;
+		node.classList.add('show');
+		clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => node.classList.remove('show'), 3500);
+	}
+
+	// ---- PC 와 이야기하기 ----
+
+	class ApiError extends Error { }
+	class NetworkError extends Error { }
+
+	async function post(path, body, timeoutMs, signal) {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs || 15000);
+		if (signal) {
+			signal.addEventListener('abort', () => controller.abort());
+		}
+		let response;
+		try {
+			response = await fetch(path, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', 'X-Ensemble': '1' },
+				body: JSON.stringify(body || {}),
+				credentials: 'same-origin',
+				cache: 'no-store',
+				signal: controller.signal,
+			});
+		} catch (error) {
+			throw new NetworkError(String(error && error.message || error));
+		} finally {
+			clearTimeout(timer);
+		}
+		if (response.status === 401) {
+			becomeUnpaired();
+			throw new ApiError('이 기기는 연결이 해제됐습니다.');
+		}
+		let data = {};
+		try {
+			data = await response.json();
+		} catch (error) {
+			// 본문이 없거나 JSON 이 아니다.
+		}
+		if (!response.ok) {
+			throw new ApiError(data && data.error || '요청을 처리하지 못했습니다.');
+		}
+		return data;
+	}
+
+	function api(url, data, timeoutMs) {
+		return post('/remote/api', { url, data: data || {} }, timeoutMs || 30000);
+	}
+
+	/** 첨부를 실어 보내는 요청은 크기에 맞춰 더 기다린다 (NAS 중계로 몇 MB 를 올리면 30초를 넘을 수 있다). */
+	function uploadTimeout(attachments) {
+		const bytes = attachments.reduce((sum, item) => sum + (item.data ? item.data.length : 0), 0);
+		return 30000 + Math.min(150000, Math.round(bytes / 1024 / 1024 * 12000));
+	}
+
+	function becomeUnpaired() {
+		if (state.unpaired) {
+			return;
+		}
+		state.unpaired = true;
+		if (bridge && bridge.unpaired) {
+			bridge.unpaired();
+			return;
+		}
+		bootDone();
+		appRoot.classList.add('unpaired');
+		root.textContent = '';
+		const box = el('div', 'empty');
+		box.appendChild(el('h2', null, '연결이 해제됐습니다'));
+		box.appendChild(el('p', null, 'PC의 앙상블에서 "모바일 연결"을 열어 새 QR을 만들고, 휴대폰 앱으로 다시 스캔하세요.'));
+		root.appendChild(box);
+	}
+
+	let lastReconnect = 0;
+	let rejoinTimer = 0;
+	function setOffline(offline) {
+		if (state.offline !== offline) {
+			state.offline = offline;
+			document.body.classList.toggle('offline', offline);
+			clearTimeout(rejoinTimer);
+			document.body.classList.toggle('rejoined', !offline);
+			if (offline) {
+				// 숨어 있던 띠가 다시 보이면 고양이 걸음이 처음부터 시작되므로 시계에 다시 맞춘다.
+				document.querySelectorAll('.banner').forEach(syncCatRoad);
+			} else {
+				// 다시 닿으면 잠깐 "다시 연결됐습니다!" 와 함께 고양이들이 만세를 부르고 띠가 내려간다.
+				rejoinTimer = setTimeout(() => {
+					document.body.classList.remove('rejoined');
+					// PC 를 다시 켜고(새 버전을 넣고) 돌아왔다. 다음 끊김은 평소 말로 알린다.
+					if (state.pcWork) {
+						setPcWork('');
+					}
+				}, 2600);
+			}
+		}
+		if (offline) {
+			// 닿지 않으면 로딩 화면 대신 평소 화면과 "연결 끊김" 띠를 보인다. 메뉴로 가 설정을 볼 수 있다.
+			bootDone();
+		}
+		if (offline && bridge && bridge.reconnect && Date.now() - lastReconnect > 20000) {
+			// 화면은 그대로 두고, 앱이 뒤에서 길(같은 Wi-Fi 또는 중계)을 다시 고른다.
+			lastReconnect = Date.now();
+			bridge.reconnect();
+		}
+	}
+
+	/** 처음 켤 때 미리 보낸 관리 화면 자료 요청. 한 번만 쓴다. */
+	let bootSnapshot = null;
+
+	async function loadSnapshot() {
+		// 관리 화면 한 장에 필요한 것(세션별 지금 하는 일, 답을 기다리는 질문, 최근 보고)을 한 번에 받는다.
+		const early = bootSnapshot;
+		bootSnapshot = null;
+		const snapshot = await (early || api('/api/overview'));
+		// 받았으면 닿은 것이다. 기다림 요청(최대 35초)이 돌아오기 전에도 끊김 띠를 내린다.
+		state.failures = 0;
+		setOffline(false);
+		state.snapshot = snapshot;
+		state.gen = snapshot.gen;
+		renderForSnapshot();
+		if (state.pcWork && state.pcWorkFrom && snapshot.started && snapshot.started !== state.pcWorkFrom) {
+			pcBack();
+		}
+		offerPc(snapshot.pc);
+		if (!booted) {
+			bootStep('state', 'done');
+			bootDone();
+		}
+	}
+
+	async function loadHistory() {
+		const sessionId = state.sessionId;
+		if (!sessionId) {
+			return;
+		}
+		const result = await api('/api/history', { sessionId });
+		if (state.sessionId !== sessionId) {
+			return;
+		}
+		// 내용이 남지 않은 생각(끝난 것)은 보여 줄 것이 없다.
+		state.entries = result.entries.filter(entry => !(entry.type === 'thinking' && !entry.streaming && !String(entry.text || '').trim()));
+		state.rev = result.rev;
+		renderEntries();
+	}
+
+	let waitAbort = null;
+	/** 보고 있는 세션이 바뀌면 기다리던 요청을 끊고 새 세션으로 다시 기다린다. */
+	function restartWait() {
+		if (waitAbort) {
+			waitAbort.abort();
+		}
+	}
+
+	async function loop() {
+		while (!state.unpaired) {
+			const sessionId = state.sessionId;
+			waitAbort = new AbortController();
+			const aborted = waitAbort.signal;
+			try {
+				if (!state.snapshot) {
+					await loadSnapshot();
+				}
+				const result = await post('/remote/wait', { gen: state.gen, session: sessionId || undefined, rev: state.rev }, 35000, aborted);
+				state.failures = 0;
+				setOffline(false);
+				if (result.gen !== state.gen) {
+					await loadSnapshot();
+				}
+				if (sessionId && sessionId === state.sessionId && result.rev !== undefined && result.rev !== state.rev) {
+					await loadHistory();
+				}
+				await sleep(300); // 글자가 쏟아질 때 너무 자주 묻지 않는다.
+			} catch (error) {
+				if (state.unpaired) {
+					return;
+				}
+				if (aborted.aborted) {
+					continue;
+				}
+				if (error instanceof NetworkError) {
+					// PC 를 다시 켜는 중이면 다시 닿자마자 스냅숏을 새로 받아 새로 뜬 것을 알아본다.
+					if (state.pcWork) {
+						state.gen = -1;
+					}
+					state.failures++;
+					if (state.failures >= 2) {
+						setOffline(true);
+					}
+				}
+				if (!booted) {
+					bootStep('state', 'retry');
+					bootNote(error instanceof NetworkError ? 'PC가 답하지 않아 다시 묻는 중입니다…' : (error.message || 'PC 상태를 받지 못해 다시 묻는 중입니다…'));
+				}
+				await sleep(2000);
+			}
+		}
+	}
+
+	// ---- 글 꾸미기 (HTML 을 만들지 않고 요소로만 조립한다) ----
+
+	/*
+	 * 마크다운 링크·이미지의 대상. PC 화면·엔진(common/markdownPaths.ts)과 같은 규칙이다.
+	 *  - `(<경로>)` 꺾쇠: 안에 공백이 있어도 된다.
+	 *  - 꺾쇠 없는 PC 절대 경로(C:\ C:/ \\서버 file:)는 줄 안에서 괄호 짝이 맞는 첫 ) 까지 통째로 경로다
+	 *    (공백·"(x86)" 가능). 끝의 "제목"·'제목' 은 뗀다.
+	 *  - 그 밖(웹 주소·상대 경로)은 공백 전까지.
+	 * start 는 "](" 바로 뒤. 링크가 아니면 null, 맞으면 { target, end(닫는 괄호 다음) }.
+	 */
+	const LOCAL_TARGET = /^(?:[A-Za-z]:[\\/]|\\\\|file:)/i;
+	function linkTargetAt(text, start) {
+		const lineEnd = text.indexOf('\n', start) < 0 ? text.length : text.indexOf('\n', start);
+		const line = text.slice(start, lineEnd);
+		const lead = /^[ \t]*/.exec(line)[0].length;
+		const rest = line.slice(lead);
+		const closeAfter = offset => {
+			const tail = /^(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/.exec(rest.slice(offset));
+			return tail ? start + lead + offset + tail[0].length : -1;
+		};
+		let target;
+		let end;
+		if (rest[0] === '<') {
+			const close = rest.indexOf('>');
+			if (close < 0) {
+				return null;
+			}
+			target = rest.slice(1, close);
+			end = closeAfter(close + 1);
+		} else if (LOCAL_TARGET.test(rest)) {
+			let depth = 0;
+			let at = 0;
+			for (; at < rest.length; at++) {
+				if (rest[at] === '(') {
+					depth++;
+				} else if (rest[at] === ')') {
+					if (!depth) {
+						break;
+					}
+					depth--;
+				}
+			}
+			if (at >= rest.length) {
+				return null;
+			}
+			target = rest.slice(0, at).replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, '').trim();
+			end = start + lead + at + 1;
+		} else {
+			const plain = /^[^\s()]+(?:\([^\s()]*\)[^\s()]*)*/.exec(rest);
+			if (!plain) {
+				return null;
+			}
+			target = plain[0];
+			end = closeAfter(plain[0].length);
+		}
+		return target && end >= 0 ? { target, end } : null;
+	}
+
+	/** 마크다운 이미지가 휴대폰 글에서 남기는 표시. 이미지는 답 아래(PC 에서 받아 보기)나 보고 파일에서 본다. */
+	function imageLabel(alt) {
+		return '[이미지' + (alt.trim() ? ': ' + alt.trim() : '') + ']';
+	}
+
+	/** 링크·이미지 하나. 웹 주소만 누르면 열리고, PC 경로는 이름만 남긴다(휴대폰에서 바로 열 수 없다). */
+	function linkNode(label, target, image) {
+		const shown = image ? imageLabel(label) : (label || target);
+		if (/^https?:\/\//i.test(target)) {
+			const link = el('a', null, shown);
+			link.href = target;
+			link.target = '_blank';
+			link.rel = 'noopener noreferrer';
+			return link;
+		}
+		const name = target.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || target;
+		return tip(el('span', 'md-file', shown), name);
+	}
+
+	function inline(parent, text) {
+		const pattern = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(!?\[[^\]\n]*\]\()|(https?:\/\/[^\s<>"')\]]+)/g;
+		let last = 0;
+		let match;
+		while ((match = pattern.exec(text))) {
+			if (match.index > last) {
+				parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+			}
+			const token = match[0];
+			if (match[1]) {
+				parent.appendChild(el('code', null, token.slice(1, -1)));
+			} else if (match[2]) {
+				parent.appendChild(el('strong', null, token.slice(2, -2)));
+			} else if (match[3]) {
+				const image = token[0] === '!';
+				const link = linkTargetAt(text, match.index + token.length);
+				if (!link) {
+					// 링크가 아니다. 첫 글자만 글로 두고 그 뒤부터 다시 찾는다.
+					parent.appendChild(document.createTextNode(token[0]));
+					last = match.index + 1;
+					pattern.lastIndex = last;
+					continue;
+				}
+				parent.appendChild(linkNode(token.slice(image ? 2 : 1, -2), link.target, image));
+				last = link.end;
+				pattern.lastIndex = last;
+				continue;
+			} else {
+				const link = el('a', null, token);
+				link.href = token;
+				link.target = '_blank';
+				link.rel = 'noopener noreferrer';
+				parent.appendChild(link);
+			}
+			last = match.index + token.length;
+		}
+		if (last < text.length) {
+			parent.appendChild(document.createTextNode(text.slice(last)));
+		}
+	}
+
+	function markdown(text) {
+		const box = el('div', 'md');
+		const parts = String(text || '').split(/```/);
+		parts.forEach((part, index) => {
+			if (index % 2 === 1) {
+				// 코드 덩어리. 첫 줄은 언어 이름일 수 있다.
+				const newline = part.indexOf('\n');
+				const first = newline >= 0 ? part.slice(0, newline).trim() : '';
+				const code = /^[\w+#.-]{0,20}$/.test(first) && newline >= 0 ? part.slice(newline + 1) : part;
+				const pre = el('pre');
+				pre.appendChild(el('code', null, code.replace(/\n$/, '')));
+				box.appendChild(pre);
+				return;
+			}
+			for (const block of part.split(/\n{2,}/)) {
+				if (!block.trim()) {
+					continue;
+				}
+				const heading = /^(#{1,6})\s+(.*)$/.exec(block.trim());
+				if (heading && !block.trim().includes('\n')) {
+					const node = el('p', 'md-heading');
+					inline(node, heading[2]);
+					box.appendChild(node);
+					continue;
+				}
+				const paragraph = el('p');
+				block.replace(/^\n+|\n+$/g, '').split('\n').forEach((line, lineIndex) => {
+					if (lineIndex) {
+						paragraph.appendChild(document.createElement('br'));
+					}
+					const bullet = /^(\s*)[-*]\s+(.*)$/.exec(line);
+					if (bullet) {
+						paragraph.appendChild(document.createTextNode(bullet[1].replace(/\t/g, '  ') + '• '));
+						inline(paragraph, bullet[2]);
+					} else {
+						inline(paragraph, line.replace(/^#{1,6}\s+/, ''));
+					}
+				});
+				box.appendChild(paragraph);
+			}
+		});
+		return box;
+	}
+
+	// ---- 화면 틀 ----
+
+	function header(title, subtitle, options) {
+		const bar = el('header', 'bar');
+		if (options && options.back) {
+			// 넓은 화면에서 왼쪽 목록이 보이면 뒤로 단추는 감춘다 (CSS).
+			bar.appendChild(iconButton('back', '뒤로', () => { location.hash = options.back; }, 'bar-back'));
+		}
+		if (options && options.brand) {
+			// 첫 화면: "앙상블" 글 대신 앱 아이콘을 두고, 그 옆 제목에 연결된 PC 이름을 둔다.
+			const mark = el('img', 'bar-brand');
+			mark.src = '/m/icon.svg';
+			mark.alt = '';
+			bar.appendChild(tip(mark, '앙상블'));
+		}
+		const titles = el('div', 'bar-titles');
+		titles.appendChild(el('div', 'bar-title', title));
+		if (subtitle) {
+			titles.appendChild(el('div', 'bar-sub', subtitle));
+		}
+		bar.appendChild(titles);
+		for (const action of (options && options.actions) || []) {
+			bar.appendChild(iconButton(action.icon, action.label, action.run));
+		}
+		return bar;
+	}
+
+	/*
+	 * 연결 끊김 띠. PC 에 닿지 않는 동안 앙상블 고양이 셋이 PC 에서 휴대폰으로 문서를 손수 나르고 빈손으로 돌아간다.
+	 * 왕복마다 연출(PORTER_ACTS)을 하나 고른다. 대개는 그냥 나르지만, 가끔
+	 *   fall  : 걸려 넘어진다(얼굴부터 철퍼덕, × 눈, 별). 앞에 떨어진 문서를 주워 다시 간다.
+	 *   nap   : 가다가 하품하고 식빵 자세로 존다(Zzz). 깜짝 깨서(!) 후다닥 뛰어간다.
+	 *   plane : 문서를 종이비행기로 접어 날린다. 비틀비틀 날다 땅에 꽂히고(땀), 뛰어가 주워 나른다.
+	 *   chase : 바람에 문서가 날아간다(!). 쫓아가 엉덩이를 흔들다 덮쳐서 잡는다.
+	 *   happy : 문서를 넣고 신나서 하트를 띄우며 제자리에서 빙글빙글 돈다.
+	 * 한 왕복은 모두 PORTER_TRIP 이고 같은 시계(Date.now)에 맞춘다. 연출은 왕복 번호로 정하므로
+	 * 화면을 다시 그려 띠가 새로 생겨도 고양이는 하던 자리에서 하던 연출을 이어 간다.
+	 * 다시 닿으면 잠깐 "다시 연결됐습니다!" 와 함께 고양이들이 만세를 부르고 꽃가루가 날린다(setOffline).
+	 */
+	const PORTER_TRIP = 9000;
+	const PORTER_KINDS = ['siamese', 'gray', 'ginger'];
+	/** [연출, 문서가 휴대폰에 들어가는 때(왕복 중 비율), 뽑힐 몫(합 100)] */
+	const PORTER_ACTS = [
+		['walk', 0.52, 34],
+		['fall', 0.67, 16],
+		['nap', 0.63, 12],
+		['plane', 0.68, 13],
+		['chase', 0.50, 13],
+		['happy', 0.47, 12],
+	];
+	const PORTER_CAT = '<svg class="cat" viewBox="0 0 40 32" width="40" height="32" aria-hidden="true">'
+		+ '<g class="gust"><path d="M-14 9h13M-10 15h17M-16 21h11"/></g>'
+		+ '<g class="fig"><g class="bob">'
+		+ '<path class="tail" d="M10 19 C4.5 18.5 2.5 12.5 6.5 8.5" style="transform-origin:10px 19px"/>'
+		+ '<g class="hip r" style="transform-origin:12.7px 23px"><rect class="leg a pt" x="11" y="22" width="3.4" height="7" rx="1.6" style="transform-origin:12.7px 23px"/></g>'
+		+ '<g class="hip r" style="transform-origin:16.5px 23px"><rect class="leg b pt" x="14.8" y="22" width="3.4" height="7" rx="1.6" style="transform-origin:16.5px 23px"/></g>'
+		+ '<g class="hip f" style="transform-origin:24.2px 23px"><rect class="leg b pt" x="22.5" y="22" width="3.4" height="7" rx="1.6" style="transform-origin:24.2px 23px"/></g>'
+		+ '<g class="hip f" style="transform-origin:28px 23px"><rect class="leg a pt" x="26.3" y="22" width="3.4" height="7" rx="1.6" style="transform-origin:28px 23px"/></g>'
+		+ '<ellipse class="fur" cx="19.5" cy="19.5" rx="11" ry="6.2"/>'
+		+ '<g class="head">'
+		+ '<path class="pt" d="M23.6 9.6 L24.4 3.4 L28.6 7.2 Z"/><path class="pt" d="M30.2 6.6 L34.6 3.6 L35 9.8 Z"/>'
+		+ '<circle class="fur" cx="29.5" cy="13" r="6.8"/>'
+		+ '<ellipse class="mask" cx="33.2" cy="15" rx="3.3" ry="2.5"/>'
+		+ '<circle class="eye" cx="32" cy="12" r="1"/><path class="eye-x" d="M30.9 10.9l2.2 2.2M33.1 10.9l-2.2 2.2"/>'
+		+ '<path class="eye-z" d="M30.7 12.1q1.3 1.3 2.6 0"/><circle class="glass" cx="32" cy="12" r="2.5"/>'
+		+ '<circle class="nose" cx="36" cy="14.6" r="0.8"/>'
+		+ '</g></g></g>'
+		+ '<g class="doc" style="transform-origin:17px 9px"><g transform="rotate(-8 17 9)">'
+		+ '<rect x="12" y="3" width="10" height="12" rx="1"/><path d="M14.2 6.6h5.6M14.2 9.2h5.6M14.2 11.8h3.6"/>'
+		+ '</g></g>'
+		+ '<g class="stars"><g transform="translate(27.5 8)"><path class="star" d="M0 -3.4Q.7 -.7 3.4 0Q.7 .7 0 3.4Q-.7 .7 -3.4 0Q-.7 -.7 0 -3.4Z"/></g>'
+		+ '<g transform="translate(38 7)"><path class="star late" d="M0 -2.9Q.6 -.6 2.9 0Q.6 .6 0 2.9Q-.6 .6 -2.9 0Q-.6 -.6 0 -2.9Z"/></g>'
+		+ '<g transform="translate(33 3)"><path class="star" d="M0 -2.2Q.4 -.4 2.2 0Q.4 .4 0 2.2Q-.4 .4 -2.2 0Q-.4 -.4 0 -2.2Z"/></g></g>'
+		+ '<g class="puff" style="transform-origin:34px 28px"><circle cx="28.5" cy="28.2" r="2.3"/><circle cx="34" cy="27" r="2.8"/><circle cx="39.5" cy="28.2" r="2.3"/></g>'
+		+ '<g class="zz"><text class="z" x="34" y="6">z</text><text class="z late" x="37" y="3">z</text><text class="z later" x="40" y="0">Z</text></g>'
+		+ '<g class="bang"><path d="M33 -7.5v5.5"/><circle cx="33" cy="1.6" r="1.25"/></g>'
+		+ '<g transform="translate(33 -1)"><path class="heart" d="M0 2.6C-3.6 0-3.4-3.2-1.2-3.2-.4-3.2 0-2.6 0-2 0-2.6.4-3.2 1.2-3.2 3.4-3.2 3.6 0 0 2.6Z"/></g>'
+		+ '<path class="sweat" d="M24.5 3.5q-1.8 2.6 0 3.4 1.8-.8 0-3.4Z"/>'
+		+ '</svg>';
+	/** 고양이 손을 떠난 문서(종이비행기·바람에 날린 문서). 길 너비 기준으로 움직이도록 고양이 그림 밖에 둔다. */
+	const PORTER_FLYER = '<div class="flyer"><svg viewBox="0 0 12 14" width="12" height="14" aria-hidden="true">'
+		+ '<g class="plane" transform="translate(6 7) scale(1.5) translate(-6 -7)"><path class="paper" d="M-3 7 L15 3 L5 9 Z"/><path class="fold" d="M5 9 L15 3 L8 12.5 Z"/></g>'
+		+ '<g class="loose"><rect x="1" y="1" width="10" height="12" rx="1"/><path d="M3.2 4.6h5.6M3.2 7.2h5.6M3.2 9.8h3.6"/></g>'
+		+ '</svg></div>';
+	const ROAD_PC = '<svg class="road-pc" viewBox="0 0 40 34" aria-hidden="true">'
+		+ '<rect class="dev" x="2" y="2" width="36" height="23" rx="3.5"/>'
+		+ '<rect class="screen" x="5" y="5" width="30" height="17" rx="1.6"/>'
+		+ '<path class="ln g" d="M8.5 9.5h8"/><path class="ln y" d="M19 9.5h6"/><path class="ln p" d="M10.5 13.5h11"/><path class="ln b" d="M8.5 17.5h6"/>'
+		+ '<rect class="cursor" x="16.5" y="16" width="2" height="3" rx="0.5"/>'
+		+ '<path class="dev" d="M16.5 25 L15.5 29.5 H24.5 L23.5 25 Z"/><rect class="dev" x="11" y="29.5" width="18" height="3" rx="1.5"/>'
+		+ '</svg>';
+	const ROAD_PHONE = '<svg class="road-phone" viewBox="0 0 24 36" aria-hidden="true">'
+		+ '<rect class="dev" x="2" y="1.5" width="20" height="33" rx="4"/>'
+		+ '<rect class="phone-screen" x="4.5" y="5" width="15" height="24" rx="1.8"/>'
+		+ '<rect class="phone-doc" x="7" y="9" width="10" height="2.4" rx="1.2"/><rect class="phone-doc" x="7" y="13.5" width="7" height="2.4" rx="1.2"/><rect class="phone-doc" x="7" y="18" width="9" height="2.4" rx="1.2"/>'
+		+ '<circle class="dev" cx="12" cy="31.7" r="1"/>'
+		+ '</svg>';
+
+	/** 고정 문자열(그림)만 넣는다. 밖에서 온 글은 넣지 않는다. */
+	function markup(html) {
+		const box = document.createElement('div');
+		box.innerHTML = html;
+		return box.firstElementChild;
+	}
+
+	/** 고양이마다 왕복 시작을 1/3 씩 어긋나게 한다. */
+	function porterShift(cat) {
+		return cat * PORTER_TRIP / PORTER_KINDS.length;
+	}
+
+	/** 그 고양이가 그 왕복에서 할 연출. 왕복 번호로 정하므로 띠를 다시 만들어도 같다. */
+	function porterAct(cat, trip) {
+		let h = Math.imul(trip ^ 0x5bd1e995, 0x2c1b3c6d) ^ Math.imul(cat + 7, 0x297a2d39);
+		h ^= h >>> 15;
+		h = Math.imul(h, 0x85ebca6b);
+		h ^= h >>> 13;
+		let roll = (h >>> 0) % 100;
+		for (const act of PORTER_ACTS) {
+			roll -= act[2];
+			if (roll < 0) {
+				return act;
+			}
+		}
+		return PORTER_ACTS[0];
+	}
+
+	/** 그 왕복에서 문서가 휴대폰에 들어갈 때 휴대폰 화면을 밝히고 "+1" 을 띄운다. */
+	function schedulePing(porter, trip, arrive) {
+		const wait = (trip + arrive) * PORTER_TRIP - (Date.now() + porterShift(Number(porter.dataset.cat)));
+		if (wait <= 0) {
+			return;
+		}
+		setTimeout(() => {
+			const road = porter.isConnected && porter.closest('.cat-road');
+			if (!road) {
+				return;
+			}
+			road.classList.remove('ping');
+			void road.offsetWidth;
+			road.classList.add('ping');
+		}, wait);
+	}
+
+	/**
+	 * trip 번째 왕복을 하는 고양이를 새로 만든다. 같은 시계에 맞춰 지연(--d)을 정한다.
+	 * 왕복이 끝날 때 다음 연출이 다르면 새 고양이로 바꿔 끼운다(모든 움직임이 같은 때 새로 시작하도록).
+	 */
+	function makePorter(cat, trip) {
+		const act = porterAct(cat, trip);
+		const porter = el('div', 'porter ' + PORTER_KINDS[cat]);
+		porter.dataset.cat = String(cat);
+		porter.dataset.act = act[0];
+		porter.style.setProperty('--d', (trip * PORTER_TRIP - (Date.now() + porterShift(cat))) + 'ms');
+		porter.appendChild(markup(PORTER_CAT));
+		porter.appendChild(markup(PORTER_FLYER));
+		porter.addEventListener('animationiteration', event => {
+			if (event.target !== porter) {
+				return;
+			}
+			const next = Math.round((Date.now() + porterShift(cat)) / PORTER_TRIP);
+			const nextAct = porterAct(cat, next);
+			if (nextAct[0] !== porter.dataset.act) {
+				porter.replaceWith(makePorter(cat, next));
+			} else {
+				// 같은 연출이면 그대로 둔다. 지연을 바꾸면 걷던 고양이가 튄다.
+				schedulePing(porter, next, nextAct[1]);
+			}
+		});
+		schedulePing(porter, trip, act[1]);
+		return porter;
+	}
+
+	/** 띠의 고양이들을 지금 시계로 새로 만든다. 숨어 있던 띠가 다시 보일 때(움직임이 처음부터 시작될 때) 부른다. */
+	function syncCatRoad(banner) {
+		for (const porter of banner.querySelectorAll('.porter')) {
+			const cat = Number(porter.dataset.cat);
+			porter.replaceWith(makePorter(cat, Math.floor((Date.now() + porterShift(cat)) / PORTER_TRIP)));
+		}
+	}
+
+	function offlineBanner() {
+		const banner = el('div', 'banner');
+		banner.setAttribute('role', 'status');
+		const head = el('div', 'banner-head');
+		head.appendChild(el('span', 'banner-dot'));
+		head.appendChild(el('span', 'banner-off'));
+		head.appendChild(el('span', 'banner-on'));
+		banner.appendChild(head);
+		bannerWords(banner);
+		const road = el('div', 'cat-road');
+		road.setAttribute('aria-hidden', 'true');
+		road.appendChild(markup(ROAD_PC));
+		const lane = el('div', 'cat-lane');
+		PORTER_KINDS.forEach((kind, cat) => {
+			lane.appendChild(makePorter(cat, Math.floor((Date.now() + porterShift(cat)) / PORTER_TRIP)));
+		});
+		road.appendChild(lane);
+		road.appendChild(markup(ROAD_PHONE));
+		road.appendChild(el('span', 'phone-plus', '+1'));
+		banner.appendChild(road);
+		const confetti = el('div', 'confetti');
+		confetti.setAttribute('aria-hidden', 'true');
+		for (let i = 0; i < 12; i++) {
+			confetti.appendChild(el('i'));
+		}
+		banner.appendChild(confetti);
+		return banner;
+	}
+
+	/** 휴대폰에서 PC 앙상블을 다시 시작했거나 새 버전을 넣는 중이면 끊김 띠에 그 말을 쓴다. [끊겼을 때, 다시 닿았을 때] */
+	const PC_WORK_WORDS = {
+		restart: ['PC 앙상블을 다시 켜는 중…', '다시 켜졌습니다!'],
+		apply: ['PC 앙상블에 새 버전을 넣는 중…', '새 버전으로 바뀌었습니다!'],
+	};
+	let pcWorkTimer = 0;
+
+	function bannerWords(banner) {
+		const words = PC_WORK_WORDS[state.pcWork] || ['PC에 닿지 않습니다. 다시 연결하는 중…', '다시 연결됐습니다!'];
+		banner.querySelector('.banner-off').textContent = words[0];
+		banner.querySelector('.banner-on').textContent = words[1];
+	}
+
+	/**
+	 * kind: restart | apply | '' (끝남). 하는 동안은 끊기기 전부터 띠를 보이고(고양이들이 계속 나른다),
+	 * PC 엔진이 새로 뜬 것(스냅숏의 started 가 바뀜)을 보면 만세를 부르고 끝낸다. 3분이 지나도 끝낸다.
+	 */
+	function setPcWork(kind) {
+		state.pcWork = kind || '';
+		state.pcWorkFrom = kind && state.snapshot ? state.snapshot.started || 0 : 0;
+		clearTimeout(pcWorkTimer);
+		if (kind) {
+			pcWorkTimer = setTimeout(() => setPcWork(''), 180000);
+		}
+		if (kind && !document.body.classList.contains('pc-working')) {
+			document.querySelectorAll('.banner').forEach(syncCatRoad);
+		}
+		document.body.classList.toggle('pc-working', !!kind);
+		document.querySelectorAll('.banner').forEach(bannerWords);
+	}
+
+	/** PC 앙상블이 다시 떴다: "다시 켜졌습니다!" 와 만세를 잠깐 보이고 띠를 내린다. */
+	function pcBack() {
+		clearTimeout(rejoinTimer);
+		document.body.classList.add('rejoined');
+		rejoinTimer = setTimeout(() => {
+			document.body.classList.remove('rejoined');
+			setPcWork('');
+		}, 2600);
+	}
+
+	function sessionOf(id) {
+		return state.snapshot && state.snapshot.sessions.find(session => session.id === id);
+	}
+
+	// ---- 세션 목록 ----
+
+	/** 관리 · 세션 · 일감 · 보고. 휴대폰에서는 위 탭, 넓은 화면에서는 왼쪽 그림 막대로 오간다. */
+	const PAGES = [['#/', '관리', 'manage'], ['#/sessions', '세션', 'sessions'], ['#/tasks', '일감', 'tasks'], ['#/reports', '보고', 'reports']];
+
+	/**
+	 * 첫 화면들의 위 막대. 휴대폰에서는 앙상블 아이콘·연결된 PC 이름과 새 세션·메뉴 단추를 두고,
+	 * 넓은 화면에서는 그림 막대에 그 단추가 있으므로 지금 화면 이름만 둔다.
+	 */
+	function homeHeader(page) {
+		const snapshot = state.snapshot;
+		const computer = snapshot ? snapshot.computer : '';
+		if (isWide()) {
+			const entry = PAGES.find(item => item[0] === page);
+			return header(entry ? entry[1] : '앙상블', computer);
+		}
+		return header(computer || 'PC에 연결하는 중…', '', {
+			brand: true,
+			actions: [
+				{ icon: 'plus', label: '새 세션', run: () => { location.hash = '#/new'; } },
+				{ icon: 'more', label: '메뉴', run: () => { location.hash = '#/menu'; } },
+			],
+		});
+	}
+
+	/** 관리 · 세션 · 일감 · 보고 사이를 오가는 탭 (휴대폰). */
+	function tabs(active) {
+		const nav = el('nav', 'tabs');
+		nav.setAttribute('aria-label', '화면');
+		PAGES.forEach(([hash, label]) => {
+			const link = el('a', 'tab' + (active === hash ? ' on' : ''), label);
+			link.href = hash;
+			if (active === hash) {
+				link.setAttribute('aria-current', 'page');
+			}
+			nav.appendChild(link);
+		});
+		return nav;
+	}
+
+	function renderList() {
+		root.textContent = '';
+		root.appendChild(homeHeader('#/sessions'));
+		root.appendChild(tabs('#/sessions'));
+		root.appendChild(offlineBanner());
+		if (isWide()) {
+			// 넓은 화면: 목록은 왼쪽에 있다. 고른 세션의 대화가 여기에 열린다.
+			root.appendChild(placeholder('sessions', '왼쪽에서 세션을 고르면 대화가 여기에 열립니다.'));
+			return;
+		}
+		const list = el('main', 'list');
+		root.appendChild(list);
+		fillSessions(list);
+	}
+
+	/** 그룹별 세션 목록을 채운다. 휴대폰의 세션 탭과 넓은 화면의 왼쪽 목록이 같이 쓴다. */
+	function fillSessions(list) {
+		const snapshot = state.snapshot;
+		if (!snapshot) {
+			list.appendChild(el('p', 'boot', '세션을 불러오는 중…'));
+			return;
+		}
+		if (!snapshot.sessions.length) {
+			const empty = el('div', 'empty');
+			empty.appendChild(el('h2', null, '세션이 없습니다'));
+			empty.appendChild(el('p', null, '＋ 로 새 세션을 만들거나, PC에서 세션을 만들면 여기에 나타납니다.'));
+			list.appendChild(empty);
+			return;
+		}
+		const byOrder = (a, b) => a.order - b.order;
+		const groups = snapshot.groups.slice().sort(byOrder);
+		const sections = [{ name: '', sessions: snapshot.sessions.filter(session => !session.groupId || !groups.some(group => group.id === session.groupId)) }]
+			.concat(groups.map(group => ({ name: group.name, sessions: snapshot.sessions.filter(session => session.groupId === group.id) })));
+		for (const section of sections) {
+			if (!section.sessions.length) {
+				continue;
+			}
+			if (section.name) {
+				list.appendChild(el('h3', 'group', section.name));
+			}
+			for (const session of section.sessions.slice().sort(byOrder)) {
+				list.appendChild(sessionRow(session));
+			}
+		}
+	}
+
+	/** 넓은 화면에서 왼쪽 목록만 있고 아직 고른 것이 없을 때의 본문. */
+	function placeholder(icon, text) {
+		const box = el('main', 'placeholder');
+		const mark = el('div', 'placeholder-mark');
+		mark.appendChild(svgIcon(icon));
+		box.appendChild(mark);
+		box.appendChild(el('p', null, text));
+		return box;
+	}
+
+	function sessionRow(session) {
+		const row = el('a', 'row' + (session.id === state.sessionId ? ' on' : ''));
+		row.href = '#/s/' + session.id;
+		row.appendChild(el('span', 'dot ' + session.state));
+		const body = el('div', 'row-body');
+		const top = el('div', 'row-top');
+		top.appendChild(el('span', 'row-name', session.name));
+		if (session.issueKey) {
+			top.appendChild(el('span', 'chip', session.issueKey));
+		}
+		top.appendChild(el('span', 'row-time', ago(session.lastActivityAt)));
+		body.appendChild(top);
+		const bottom = el('div', 'row-bottom');
+		bottom.appendChild(el('span', 'row-last', session.state === 'error' && session.errorMessage ? session.errorMessage : (session.lastActivity || KIND_LABEL[session.kind] || '')));
+		if (session.pendingQuestions) {
+			bottom.appendChild(el('span', 'badge', '답 필요 ' + session.pendingQuestions));
+		} else if (session.state === 'busy') {
+			bottom.appendChild(el('span', 'working', '작업 중'));
+		}
+		body.appendChild(bottom);
+		row.appendChild(body);
+		return row;
+	}
+
+	// ---- 대화 ----
+
+	let chatNodes = new Map();
+	let chatBox = null;
+	let chatStatus = null;
+	let composer = null;
+	let waitingBar = null;
+
+	function renderChat() {
+		root.textContent = '';
+		chatNodes = new Map();
+		const session = sessionOf(state.sessionId);
+		const bar = header(session ? session.name : '세션', '', {
+			back: state.home,
+			actions: [{ icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
+		});
+		chatStatus = bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
+		root.appendChild(bar);
+		root.appendChild(offlineBanner());
+		chatBox = el('main', 'chat');
+		chatBox.appendChild(el('p', 'boot', '대화를 불러오는 중…'));
+		root.appendChild(chatBox);
+		// 작업 중에 보내 아직 읽지 않은 메시지가 있으면 대화와 입력창 사이에 나온다 (대화를 가리지 않는다).
+		waitingBar = el('div', 'waiting-bar');
+		waitingBar.hidden = true;
+		root.appendChild(waitingBar);
+		root.appendChild(buildComposer());
+		updateChatHeader();
+		if (state.entries) {
+			renderEntries();
+		}
+	}
+
+	/** 세션을 지운다. 대화 기록은 PC 에 남는다. 일하는 중이면 하던 일을 멈추고 지운다. */
+	/** 세션을 지울 때 대화 기록까지 지울지 고르는 칸. */
+	const DELETE_HISTORY_OPTION = {
+		label: '대화 기록도 지우기',
+		warning: '대화 기록과 보낸 첨부 파일을 PC에서 지웁니다. 되살릴 수 없습니다. 보고함의 보고는 남습니다.',
+		action: '기록까지 지우기',
+	};
+
+	async function deleteSessionFromPhone(sessionId) {
+		const session = sessionOf(sessionId);
+		if (!session) {
+			toast('이미 지웠거나 숨긴 세션입니다.');
+			return;
+		}
+		const busy = session.state === 'busy' ? ' 일하는 중이라 하던 일을 멈추고 지웁니다.' : '';
+		const answer = await askWithOption('세션 지우기', '"' + session.name + '" 세션을 지울까요? 고르지 않으면 대화 기록은 PC에 남겨 둡니다.' + busy, '지우기', DELETE_HISTORY_OPTION);
+		if (!answer) {
+			return;
+		}
+		try {
+			await api('/api/delete-session', { sessionId, deleteHistory: answer.checked });
+			if (answer.checked) {
+				forgetSessionFiles(sessionId);
+			}
+			toast('"' + session.name + '" 세션을 ' + (answer.checked ? '대화 기록까지 ' : '') + '지웠습니다.');
+			await loadSnapshot().catch(() => undefined);
+			location.replace(state.home || '#/');
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 지우지 못했습니다.' : (error.message || '지우지 못했습니다.'));
+		}
+	}
+
+	function updateChatHeader() {
+		const session = sessionOf(state.sessionId);
+		if (!chatStatus) {
+			return;
+		}
+		if (!session) {
+			chatStatus.textContent = state.snapshot ? '이 세션은 지워졌거나 숨겨졌습니다.' : '';
+			return;
+		}
+		const title = root.querySelector('.bar-title');
+		if (title) {
+			title.textContent = session.name;
+		}
+		const parts = [KIND_LABEL[session.kind] || session.kind, STATE_LABEL[session.state] || session.state];
+		if (session.contextPercent !== undefined) {
+			parts.push('컨텍스트 ' + session.contextPercent + '%');
+		}
+		chatStatus.textContent = parts.join(' · ');
+		chatStatus.className = 'bar-sub state-' + session.state;
+		if (composer) {
+			composer.refresh();
+		}
+		drawWaiting();
+	}
+
+	/** 작업 중에 보내 에이전트가 아직 읽지 않은 메시지가 있으면, 바로 답 받기와 멈추고 읽기를 보인다. */
+	function drawWaiting() {
+		if (!waitingBar) {
+			return;
+		}
+		const session = sessionOf(state.sessionId);
+		const waiting = session && session.state === 'busy' && state.entries ? state.entries.filter(entry => entry.type === 'user' && entry.waiting) : [];
+		const signature = waiting.map(entry => entry.id).join(',');
+		if (waitingBar.dataset.signature === signature) {
+			return;
+		}
+		waitingBar.dataset.signature = signature;
+		waitingBar.textContent = '';
+		waitingBar.hidden = !waiting.length;
+		if (!waiting.length) {
+			return;
+		}
+		const last = waiting[waiting.length - 1];
+		const label = badge('clock', '작업 중이라 에이전트가 아직 읽지 않았습니다. 지금 단계가 끝나면 읽습니다');
+		label.classList.add('waiting-mark');
+		if (waiting.length > 1) {
+			label.appendChild(el('span', 'waiting-count', String(waiting.length)));
+		}
+		waitingBar.appendChild(label);
+		waitingBar.appendChild(el('span', 'waiting-text', last.text || '첨부'));
+		waitingBar.appendChild(iconButton('zap', '바로 답 받기 · 하던 일은 그대로 둡니다', event => {
+			event.currentTarget.disabled = true;
+			askWaiting(last.id);
+		}, 'round quick'));
+		waitingBar.appendChild(iconButton('stop', '멈추고 이 메시지부터 읽기', event => {
+			event.currentTarget.disabled = true;
+			stopWork(true);
+		}, 'round halt'));
+	}
+
+	async function askWaiting(entryId) {
+		try {
+			await api('/api/ask-now', { sessionId: state.sessionId, entryId });
+			await loadHistory();
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않았습니다.' : (error.message || '바로 답을 받지 못했습니다.'));
+			if (waitingBar) {
+				waitingBar.dataset.signature = '';
+				drawWaiting();
+			}
+		}
+	}
+
+	/** 하던 일을 멈춘다. thenRead 면 작업 중에 보낸 메시지를 버리지 않고 멈춘 뒤 바로 읽게 한다. */
+	async function stopWork(thenRead) {
+		try {
+			await api('/api/interrupt', { sessionId: state.sessionId, thenRead });
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않았습니다.' : (error.message || '멈추지 못했습니다.'));
+		}
+	}
+
+	function attachmentNode(attachment) {
+		const isImage = /^image\//.test(attachment.mimeType || '') && attachment.url;
+		const open = () => {
+			if (!attachment.url) {
+				toast('PC에 있는 파일이라 휴대폰에서 열 수 없습니다.');
+			} else if (bridge && bridge.openFile) {
+				bridge.openFile(location.origin + attachment.url, attachment.name);
+			} else {
+				window.open(attachment.url, '_blank', 'noopener');
+			}
+		};
+		if (isImage) {
+			const image = el('img', 'attach-image');
+			image.src = attachment.url;
+			image.alt = attachment.name;
+			image.loading = 'lazy';
+			image.addEventListener('click', () => mediaViewer([{ kind: 'image', src: attachment.url, label: attachment.name }], 0, { outside: open }));
+			return image;
+		}
+		return button('attach-file', '📎 ' + attachment.name, open);
+	}
+
+	function foldable(className, summaryText, build) {
+		const details = el('details', className);
+		details.appendChild(el('summary', null, summaryText));
+		let built = false;
+		const ensure = () => {
+			if (!built && details.open) {
+				built = true;
+				build(details);
+			}
+		};
+		details.addEventListener('toggle', ensure);
+		details.ensure = ensure;
+		return details;
+	}
+
+	/** 진행 중이라는 표시로만 쓴 글(점 하나 등)인지 본다. */
+	function isProgressDots(text) {
+		return /^[\s.·…。]+$/.test(text || '') && /[.·…。]/.test(text);
+	}
+
+	function entryNode(entry) {
+		switch (entry.type) {
+			case 'user': {
+				const node = el('div', 'msg user');
+				if (entry.from) {
+					node.appendChild(el('div', 'msg-from', '↪ 보낸 세션: ' + entry.from.name));
+				} else if (entry.quick) {
+					node.classList.add('quick');
+					node.appendChild(badge('zap', '즉시 보냄 · 하던 일은 그대로 이어 갑니다'));
+				} else if (entry.broadcast) {
+					node.appendChild(badge('broadcast', '관리 화면에서 여러 에이전트에게 보낸 지시'));
+				}
+				if (entry.waiting) {
+					node.classList.add('waiting');
+					node.appendChild(badge('clock', '작업 중이라 아직 읽지 않았습니다'));
+				}
+				if (entry.attachments && entry.attachments.length) {
+					const attachments = el('div', 'attachments');
+					entry.attachments.forEach(attachment => attachments.appendChild(attachmentNode(attachment)));
+					node.appendChild(attachments);
+				}
+				if (entry.text) {
+					node.appendChild(el('div', 'msg-text', entry.text));
+				}
+				return node;
+			}
+			case 'assistant': {
+				if (!entry.streaming && isProgressDots(entry.text)) {
+					// 진행 중이라는 표시로 찍은 점은 작게 이어 보인다.
+					const dots = el('div', 'msg dots', '·'.repeat(Math.min(entry.text.trim().length, 3)));
+					dots.setAttribute('aria-label', '진행 중');
+					return dots;
+				}
+				const node = el('div', 'msg assistant' + (entry.streaming ? ' streaming' : '') + (entry.quick ? ' quick' : ''));
+				if (entry.quick) {
+					const marks = el('div', 'quick-label');
+					marks.appendChild(badge('zap', '즉시 답 · 하던 일과 따로 바로 답했습니다'));
+					if (entry.forwarded) {
+						marks.appendChild(badge('forward', '지시가 있어 하던 일에도 전했습니다'));
+					}
+					node.appendChild(marks);
+				}
+				// 답에 나온 PC 파일(영상·이미지 등)은 글에서는 이름만 남기고, 아래에서 바로 보고 틀게 한다.
+				const files = !entry.streaming && Array.isArray(entry.files) ? entry.files : [];
+				node.appendChild(markdown(files.length ? plainLinks(entry.text) : entry.text));
+				if (files.length) {
+					const list = el('div', 'chat-files');
+					files.slice(0, 12).forEach((file, index) => list.appendChild(fileView(file, index)));
+					node.appendChild(list);
+				}
+				return node;
+			}
+			case 'thinking':
+				return foldable('fold thinking', entry.streaming ? '생각하는 중…' : '생각', details => details.appendChild(el('div', 'fold-text', entry.text)));
+			case 'tool': {
+				const mark = entry.status === 'running' ? '⏳' : entry.status === 'error' ? '⚠' : '✓';
+				return foldable('fold tool ' + entry.status, mark + ' ' + (!entry.title || entry.title === entry.name ? entry.name : entry.title.startsWith(entry.name) ? entry.title : entry.name + ' — ' + entry.title), details => {
+					if (entry.input) {
+						details.appendChild(el('div', 'fold-label', '입력'));
+						details.appendChild(el('pre', null, entry.input));
+					}
+					if (entry.output) {
+						details.appendChild(el('div', 'fold-label', '결과'));
+						details.appendChild(el('pre', null, entry.output));
+					}
+					if (!entry.input && !entry.output) {
+						details.appendChild(el('div', 'fold-text', '내용이 없습니다.'));
+					}
+				});
+			}
+			case 'notice':
+				return el('div', 'notice ' + entry.level, entry.text);
+			case 'question':
+				return questionNode(entry);
+			case 'result': {
+				const node = el('div', 'result' + (entry.ok ? '' : ' failed'), (entry.ok ? '끝남' : '실패') + ' · ' + duration(entry.durationMs));
+				if (!entry.ok && entry.text) {
+					node.appendChild(el('div', 'result-text', entry.text));
+				}
+				return node;
+			}
+			case 'handoff': {
+				const node = el('div', 'card handoff');
+				node.appendChild(el('div', 'card-kind', '인계'));
+				node.appendChild(el('div', 'card-title', entry.fromName + ' → ' + entry.toName));
+				node.appendChild(el('div', 'card-detail', entry.text.length > 600 ? entry.text.slice(0, 600) + '…' : entry.text));
+				return node;
+			}
+		}
+		return el('div', 'notice info', '');
+	}
+
+	/** 질문 카드. owner 를 주면 관리 화면의 질문함 카드로 그린다 (세션 이름과 시각을 함께 보인다). */
+	function questionNode(entry, owner) {
+		const permission = entry.questionKind === 'permission';
+		const node = el('div', 'card question' + (entry.answer !== undefined ? ' answered' : '') + (permission ? ' permission' : ''));
+		if (owner) {
+			const top = el('div', 'card-top');
+			const who = el('a', 'card-who', owner.sessionName);
+			who.href = '#/s/' + owner.sessionId;
+			top.appendChild(who);
+			top.appendChild(el('span', 'card-kind', permission ? '권한 요청' : '질문'));
+			top.appendChild(el('span', 'card-time', ago(entry.ts)));
+			node.appendChild(top);
+		} else {
+			node.appendChild(el('div', 'card-kind', permission ? '권한 요청' : '질문'));
+		}
+		node.appendChild(el('div', 'card-title', entry.title));
+		if (entry.detail && owner && (permission || entry.detail.length > 300)) {
+			node.appendChild(foldable('fold card-fold', permission ? '요청 내용 보기' : '자세히', details => details.appendChild(el('pre', 'card-detail', entry.detail))));
+		} else if (entry.detail) {
+			node.appendChild(el('pre', 'card-detail', entry.detail));
+		}
+		if (entry.answer !== undefined) {
+			// 답은 값("4")이나 보낸 글("4. 시안-04")로 남는다.
+			const chosen = entry.options.find(option => option.value === entry.answer || option.value + '. ' + option.label === entry.answer);
+			node.appendChild(el('div', 'card-answer', '답: ' + (chosen ? chosen.label : entry.answer)));
+			if (chosen && chosen.imageUrl) {
+				const picked = el('img', 'card-answer-image');
+				picked.alt = chosen.label;
+				picked.loading = 'lazy';
+				picked.src = chosen.imageUrl;
+				node.appendChild(picked);
+			}
+			return node;
+		}
+		const sessionId = owner ? owner.sessionId : state.sessionId;
+		const answer = async value => {
+			if (!value.trim()) {
+				return;
+			}
+			node.classList.add('sending');
+			node.querySelectorAll('button, input').forEach(control => { control.disabled = true; });
+			try {
+				await api('/api/answer', { sessionId, questionId: entry.id, answer: value });
+				forgetQuestion(entry.id);
+				if (owner) {
+					owner.answered();
+				} else {
+					await loadHistory();
+				}
+			} catch (error) {
+				toast(error.message || '답을 보내지 못했습니다.');
+				node.classList.remove('sending');
+				node.querySelectorAll('button, input').forEach(control => { control.disabled = false; });
+			}
+		};
+		// 화면 시안처럼 그림을 보고 고르는 질문: 그림과 고르기 단추를 짝지어 늘어놓는다. 그림을 누르면 크게 보며 넘겨 본다.
+		const pictured = entry.options.filter(option => option.imageUrl);
+		if (pictured.length) {
+			node.classList.add('pictured');
+			const gallery = el('div', 'gallery');
+			pictured.forEach((option, index) => {
+				const item = el('div', 'gallery-item');
+				const view = el('button', 'gallery-image');
+				view.type = 'button';
+				view.setAttribute('aria-label', option.label + ' 크게 보기');
+				const image = el('img');
+				image.alt = option.label;
+				image.loading = 'lazy';
+				image.decoding = 'async';
+				image.onerror = () => item.classList.add('missing');
+				image.src = option.imageUrl;
+				view.appendChild(image);
+				if (/^\d+$/.test(option.value)) {
+					view.appendChild(el('span', 'gallery-number', option.value));
+				}
+				view.addEventListener('click', () => imageViewer(pictured, index, chosen => answer(pictured[chosen].value)));
+				item.appendChild(view);
+				const foot = el('div', 'gallery-foot');
+				foot.appendChild(el('span', 'gallery-label', option.label));
+				foot.appendChild(button('primary pick', '고르기', () => answer(option.value)));
+				item.appendChild(foot);
+				gallery.appendChild(item);
+			});
+			node.appendChild(gallery);
+		}
+		const plainOptions = entry.options.filter(option => !option.imageUrl);
+		if (plainOptions.length) {
+			const options = el('div', 'options');
+			for (const option of plainOptions) {
+				const choice = button('option' + (permission && (option.value === 'allow' || option.value === 'deny') ? ' ' + option.value : ''), option.label, () => answer(option.value));
+				if (option.description) {
+					choice.appendChild(el('span', 'option-desc', option.description));
+				}
+				options.appendChild(choice);
+			}
+			node.appendChild(options);
+		}
+		if (entry.allowFreeText) {
+			const form = el('form', 'free');
+			const input = el('input');
+			input.type = 'text';
+			input.placeholder = '직접 답하기';
+			input.setAttribute('aria-label', '직접 답하기');
+			form.appendChild(input);
+			const send = el('button', 'primary', '보내기');
+			send.type = 'submit';
+			form.appendChild(send);
+			form.addEventListener('submit', event => {
+				event.preventDefault();
+				answer(input.value);
+			});
+			node.appendChild(form);
+		}
+		return node;
+	}
+
+	/**
+	 * 그림을 화면 가득 크게 보며 고른다. 옆으로 밀거나 ‹ › 로 넘기고, "이걸로 고르기"를 누르면 choose(번호)를 부른다.
+	 * 뒤로 가기·닫기로 닫힌다.
+	 */
+/** 화면 시안처럼 그림을 보고 고르는 질문: 그림을 크게 보며 넘겨 보고 고른다. */
+	function imageViewer(options, start, choose) {
+		const items = options.map(option => ({ kind: 'image', src: option.imageUrl, label: option.label, value: option.value }));
+		const numbered = item => /^\d+$/.test(item.value);
+		mediaViewer(items, start, {
+			caption: (item, index) => (numbered(item) ? item.value + '. ' : '') + item.label + '  ·  ' + (index + 1) + ' / ' + items.length,
+			pick: { label: item => (numbered(item) ? item.value + '번 ' : '') + '이걸로 고르기', run: choose },
+		});
+	}
+
+	/** 크게 볼 때 두 번 톡 치면 이 배율로 키운다. */
+	const DOUBLE_TAP_ZOOM = 2.5;
+	const MAX_ZOOM = 8;
+
+	/** 영상 시간: 1:05, 1:02:03 */
+	function mediaClock(seconds) {
+		const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+		const hours = Math.floor(total / 3600);
+		const minutes = Math.floor(total / 60) % 60;
+		const rest = String(total % 60).padStart(2, '0');
+		return hours ? hours + ':' + String(minutes).padStart(2, '0') + ':' + rest : minutes + ':' + rest;
+	}
+
+	/**
+	 * 그림·영상을 화면 가득 보는 창. 휴대폰의 뒤로 가기로도 닫힌다.
+	 * - 그림·영상 모두: 두 손가락으로 벌려 키우고, 두 번 톡 쳐 키우거나 되돌리고, 키운 채로 끌어 옮긴다.
+	 * - 영상: 한 번 톡 치면 틀고 멈춘다. 아래 막대로 원하는 곳으로 옮긴다.
+	 * - 그림이 여럿이면 옆으로 밀어 넘긴다.
+	 * - "가로로 돌려 보기" 는 창 전체를 돌린다. 화면 회전을 잠가 둔 휴대폰에서도 가로로 크게 본다.
+	 * items: [{ kind: 'image'|'video', src, label, value? }]
+	 * opts: { caption(item, index), pick: { label(item, index), run(index) }, time, onClose(time), outside(item) }
+	 */
+	function mediaViewer(items, start, opts) {
+		opts = opts || {};
+		const overlay = el('div', 'viewer');
+		overlay.setAttribute('role', 'dialog');
+		overlay.setAttribute('aria-modal', 'true');
+		const body = el('div', 'viewer-body');
+		overlay.appendChild(body);
+		const head = el('div', 'viewer-head');
+		const caption = el('div', 'viewer-caption');
+		caption.setAttribute('aria-live', 'polite');
+		head.appendChild(caption);
+		const stage = el('div', 'viewer-stage zoomable');
+		const frame = el('div', 'viewer-frame');
+		stage.appendChild(frame);
+		let index = start;
+		let closed = false;
+		let turned = false;
+		/** 지금 보이는 그림 또는 영상. 키우고 옮기는 대상이다. */
+		let target = null;
+		let video = null;
+		// 키운 상태: 틀 가운데 기준으로 옮긴 거리(tx, ty)와 배율(scale)
+		let scale = 1;
+		let tx = 0;
+		let ty = 0;
+
+		const close = fromHistory => {
+			if (closed) {
+				return;
+			}
+			closed = true;
+			const time = video ? video.currentTime : 0;
+			if (video) {
+				video.pause();
+			}
+			clearTimeout(tapTimer);
+			overlay.remove();
+			document.removeEventListener('keydown', onKey);
+			window.removeEventListener('hashchange', onLeave);
+			window.removeEventListener('popstate', onLeave);
+			window.removeEventListener('resize', fitTurn);
+			if (document.fullscreenElement && document.exitFullscreen) {
+				document.exitFullscreen().catch(() => { /* 이미 나왔다 */ });
+			}
+			// 열 때 넣은 뒤로 가기 자리를 걷어 낸다.
+			if (fromHistory !== true && history.state && history.state.ensembleViewer) {
+				history.back();
+			}
+			if (opts.onClose) {
+				opts.onClose(time);
+			}
+		};
+		const onLeave = () => close(true);
+
+		const apply = () => {
+			if (target) {
+				target.style.transform = scale > 1.001 || tx || ty ? 'translate(' + tx + 'px, ' + ty + 'px) scale(' + scale + ')' : '';
+			}
+			overlay.classList.toggle('zoomed', scale > 1.01);
+		};
+		const resetZoom = () => {
+			scale = 1;
+			tx = 0;
+			ty = 0;
+			apply();
+		};
+		const fitTurn = () => {
+			body.style.setProperty('--turn-w', window.innerHeight + 'px');
+			body.style.setProperty('--turn-h', window.innerWidth + 'px');
+		};
+		/** 화면 좌표를 틀 가운데 기준 좌표로 바꾼다. 창을 돌려 볼 때는 거꾸로 돌린다. */
+		const local = (x, y) => {
+			const rect = stage.getBoundingClientRect();
+			const dx = x - (rect.left + rect.width / 2);
+			const dy = y - (rect.top + rect.height / 2);
+			return turned ? { x: dy, y: -dx } : { x: dx, y: dy };
+		};
+		/** 그림·영상이 화면 밖으로 다 나가지 않게 옮긴 거리를 줄인다. */
+		const clampPan = () => {
+			if (!target) {
+				return;
+			}
+			const width = stage.clientWidth;
+			const height = stage.clientHeight;
+			// 틀에 맞춰 늘거나 줄어 보인다. 실제로 차지한 크기로 잰다.
+			const naturalWidth = target.naturalWidth || target.videoWidth;
+			const naturalHeight = target.naturalHeight || target.videoHeight;
+			const ratio = naturalWidth && naturalHeight ? naturalWidth / naturalHeight : width / height;
+			const shownWidth = Math.min(width, height * ratio);
+			const shownHeight = shownWidth / ratio;
+			const maxX = Math.max(0, (shownWidth * scale - width) / 2);
+			const maxY = Math.max(0, (shownHeight * scale - height) / 2);
+			tx = Math.min(maxX, Math.max(-maxX, tx));
+			ty = Math.min(maxY, Math.max(-maxY, ty));
+		};
+		/** point(틀 좌표)를 붙잡은 채 배율을 next 로 바꾼다. */
+		const zoomAt = (point, next) => {
+			next = Math.min(MAX_ZOOM, Math.max(1, next));
+			tx = point.x - (next / scale) * (point.x - tx);
+			ty = point.y - (next / scale) * (point.y - ty);
+			scale = next;
+			if (scale <= 1.001) {
+				scale = 1;
+				tx = 0;
+				ty = 0;
+			}
+			clampPan();
+			apply();
+		};
+
+		const turnButton = iconButton('rotate', '가로로 돌려 보기', () => {
+			turned = !turned;
+			fitTurn();
+			body.classList.toggle('turned', turned);
+			tip(turnButton, turned ? '바로 세워 보기' : '가로로 돌려 보기');
+			resetZoom();
+		}, 'viewer-tool');
+		head.appendChild(turnButton);
+		if (opts.outside) {
+			head.appendChild(iconButton('external', '다른 앱으로 열기', () => opts.outside(items[index], index), 'viewer-tool'));
+		}
+		head.appendChild(iconButton('close', '닫기', () => close(), 'viewer-close'));
+		body.appendChild(head);
+
+		const previous = button('viewer-nav previous', '‹', () => show(index - 1));
+		previous.setAttribute('aria-label', '이전');
+		const next = button('viewer-nav next', '›', () => show(index + 1));
+		next.setAttribute('aria-label', '다음');
+		stage.appendChild(previous);
+		stage.appendChild(next);
+		body.appendChild(stage);
+
+		// 영상 막대: 틀기·멈추기, 지금 시간, 옮기기, 전체 시간
+		const controls = el('div', 'viewer-controls');
+		controls.hidden = true;
+		const togglePlay = () => {
+			if (!video) {
+				return;
+			}
+			if (video.paused || video.ended) {
+				video.play().catch(() => { /* 형식을 틀 수 없으면 error 로 알린다 */ });
+			} else {
+				video.pause();
+			}
+		};
+		const playButton = iconButton('play', '틀기', togglePlay, 'viewer-tool viewer-play');
+		const current = el('span', 'viewer-time', '0:00');
+		const seek = el('input', 'viewer-seek');
+		seek.type = 'range';
+		seek.min = '0';
+		seek.max = '0';
+		seek.step = '0.1';
+		seek.value = '0';
+		seek.setAttribute('aria-label', '재생 위치');
+		const length = el('span', 'viewer-time', '0:00');
+		let seeking = false;
+		seek.addEventListener('pointerdown', () => { seeking = true; });
+		seek.addEventListener('pointerup', () => { seeking = false; });
+		seek.addEventListener('input', () => {
+			if (video) {
+				video.currentTime = Number(seek.value);
+				current.textContent = mediaClock(Number(seek.value));
+			}
+		});
+		seek.addEventListener('change', () => { seeking = false; });
+		controls.appendChild(playButton);
+		controls.appendChild(current);
+		controls.appendChild(seek);
+		controls.appendChild(length);
+		body.appendChild(controls);
+		const drawPlayState = () => {
+			const paused = !video || video.paused || video.ended;
+			playButton.textContent = '';
+			playButton.appendChild(svgIcon(paused ? 'play' : 'pause'));
+			tip(playButton, paused ? '틀기' : '멈추기');
+			overlay.classList.toggle('playing', !paused);
+		};
+
+		const foot = el('div', 'viewer-foot');
+		const dots = el('div', 'viewer-dots');
+		const dotNodes = items.length > 1 ? items.map((item, i) => {
+			const dot = button('viewer-dot', '', () => show(i));
+			dot.setAttribute('aria-label', (item.value || i + 1) + '번 보기');
+			dots.appendChild(dot);
+			return dot;
+		}) : [];
+		if (dotNodes.length) {
+			foot.appendChild(dots);
+		}
+		let pick = null;
+		if (opts.pick) {
+			pick = button('primary wide', '', () => {
+				const chosen = index;
+				close();
+				opts.pick.run(chosen);
+			});
+			foot.appendChild(pick);
+		}
+		if (foot.childNodes.length) {
+			body.appendChild(foot);
+		}
+
+		const show = i => {
+			index = (i + items.length) % items.length;
+			const item = items[index];
+			if (video) {
+				video.pause();
+			}
+			frame.textContent = '';
+			target = null;
+			video = null;
+			resetZoom();
+			controls.hidden = item.kind !== 'video';
+			if (item.kind === 'video') {
+				const player = el('video', 'viewer-video');
+				player.preload = 'auto';
+				player.setAttribute('playsinline', '');
+				player.addEventListener('loadedmetadata', () => {
+					if (opts.time && index === start) {
+						player.currentTime = opts.time;
+					}
+					seek.max = String(player.duration || 0);
+					length.textContent = mediaClock(player.duration);
+				}, { once: true });
+				player.addEventListener('timeupdate', () => {
+					if (!seeking) {
+						seek.value = String(player.currentTime);
+					}
+					current.textContent = mediaClock(player.currentTime);
+				});
+				player.addEventListener('play', drawPlayState);
+				player.addEventListener('pause', drawPlayState);
+				player.addEventListener('ended', drawPlayState);
+				player.addEventListener('error', () => toast('영상을 틀지 못했습니다. 원본이 옮겨졌거나 이 휴대폰이 틀 수 없는 형식입니다.'));
+				player.src = item.src;
+				frame.appendChild(player);
+				target = player;
+				video = player;
+				drawPlayState();
+				player.play().catch(() => { /* 사용자가 직접 누른다 */ });
+			} else {
+				const image = el('img', 'viewer-image');
+				image.alt = item.label || '';
+				image.draggable = false;
+				image.decoding = 'async';
+				image.src = item.src;
+				frame.appendChild(image);
+				target = image;
+			}
+			caption.textContent = opts.caption ? opts.caption(item, index) : (item.label || '') + (items.length > 1 ? '  ·  ' + (index + 1) + ' / ' + items.length : '');
+			if (pick) {
+				pick.textContent = opts.pick.label(item, index);
+			}
+			dotNodes.forEach((dot, j) => dot.classList.toggle('on', j === index));
+			previous.hidden = next.hidden = items.length < 2;
+		};
+
+		// 손가락 다루기: 한 손가락은 옮기기·넘기기·톡, 두 손가락은 벌려 키우기.
+		const pointers = new Map();
+		let gesture = null;
+		let lastTap = null;
+		let tapTimer = 0;
+		stage.addEventListener('pointerdown', event => {
+			if (!target || event.target.closest('button')) {
+				return;
+			}
+			try {
+				stage.setPointerCapture(event.pointerId);
+			} catch (error) {
+				// 잡지 못해도 움직임은 받는다.
+			}
+			pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+			if (pointers.size === 1) {
+				gesture = { kind: 'pan', x: event.clientX, y: event.clientY, tx, ty, moved: false };
+			} else if (pointers.size === 2) {
+				const [a, b] = [...pointers.values()];
+				gesture = { kind: 'pinch', distance: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale, tx, ty, mid: local((a.x + b.x) / 2, (a.y + b.y) / 2) };
+			}
+		});
+		stage.addEventListener('pointermove', event => {
+			if (!gesture || !pointers.has(event.pointerId)) {
+				return;
+			}
+			pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+			if (gesture.kind === 'pinch' && pointers.size >= 2) {
+				const [a, b] = [...pointers.values()];
+				const nextScale = Math.min(MAX_ZOOM, Math.max(1, gesture.scale * Math.hypot(a.x - b.x, a.y - b.y) / gesture.distance));
+				const mid = local((a.x + b.x) / 2, (a.y + b.y) / 2);
+				// 집은 곳이 두 손가락 가운데를 따라온다.
+				tx = mid.x - (nextScale / gesture.scale) * (gesture.mid.x - gesture.tx);
+				ty = mid.y - (nextScale / gesture.scale) * (gesture.mid.y - gesture.ty);
+				scale = nextScale;
+				clampPan();
+				apply();
+			} else if (gesture.kind === 'pan') {
+				if (Math.abs(event.clientX - gesture.x) + Math.abs(event.clientY - gesture.y) > 8) {
+					gesture.moved = true;
+				}
+				if (scale > 1.01) {
+					const from = local(gesture.x, gesture.y);
+					const to = local(event.clientX, event.clientY);
+					tx = gesture.tx + to.x - from.x;
+					ty = gesture.ty + to.y - from.y;
+					clampPan();
+					apply();
+				}
+			}
+		});
+		const release = event => {
+			if (!pointers.has(event.pointerId)) {
+				return;
+			}
+			pointers.delete(event.pointerId);
+			const ended = gesture;
+			if (pointers.size === 1 && ended && ended.kind === 'pinch') {
+				// 한 손가락이 남으면 그 손가락으로 이어서 옮긴다.
+				const [rest] = [...pointers.values()];
+				gesture = { kind: 'pan', x: rest.x, y: rest.y, tx, ty, moved: true };
+				return;
+			}
+			if (pointers.size) {
+				return;
+			}
+			gesture = null;
+			if (!ended || ended.kind !== 'pan' || event.type === 'pointercancel') {
+				return;
+			}
+			if (!ended.moved) {
+				const now = Date.now();
+				if (lastTap && now - lastTap.t < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 30) {
+					// 두 번 톡: 키우거나 되돌린다.
+					lastTap = null;
+					clearTimeout(tapTimer);
+					if (scale > 1.01) {
+						resetZoom();
+					} else {
+						zoomAt(local(event.clientX, event.clientY), DOUBLE_TAP_ZOOM);
+					}
+				} else {
+					lastTap = { t: now, x: event.clientX, y: event.clientY };
+					// 한 번 톡: 영상은 틀고 멈춘다. 두 번 톡인지 잠깐 기다렸다가 한다.
+					clearTimeout(tapTimer);
+					if (video) {
+						tapTimer = setTimeout(() => {
+							lastTap = null;
+							togglePlay();
+						}, 320);
+					}
+				}
+				return;
+			}
+			if (scale <= 1.01 && items.length > 1) {
+				const moved = local(event.clientX, event.clientY).x - local(ended.x, ended.y).x;
+				if (Math.abs(moved) > 50) {
+					show(index + (moved < 0 ? 1 : -1));
+				}
+			}
+		};
+		stage.addEventListener('pointerup', release);
+		stage.addEventListener('pointercancel', release);
+		stage.addEventListener('wheel', event => {
+			if (!target) {
+				return;
+			}
+			event.preventDefault();
+			zoomAt(local(event.clientX, event.clientY), scale * (event.deltaY < 0 ? 1.25 : 0.8));
+		}, { passive: false });
+
+		const onKey = event => {
+			if (event.key === 'Escape') {
+				close();
+			} else if (event.key === ' ' && video) {
+				event.preventDefault();
+				togglePlay();
+			} else if (event.key === 'ArrowLeft' && items.length > 1) {
+				show(index - 1);
+			} else if (event.key === 'ArrowRight' && items.length > 1) {
+				show(index + 1);
+			}
+		};
+		document.addEventListener('keydown', onKey);
+		window.addEventListener('hashchange', onLeave);
+		window.addEventListener('resize', fitTurn);
+		// 휴대폰의 뒤로 가기가 앞 화면으로 가지 않고 이 창을 닫게 자리를 하나 넣는다.
+		history.pushState({ ensembleViewer: true }, '');
+		window.addEventListener('popstate', onLeave);
+		document.body.appendChild(overlay);
+		show(index);
+		// 휴대폰 브라우저에서는 주소창까지 가린다. 앱(WebView)은 전체 화면을 받지 못해 이 창만으로 채운다.
+		if (!bridge && overlay.requestFullscreen && window.matchMedia && matchMedia('(pointer: coarse)').matches) {
+			overlay.requestFullscreen().catch(() => { /* 막혀도 창은 화면을 채운다 */ });
+		}
+		if (pick) {
+			pick.focus();
+		} else {
+			overlay.tabIndex = -1;
+			overlay.focus();
+		}
+	}
+
+	function renderEntries() {
+		if (!chatBox || !state.entries) {
+			return;
+		}
+		const nearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 120;
+		const first = !chatNodes.size;
+		if (first) {
+			chatBox.textContent = '';
+		}
+		const seen = new Set();
+		let previous = null;
+		for (const entry of state.entries) {
+			seen.add(entry.id);
+			const signature = JSON.stringify(entry);
+			let item = chatNodes.get(entry.id);
+			if (!item || item.signature !== signature) {
+				// 답을 쓰고 있던 질문 카드는 내용이 같으면 건드리지 않는다 (위 비교에서 걸러진다).
+				const node = entryNode(entry);
+				if (item && item.node.tagName === 'DETAILS' && item.node.open && node.tagName === 'DETAILS') {
+					node.open = true;
+					node.ensure();
+				}
+				if (item) {
+					item.node.replaceWith(node);
+				}
+				item = { node, signature };
+				chatNodes.set(entry.id, item);
+			}
+			const expectedNext = previous ? previous.nextSibling : chatBox.firstChild;
+			if (item.node !== expectedNext) {
+				chatBox.insertBefore(item.node, expectedNext);
+			}
+			previous = item.node;
+		}
+		for (const [id, item] of chatNodes) {
+			if (!seen.has(id)) {
+				item.node.remove();
+				chatNodes.delete(id);
+			}
+		}
+		if (!state.entries.length && !chatBox.querySelector('.empty')) {
+			const empty = el('div', 'empty');
+			empty.appendChild(el('p', null, '아직 대화가 없습니다. 아래에 첫 메시지를 써 보세요.'));
+			chatBox.appendChild(empty);
+		} else if (state.entries.length) {
+			const empty = chatBox.querySelector('.empty');
+			if (empty) {
+				empty.remove();
+			}
+		}
+		if (first || nearBottom) {
+			chatBox.scrollTop = chatBox.scrollHeight;
+		}
+		drawWaiting();
+	}
+
+	// ---- 입력 ----
+
+	/** 휴대폰 사진은 크다. 긴 변 1600px 의 JPEG 으로 줄여 보낸다. */
+	async function shrinkImage(file) {
+		const bitmap = await createImageBitmap(file);
+		const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+		const canvas = document.createElement('canvas');
+		canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+		canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+		canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		const url = canvas.toDataURL('image/jpeg', 0.85);
+		return { name: (file.name || 'image').replace(/\.[^.]*$/, '') + '.jpg', mimeType: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), preview: url };
+	}
+
+	/** 한 번에 보내는 첨부 수와 크기 합 상한. PC 는 요청을 13MB 까지 받는다 (base64 로 보내면 4/3 배가 된다). */
+	const ATTACH_MAX = 8;
+	const ATTACH_BYTES = 9 * 1024 * 1024;
+	/** AI 가 그림으로 바로 읽는 형식. 나머지 그림(HEIC·SVG 등)은 파일로 보내 PC 경로로 읽게 한다. */
+	const AI_IMAGE = /^image\/(png|jpeg|gif|webp)$/;
+
+	function fileBase64(file) {
+		return new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onload = () => {
+				const url = String(reader.result || '');
+				resolve(url.slice(url.indexOf(',') + 1));
+			};
+			reader.onerror = () => reject(reader.error);
+			reader.readAsDataURL(file);
+		});
+	}
+
+	/** 고른 파일 하나를 보낼 첨부로 읽는다. 사진은 줄여 보내고, 그 밖의 파일과 휴대폰이 열지 못한 그림은 그대로 보낸다. */
+	async function readAttachment(file) {
+		const name = file.name || 'file';
+		const imageLike = /^image\//.test(file.type) || /\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(name);
+		if (imageLike && !/^image\/(gif|svg)/.test(file.type)) {
+			try {
+				const image = await shrinkImage(file);
+				return { ...image, size: Math.ceil(image.data.length * 3 / 4) };
+			} catch (error) {
+				// 휴대폰 브라우저가 열지 못하는 그림이다. 파일로 보낸다.
+			}
+		}
+		const data = await fileBase64(file);
+		const mimeType = AI_IMAGE.test(file.type) ? file.type : imageLike ? 'application/octet-stream' : (file.type || 'application/octet-stream');
+		return { name, mimeType, data, size: file.size, preview: AI_IMAGE.test(mimeType) ? 'data:' + mimeType + ';base64,' + data : undefined };
+	}
+
+	/** 고른 파일들을 첨부 목록에 더한다. 수·크기 상한을 넘는 것은 알리고 뺀다. */
+	async function addAttachments(list, files) {
+		for (const file of files) {
+			if (list.length >= ATTACH_MAX) {
+				toast('첨부는 한 번에 ' + ATTACH_MAX + '개까지 보낼 수 있습니다.');
+				break;
+			}
+			const used = list.reduce((sum, item) => sum + (item.size || 0), 0);
+			if (!/^image\//.test(file.type) && file.size > ATTACH_BYTES - used) {
+				toast('첨부는 모두 합쳐 9MB 까지 보낼 수 있습니다: ' + (file.name || '파일'));
+				continue;
+			}
+			let attachment;
+			try {
+				attachment = await readAttachment(file);
+			} catch (error) {
+				toast('파일을 읽지 못했습니다: ' + (file.name || '파일'));
+				continue;
+			}
+			if (used + attachment.size > ATTACH_BYTES) {
+				toast('첨부는 모두 합쳐 9MB 까지 보낼 수 있습니다: ' + attachment.name);
+				continue;
+			}
+			list.push(attachment);
+		}
+	}
+
+	/** PC 로 보낼 첨부 (미리 보기·크기는 빼고). */
+	function attachmentPayload(list) {
+		return list.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
+	}
+
+	/** 첨부 미리 보기 줄. 그림은 작은 그림, 파일은 이름 칩. × 로 뺀다. */
+	function drawAttachmentPreviews(box, list, changed) {
+		box.textContent = '';
+		list.forEach((attachment, index) => {
+			const item = el('div', 'preview' + (attachment.preview ? '' : ' file'));
+			if (attachment.preview) {
+				const image = el('img');
+				image.src = attachment.preview;
+				image.alt = attachment.name;
+				item.appendChild(image);
+			} else {
+				item.appendChild(svgIcon('file'));
+				item.appendChild(el('span', 'preview-name', attachment.name));
+			}
+			const remove = button('preview-remove', '×', () => {
+				list.splice(index, 1);
+				changed();
+			});
+			remove.setAttribute('aria-label', attachment.name + ' 빼기');
+			item.appendChild(remove);
+			box.appendChild(item);
+		});
+	}
+
+	/** 첨부 단추와 숨은 파일 고르기. 사진·파일 모두 고를 수 있다 (앱은 휴대폰의 파일 고르기 창을 연다). */
+	function attachPicker(listOf, changed) {
+		const picker = el('input');
+		picker.type = 'file';
+		picker.multiple = true;
+		picker.hidden = true;
+		const attach = iconButton('attach', '사진·파일 첨부', () => picker.click());
+		picker.addEventListener('change', async () => {
+			const files = Array.from(picker.files || []);
+			picker.value = '';
+			await addAttachments(listOf(), files);
+			changed();
+		});
+		return { picker, attach };
+	}
+
+	function buildComposer() {
+		const box = el('footer', 'composer');
+		const previews = el('div', 'previews');
+		const line = el('div', 'composer-line');
+		const { picker, attach } = attachPicker(() => state.attachments, () => showPreviews());
+		const input = el('textarea');
+		input.rows = 1;
+		input.placeholder = '메시지';
+		input.setAttribute('aria-label', '메시지');
+		input.value = state.drafts.get(state.sessionId) || '';
+		// 단추 하나: 쓴 글이 있으면 보내기(↑), 비어 있고 작업 중이면 멈추기(■).
+		const send = button('send-button', '', () => {
+			if (send.dataset.mode === 'stop') {
+				send.disabled = true;
+				stopWork(false);
+			} else {
+				submit();
+			}
+		});
+		const refresh = () => {
+			const session = sessionOf(state.sessionId);
+			const busy = !!session && session.state === 'busy';
+			const hasContent = !!input.value.trim() || state.attachments.length > 0;
+			const mode = busy && !hasContent ? 'stop' : 'send';
+			if (send.dataset.mode !== mode) {
+				send.dataset.mode = mode;
+				send.textContent = '';
+				send.appendChild(svgIcon(mode));
+			}
+			tip(send, mode === 'stop' ? '멈추기' : busy ? '보내기 · 지금 단계가 끝나면 읽습니다' : '보내기');
+			send.disabled = state.sending || (mode === 'send' && !hasContent);
+		};
+
+		const grow = () => {
+			input.style.height = 'auto';
+			input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+			input.style.overflowY = input.scrollHeight > 160 ? 'auto' : 'hidden';
+		};
+		const showPreviews = () => {
+			drawAttachmentPreviews(previews, state.attachments, showPreviews);
+			refresh();
+		};
+		const submit = async () => {
+			const text = input.value.trim();
+			if (state.sending || (!text && !state.attachments.length)) {
+				return;
+			}
+			state.sending = true;
+			refresh();
+			const sessionId = state.sessionId;
+			try {
+				const attachments = attachmentPayload(state.attachments);
+				await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
+				input.value = '';
+				state.drafts.delete(sessionId);
+				saveDrafts(true);
+				state.attachments = [];
+				showPreviews();
+				grow();
+				await loadHistory();
+				if (chatBox) {
+					chatBox.scrollTop = chatBox.scrollHeight;
+				}
+			} catch (error) {
+				toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '보내지 못했습니다.'));
+			} finally {
+				state.sending = false;
+				refresh();
+			}
+		};
+		input.addEventListener('input', () => {
+			state.drafts.set(state.sessionId, input.value);
+			saveDrafts();
+			grow();
+			refresh();
+		});
+		line.appendChild(picker);
+		line.appendChild(attach);
+		line.appendChild(input);
+		line.appendChild(send);
+		const settings = el('div', 'composer-settings');
+		const baseRefresh = refresh;
+		const refreshAll = () => {
+			baseRefresh();
+			drawSettings(settings);
+		};
+		box.appendChild(previews);
+		box.appendChild(line);
+		box.appendChild(settings);
+		composer = { input, refresh: refreshAll };
+		drawSettings(settings);
+		showPreviews();
+		setTimeout(grow, 0);
+		return box;
+	}
+
+	// ---- 세션 설정 ----
+	// 입력창 아래: 모델 · 생각 깊이 · 권한 · 자동 압축. 일하는 중에 바꿔도 되는 것은 바로 적용되고, 아니면 시계 표시가 붙는다.
+
+	const SETTING_LABEL = { model: '모델', effort: '생각 깊이', permissionMode: '권한', autoCompact: '자동 압축' };
+	/** 모든 확인을 건너뛰는 권한 (주황으로 표시한다). */
+	const OPEN_PERMISSIONS = ['bypassPermissions', 'full-access'];
+	const COMPACT_NOW = 'compact-now';
+	/** 알아서 맡길 때 새로 만드는 세션의 에이전트. */
+	const NEW_KIND = 'claude';
+	const loadingKinds = new Set();
+
+	async function loadKindOptions(kind) {
+		if (loadingKinds.has(kind)) {
+			return;
+		}
+		loadingKinds.add(kind);
+		try {
+			state.kindOptions[kind] = await api('/api/options', { kind });
+			if (composer) {
+				composer.refresh();
+			}
+		} catch (error) {
+			// 옛 PC 앙상블은 이 기능이 없다. 설정 줄을 보이지 않는다.
+			state.kindOptions[kind] = null;
+		} finally {
+			loadingKinds.delete(kind);
+		}
+	}
+
+	/** 고른 모델(없으면 기본 모델)이 받는 생각 깊이만 남긴다. */
+	function effortsFor(options, model) {
+		const id = model || (options.fallbackModel && options.fallbackModel.id);
+		const allowed = id && options.modelEfforts ? options.modelEfforts[id] : undefined;
+		return allowed ? options.efforts.filter(effort => allowed.includes(effort.id)) : options.efforts.slice();
+	}
+
+	/** 자동 압축 고르기. 창(토큰)이 지금 모델의 컨텍스트 창보다 작은 것만 보인다. */
+	function compactChoices(contextWindow) {
+		const windows = [100000, 200000, 400000, 600000].filter(size => !contextWindow || size < contextWindow);
+		return [{ id: '', label: '압축 기본', description: '창이 거의 차면 앞 대화를 요약합니다' }]
+			.concat(windows.map(size => ({ id: String(size), label: '압축 ' + size / 10000 + '만', description: '대화가 약 ' + size / 10000 + '만 토큰에 가까워지면 앞 대화를 요약합니다' })))
+			.concat([{ id: '0', label: '압축 끔', description: '자동으로 요약하지 않습니다' }]);
+	}
+
+	const kindOptionLoads = {};
+
+	/** 에이전트의 모델·생각 깊이·권한 목록. 한 번 받으면 다시 묻지 않는다. 옛 PC 라 못 받으면 null. */
+	function ensureKindOptions(kind) {
+		if (state.kindOptions[kind] !== undefined) {
+			return Promise.resolve(state.kindOptions[kind]);
+		}
+		if (!kindOptionLoads[kind]) {
+			kindOptionLoads[kind] = api('/api/options', { kind }).then(options => options, () => null).then(options => {
+				state.kindOptions[kind] = options;
+				delete kindOptionLoads[kind];
+				return options;
+			});
+		}
+		return kindOptionLoads[kind];
+	}
+
+	/** 새로 만들 세션의 처음 설정: 그 에이전트의 기본값. */
+	function defaultSettings(kind, options) {
+		return { kind, model: options.defaultModel || '', effort: options.defaultEffort || '', permissionMode: options.defaultPermissionMode || '' };
+	}
+
+	/** 새로 만들 세션의 모델 · 생각 깊이 · 권한 고르기. 바꾸면 onChange 에 새 값을 준다. */
+	function drawPickedSettings(container, options, picked, onChange) {
+		container.textContent = '';
+		const set = (key, value) => {
+			let next = { ...picked, [key]: value };
+			// 모델을 바꾸면 그 모델이 받지 않는 생각 깊이는 기본으로 돌린다.
+			if (key === 'model' && next.effort && !effortsFor(options, value).some(effort => effort.id === next.effort)) {
+				next = { ...next, effort: '' };
+			}
+			onChange(next);
+		};
+		const models = options.models.length ? [{ id: '', label: options.fallbackModel ? '기본 · ' + options.fallbackModel.label : '기본 모델' }].concat(options.models) : [];
+		const efforts = options.efforts.length ? [{ id: '', label: '기본 깊이' }].concat(effortsFor(options, picked.model)) : [];
+		if (models.length) {
+			container.appendChild(settingChip('cpu', options.modelNotice ? '새 세션 모델 · ' + options.modelNotice : '새 세션 모델', models, picked.model, { change: value => set('model', value) }));
+		}
+		if (efforts.length) {
+			container.appendChild(settingChip('brain', '새 세션 생각 깊이', efforts, picked.effort, { change: value => set('effort', value) }));
+		}
+		if (options.permissionModes.length) {
+			const open = OPEN_PERMISSIONS.includes(picked.permissionMode);
+			container.appendChild(settingChip(open ? 'shieldOpen' : 'shield', '새 세션 권한', options.permissionModes, picked.permissionMode, { warn: open, change: value => set('permissionMode', value) }));
+		}
+	}
+
+	/** 그림 + 지금 값 + 펼침 표시. 누르면 휴대폰의 고르기 창이 열린다. */
+	function settingChip(icon, label, choices, value, options) {
+		const chip = el('label', 'setting-chip' + (options.warn ? ' warn' : '') + (options.pending ? ' pending' : ''));
+		const current = choices.find(choice => choice.id === value);
+		chip.appendChild(svgIcon(icon));
+		chip.appendChild(el('span', 'setting-value', current ? current.label : (value || '기본')));
+		chip.appendChild(svgIcon(options.pending ? 'clock' : 'caret'));
+		const select = el('select');
+		const add = (id, text, disabled) => {
+			const option = el('option', null, text);
+			option.value = id;
+			option.disabled = !!disabled;
+			select.appendChild(option);
+		};
+		if (!current) {
+			add(value, value || '기본');
+		}
+		choices.forEach(choice => add(choice.id, choice.label, choice.disabled));
+		(options.actions || []).forEach(action => add(action.id, action.label));
+		select.value = value;
+		select.setAttribute('aria-label', label);
+		select.addEventListener('change', () => {
+			const picked = select.value;
+			const action = (options.actions || []).find(item => item.id === picked);
+			select.value = value;
+			if (action) {
+				action.run();
+			} else if (picked !== value) {
+				options.change(picked, (choices.find(choice => choice.id === picked) || { label: picked }).label);
+			}
+		});
+		chip.appendChild(select);
+		chip.dataset.tip = [label, current && current.description, options.pending && '지금 하던 일이 끝나면 적용됩니다'].filter(Boolean).join(' · ');
+		return chip;
+	}
+
+	function drawSettings(container) {
+		const session = sessionOf(state.sessionId);
+		const options = session ? state.kindOptions[session.kind] : null;
+		if (session && options === undefined) {
+			loadKindOptions(session.kind);
+		}
+		const signature = session && options ? JSON.stringify([session.id, session.kind, session.model, session.effort, session.permissionMode, session.autoCompact, session.pendingSettings, session.state, session.contextWindow]) : '';
+		if (container.dataset.signature === signature) {
+			return;
+		}
+		container.dataset.signature = signature;
+		container.textContent = '';
+		if (!signature) {
+			return;
+		}
+		const pending = setting => !!(session.pendingSettings && session.pendingSettings.includes(setting));
+		const change = setting => (picked, label) => changeSetting(container, session, setting, picked, label);
+		const models = options.models.length ? [{ id: '', label: options.fallbackModel ? '기본 · ' + options.fallbackModel.label : '기본 모델' }].concat(options.models) : [];
+		const efforts = options.efforts.length ? [{ id: '', label: '기본 깊이' }].concat(effortsFor(options, session.model)) : [];
+		if (models.length) {
+			container.appendChild(settingChip('cpu', options.modelNotice ? '모델 · ' + options.modelNotice : '모델', models, session.model || '', { pending: pending('model'), change: change('model') }));
+		}
+		if (efforts.length) {
+			container.appendChild(settingChip('brain', '생각 깊이', efforts, session.effort || '', { pending: pending('effort'), change: change('effort') }));
+		}
+		const open = OPEN_PERMISSIONS.includes(session.permissionMode);
+		container.appendChild(settingChip(open ? 'shieldOpen' : 'shield', '권한', options.permissionModes, session.permissionMode, { warn: open, pending: pending('permissionMode'), change: change('permissionMode') }));
+		if (session.kind !== 'codex') {
+			const busy = session.state === 'busy';
+			container.appendChild(settingChip('fold', '자동 압축', compactChoices(session.contextWindow), session.autoCompact === undefined || session.autoCompact === null ? '' : String(session.autoCompact), {
+				pending: pending('autoCompact'), change: change('autoCompact'),
+				actions: [{ id: COMPACT_NOW, label: busy ? '하던 일 뒤에 지금 압축' : '지금 압축하기', run: () => compactNow(session) }],
+			}));
+		}
+	}
+
+	/** 설정을 바꾸고, 바로 적용됐는지 이 차례가 끝나야 적용되는지 알린다. */
+	async function changeSetting(container, session, setting, picked, label) {
+		const busy = session.state === 'busy';
+		const value = setting === 'autoCompact' ? (picked === '' ? null : Number(picked)) : picked;
+		try {
+			const result = await api('/api/settings', { sessionId: session.id, [setting]: value });
+			const later = !!(result && result.pending && result.pending.includes(setting));
+			toast(SETTING_LABEL[setting] + ': ' + label + ' · ' + (later ? '지금 하던 일이 끝나면 적용됩니다' : busy ? '하던 일에도 바로 적용했습니다' : '적용했습니다'));
+			await loadSnapshot();
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 바꾸지 못했습니다.' : (error.message || '바꾸지 못했습니다.'));
+			container.dataset.signature = '';
+			drawSettings(container);
+		}
+	}
+
+	/** 앞 대화를 요약해 컨텍스트를 비운다. 일하는 중이면 하던 일이 끝난 뒤 한다. */
+	async function compactNow(session) {
+		try {
+			await api('/api/send', { sessionId: session.id, text: '/compact', attachments: [] });
+			toast(session.state === 'busy' ? '하던 일이 끝나면 앞 대화를 요약합니다' : '앞 대화를 요약합니다');
+			await loadHistory();
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않았습니다.' : (error.message || '압축을 보내지 못했습니다.'));
+		}
+	}
+
+	// ---- 관리 ----
+	// 모든 에이전트가 지금 무슨 일을 하는지(도구 호출이 아니라 작업 단위로), 답을 기다리는 질문, 최근 보고를 한 화면에 모으고,
+	// 아래 지시 줄에서 여러 에이전트에게 한꺼번에 지시한다.
+
+	const PHASE_LABEL = { waiting: '답 필요', busy: '작업 중', error: '오류', ready: '대기', idle: '쉬는 중' };
+	const PHASE_DOT = { waiting: 'question', busy: 'busy', error: 'error', ready: 'awake', idle: '' };
+	const FILTERS = [['all', '전체'], ['busy', '작업 중'], ['waiting', '답 필요'], ['ready', '대기'], ['idle', '쉬는 중'], ['error', '오류']];
+	const REPORT_FILTERS = [['all', '전체'], ['done', '완료'], ['question', '질문'], ['failed', '실패'], ['instruction', '지시'], ['answer', '즉시 답'], ['system', '자동']];
+	const REPORT_MARK = { done: '✓', failed: '!', question: '?', instruction: '→', system: '✦', answer: '⚡' };
+	const ROUTE_LABEL = { continue: '그 일을 하던 세션', idle: '남는 세션', new: '새 세션', chosen: '직접 고른 세션' };
+	const CLEANUP_CHOICES = [[0, '정리하지 않음'], [3600000, '1시간'], [10800000, '3시간'], [21600000, '6시간'], [43200000, '12시간'], [86400000, '하루'], [604800000, '일주일']];
+	const REPORT_REQUEST = '지금까지 한 일과 남은 일을 3줄 이내로 보고해 주세요.';
+	const RECENT_REPORTS = 5;
+
+	function phaseOf(session) {
+		if (session.pendingQuestions > 0) {
+			return 'waiting';
+		}
+		switch (session.state) {
+			case 'busy': return 'busy';
+			case 'error': return 'error';
+			case 'awake': return 'ready';
+			default: return 'idle';
+		}
+	}
+
+	/** 작업 중 경과 시간. 1초마다 [data-since] 를 새로 쓴다. */
+	function since(ts) {
+		const node = el('span', null, duration(Date.now() - ts));
+		node.dataset.since = String(ts);
+		return node;
+	}
+
+	function sessionsInOrder() {
+		const snapshot = state.snapshot;
+		if (!snapshot) {
+			return [];
+		}
+		const groupRank = new Map(snapshot.groups.slice().sort((a, b) => a.order - b.order).map((group, index) => [group.id, index + 1]));
+		const rank = session => groupRank.get(session.groupId) || 0;
+		return snapshot.sessions.slice().sort((a, b) => rank(a) - rank(b) || a.order - b.order);
+	}
+
+	/** 지시 대상 방식에 맞는 세션. 고른 세션에는 다른 앱의 세션도 들어갈 수 있다. */
+	function targetsOf(mode) {
+		const sessions = sessionsInOrder();
+		const owned = filter => sessions.filter(filter).map(session => ({ id: session.id, name: session.name, asleep: session.state === 'idle' || session.state === 'error' }));
+		if (mode === 'auto') {
+			// 받을 세션은 보낼 때 PC 가 정한다. 늘 하나로 센다.
+			const id = state.planOverride || (state.plan && state.plan.sessionId);
+			const session = id ? sessionOf(id) : null;
+			return [{ id: session ? session.id : '', name: session ? session.name : (state.plan ? state.plan.sessionName : '새 세션'), asleep: false }];
+		}
+		if (mode === 'all') {
+			return owned(() => true);
+		}
+		if (mode === 'busy') {
+			return owned(session => session.state === 'busy');
+		}
+		if (mode === 'free') {
+			return owned(session => session.state !== 'busy' && !session.pendingQuestions);
+		}
+		if (mode === 'selected') {
+			const external = ((state.snapshot && state.snapshot.external) || []).filter(session => state.selected.has(session.id))
+				.map(session => ({ id: session.id, name: session.name, asleep: false }));
+			return owned(session => state.selected.has(session.id)).concat(external);
+		}
+		const groupId = String(mode).slice('group:'.length);
+		return owned(session => session.groupId === groupId);
+	}
+
+	function targetLabel(mode, count) {
+		if (mode === 'auto') {
+			return '알아서 맡기기';
+		}
+		if (mode === 'all') {
+			return '모든 에이전트 (' + count + ')';
+		}
+		if (mode === 'busy') {
+			return '작업 중 (' + count + ')';
+		}
+		if (mode === 'free') {
+			return '대기·쉬는 중 (' + count + ')';
+		}
+		if (mode === 'selected') {
+			return count ? '고른 세션 (' + count + ')' : '고른 세션 없음';
+		}
+		const group = state.snapshot && state.snapshot.groups.find(candidate => 'group:' + candidate.id === mode);
+		return '그룹 ' + (group ? group.name : '?') + ' (' + count + ')';
+	}
+
+	/** 화면 아래에서 올라오는 판. onClose 는 닫힐 때 한 번 불린다. */
+	function sheet(title, build, onClose) {
+		const overlay = el('div', 'sheet-overlay');
+		const panel = el('div', 'sheet');
+		panel.setAttribute('role', 'dialog');
+		panel.setAttribute('aria-modal', 'true');
+		panel.setAttribute('aria-label', title);
+		const head = el('div', 'sheet-head');
+		head.appendChild(el('h3', null, title));
+		let closed = false;
+		const close = () => {
+			if (closed) {
+				return;
+			}
+			closed = true;
+			overlay.remove();
+			document.removeEventListener('keydown', onKey);
+			window.removeEventListener('hashchange', close);
+			if (onClose) {
+				onClose();
+			}
+		};
+		const onKey = event => {
+			if (event.key === 'Escape') {
+				close();
+			}
+		};
+		head.appendChild(iconButton('close', '닫기', close, 'sheet-close'));
+		panel.appendChild(head);
+		const body = el('div', 'sheet-body');
+		panel.appendChild(body);
+		overlay.appendChild(panel);
+		overlay.addEventListener('click', event => {
+			if (event.target === overlay) {
+				close();
+			}
+		});
+		document.addEventListener('keydown', onKey);
+		window.addEventListener('hashchange', close);
+		document.body.appendChild(overlay);
+		build(body, close);
+		return close;
+	}
+
+	/** 앱의 웹뷰에서는 confirm() 이 막혀 있을 수 있어 판으로 묻는다. */
+	function ask(title, detail, okLabel) {
+		return new Promise(resolve => {
+			let answer = false;
+			sheet(title, (body, close) => {
+				if (detail) {
+					body.appendChild(el('p', 'sheet-text', detail));
+				}
+				const row = el('div', 'sheet-actions');
+				row.appendChild(button('secondary', '취소', () => close()));
+				const ok = button('primary', okLabel, () => {
+					answer = true;
+					close();
+				});
+				row.appendChild(ok);
+				body.appendChild(row);
+				setTimeout(() => ok.focus(), 0);
+			}, () => resolve(answer));
+		});
+	}
+
+	/** ask 에 고를 칸 하나를 더한 확인 창. 취소하면 null, 실행하면 { checked }. option: { label, warning, action } */
+	function askWithOption(title, detail, okLabel, option) {
+		return new Promise(resolve => {
+			let answer = null;
+			sheet(title, (body, close) => {
+				if (detail) {
+					body.appendChild(el('p', 'sheet-text', detail));
+				}
+				const box = el('label', 'sheet-option');
+				const check = el('input');
+				check.type = 'checkbox';
+				box.appendChild(check);
+				const words = el('span', 'sheet-option-text');
+				words.appendChild(el('span', null, option.label));
+				const warning = el('span', 'sheet-option-warning', option.warning || '');
+				warning.hidden = true;
+				words.appendChild(warning);
+				box.appendChild(words);
+				body.appendChild(box);
+				const row = el('div', 'sheet-actions');
+				row.appendChild(button('secondary', '취소', () => close()));
+				const ok = button('primary', okLabel, () => {
+					answer = { checked: check.checked };
+					close();
+				});
+				check.addEventListener('change', () => {
+					warning.hidden = !check.checked || !option.warning;
+					ok.textContent = check.checked && option.action ? option.action : okLabel;
+					ok.classList.toggle('danger', check.checked);
+				});
+				row.appendChild(ok);
+				body.appendChild(row);
+				setTimeout(() => ok.focus(), 0);
+			}, () => resolve(answer));
+		});
+	}
+
+	let manage = null;
+
+	// ---- AI 별 남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값, 스냅숏의 providers) ----
+
+	/** 초기화 시각이 지난 창은 다 채워진 것으로 본다 (PC 와 같다). */
+	function usageWindows(provider) {
+		const now = Date.now();
+		return (provider.windows || []).map(window => window.resetsAt && window.resetsAt <= now ? Object.assign({}, window, { usedPercent: 0, status: 'allowed' }) : window);
+	}
+
+	function usageLeft(window) {
+		return Math.max(0, Math.min(100, 100 - (Number(window.usedPercent) || 0)));
+	}
+
+	function usageLevel(window) {
+		const left = usageLeft(window);
+		return window.status === 'rejected' || left < 15 ? 'low' : left < 40 ? 'mid' : 'ok';
+	}
+
+	function usagePercent(value) {
+		return Math.round(value) + '%';
+	}
+
+	/** «3시간 20분 뒤», «2일 뒤». 지난 시각은 «곧», 1분 안은 «1분 뒤» (PC formatUntil 과 같다) */
+	function usageUntil(at) {
+		if (at <= Date.now()) {
+			return '곧';
+		}
+		const minutes = Math.max(1, Math.round((at - Date.now()) / 60000));
+		if (minutes < 60) {
+			return minutes + '분 뒤';
+		}
+		const hours = Math.floor(minutes / 60);
+		if (hours < 24) {
+			return hours + '시간' + (minutes % 60 ? ' ' + (minutes % 60) + '분' : '') + ' 뒤';
+		}
+		return Math.round(hours / 24) + '일 뒤';
+	}
+
+	function usageClock(at) {
+		const date = new Date(at);
+		return (date.getMonth() + 1) + '/' + date.getDate() + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+	}
+
+	function usageBar(window) {
+		const bar = el('span', 'usage-bar');
+		const fill = el('span', 'usage-fill ' + usageLevel(window));
+		fill.style.width = usageLeft(window) + '%';
+		bar.appendChild(fill);
+		return bar;
+	}
+
+	/** AI 하나의 자세한 사용량: 창마다 남은 양·막대·다시 채워지는 때, 추가 사용량·크레딧, 받은 때. */
+	function usageDetail(provider) {
+		const box = el('div', 'usage-detail');
+		const windows = usageWindows(provider);
+		if (!windows.length) {
+			box.appendChild(el('p', 'muted', '아직 사용량 정보가 없습니다. ' + provider.label + ' 세션에 한 번 일을 시키면 남은 양이 보입니다.'));
+			return box;
+		}
+		for (const window of windows) {
+			const row = el('div', 'usage-row');
+			const head = el('div', 'usage-row-head');
+			head.appendChild(el('span', 'usage-row-name', window.label));
+			head.appendChild(el('span', 'usage-row-left' + (window.status === 'rejected' ? ' low' : ''), window.status === 'rejected' ? '한도 도달' : usagePercent(usageLeft(window)) + ' 남음'));
+			row.appendChild(head);
+			row.appendChild(usageBar(window));
+			if (window.resetsAt) {
+				row.appendChild(el('div', 'usage-row-reset', usageUntil(window.resetsAt) + ' 다시 채워짐 (' + usageClock(window.resetsAt) + ')'));
+			}
+			box.appendChild(row);
+		}
+		if (provider.overage) {
+			box.appendChild(el('p', 'usage-note warn', '한도를 넘어 추가 사용량으로 쓰는 중입니다.'));
+		}
+		if (provider.credits) {
+			box.appendChild(el('p', 'usage-note', '남은 크레딧 ' + provider.credits));
+		}
+		if (provider.at) {
+			const minutes = Math.max(0, Math.round((Date.now() - provider.at) / 60000));
+			box.appendChild(el('p', 'usage-note', (minutes < 1 ? '방금' : minutes < 60 ? minutes + '분 전' : Math.floor(minutes / 60) + '시간 전') + ' ' + provider.label + ' 기준 · ' + provider.label + ' 로 일할 때마다 갱신'));
+		}
+		return box;
+	}
+
+	/**
+	 * 사용량 띠. AI 마다 5시간·1주처럼 큰 창 둘의 남은 % (로그인이 필요하면 그 안내).
+	 * detailed 면 늘 자세히, 아니면 누를 때 자세히를 펼친다 (관리 화면 위).
+	 */
+	function drawUsage(box, detailed) {
+		// 다시 그려도 키보드 포커스가 띠 안에 있었으면 같은 AI 의 머리 줄로 돌려준다
+		const focused = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.kind : undefined;
+		box.textContent = '';
+		const providers = (state.snapshot && state.snapshot.providers) || [];
+		box.hidden = !providers.length;
+		state.usageOpen = state.usageOpen instanceof Set ? state.usageOpen : new Set();
+		let refocus = null;
+		for (const provider of providers) {
+			const open = detailed || state.usageOpen.has(provider.kind);
+			const card = el('div', 'usage-card');
+			const line = el('div', 'usage-line');
+			line.dataset.kind = provider.kind;
+			line.appendChild(el('span', 'usage-name', provider.label));
+			if (provider.plan) {
+				line.appendChild(el('span', 'usage-plan', provider.plan));
+			}
+			if (!provider.installed || provider.loggedIn === false) {
+				line.appendChild(el('span', 'usage-need', !provider.installed ? '설치 필요 (PC 에서)' : '로그인 필요 (PC 에서)'));
+			} else {
+				const windows = usageWindows(provider);
+				// 짧게는 5시간·1주 같은 큰 창 둘만 (나머지는 자세히에서). PC 의 띠와 같은 규칙
+				const shown = windows.filter(window => !String(window.id).startsWith('seven_day_') || window.status === 'rejected').slice(0, 2);
+				if (!shown.length) {
+					line.appendChild(el('span', 'usage-none', '—'));
+				}
+				for (const window of shown) {
+					const item = el('span', 'usage-item');
+					item.appendChild(el('span', 'usage-label', String(window.label || '').replace('시간', 'h').replace(/^1주.*/, '1주')));
+					item.appendChild(usageBar(window));
+					item.appendChild(el('span', 'usage-value ' + usageLevel(window), window.status === 'rejected' ? '소진' : usagePercent(usageLeft(window))));
+					line.appendChild(item);
+				}
+			}
+			card.appendChild(line);
+			if (!detailed) {
+				// 머리 줄만 누를 수 있다 (펼친 자세히를 스크롤하려다 눌러도 접히지 않게). 넓은 화면 브라우저에서는 키보드로도
+				line.setAttribute('role', 'button');
+				line.tabIndex = 0;
+				line.setAttribute('aria-expanded', open ? 'true' : 'false');
+				line.setAttribute('aria-label', provider.label + ' 남은 사용량. 눌러서 ' + (open ? '접기' : '자세히 보기'));
+				const toggle = () => {
+					if (state.usageOpen.has(provider.kind)) {
+						state.usageOpen.delete(provider.kind);
+					} else {
+						state.usageOpen.add(provider.kind);
+					}
+					drawUsage(box, false);
+				};
+				if (focused === provider.kind) {
+					refocus = line;
+				}
+				line.addEventListener('click', toggle);
+				line.addEventListener('keydown', event => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+						toggle();
+					}
+				});
+			}
+			if (open && provider.installed && provider.loggedIn !== false) {
+				card.appendChild(usageDetail(provider));
+			}
+			box.appendChild(card);
+		}
+		if (refocus) {
+			refocus.focus({ preventScroll: true }); // 1분 타이머·스냅숏 갱신으로 다시 그려도 보던 자리로 끌어올리지 않는다
+		}
+	}
+
+	/** 관리 화면이 떠 있는 동안 1분마다 사용량 띠를 다시 그린다 (남은 시간·«N분 전 기준»·초기화 지남 — PC 띠와 같다). */
+	let usageTimer = 0;
+	function tickUsage() {
+		clearInterval(usageTimer);
+		usageTimer = setInterval(() => {
+			if (!manage || !manage.usage || !manage.usage.isConnected) {
+				clearInterval(usageTimer);
+				usageTimer = 0;
+				return;
+			}
+			drawUsage(manage.usage, false);
+		}, 60000);
+	}
+
+	function renderManage() {
+		root.textContent = '';
+		root.appendChild(homeHeader('#/'));
+		root.appendChild(tabs('#/'));
+		root.appendChild(offlineBanner());
+		const main = el('main', 'list manage');
+		// AI 별 남은 사용량 띠 (PC 관리창 머리의 띠와 같은 값). 누르면 자세히
+		const usage = el('div', 'usage-strip');
+		usage.hidden = true;
+		main.appendChild(usage);
+		const stats = el('div', 'stats');
+		stats.setAttribute('role', 'toolbar');
+		stats.setAttribute('aria-label', '상태별로 거르기');
+
+		const inboxSection = el('section', 'section inbox');
+		const inboxTitle = el('h3', 'section-title');
+		const inbox = el('div', 'inbox-list');
+		inbox.setAttribute('aria-live', 'polite');
+		inboxSection.appendChild(inboxTitle);
+		inboxSection.appendChild(inbox);
+
+		const agentSection = el('section', 'section agents-section');
+		const agentHead = el('div', 'section-head');
+		const agentTitle = el('h3', 'section-title');
+		const pickAll = button('link-button', '모두 고르기', () => toggleAll());
+		agentHead.appendChild(agentTitle);
+		agentHead.appendChild(pickAll);
+		const agents = el('div', 'agents');
+		agentSection.appendChild(agentHead);
+		agentSection.appendChild(agents);
+
+		const externalSection = el('section', 'section external-section');
+		externalSection.appendChild(el('h3', 'section-title', '다른 앱의 세션'));
+		externalSection.appendChild(el('p', 'section-note', '지시는 받은 편지함으로 전해지고, 그 세션이 확인할 때 읽습니다.'));
+		const external = el('div', 'agents');
+		externalSection.appendChild(external);
+
+		const reportSection = el('section', 'section reports-section');
+		const reportHead = el('div', 'section-head');
+		reportHead.appendChild(el('h3', 'section-title', '최근 보고'));
+		const all = el('a', 'link-button', '모두 보기');
+		all.href = '#/reports';
+		reportHead.appendChild(all);
+		const reports = el('div', 'reports');
+		reportSection.appendChild(reportHead);
+		reportSection.appendChild(reports);
+
+		// 휴대폰에서는 질문 → 에이전트 → 다른 앱 → 보고 순으로 한 줄로 쌓이고,
+		// 넓은 화면에서는 왼쪽에 에이전트, 오른쪽에 질문과 보고가 나란히 놓인다 (CSS).
+		const columns = el('div', 'manage-cols');
+		const left = el('div', 'manage-main');
+		const right = el('div', 'manage-side');
+		left.appendChild(agentSection);
+		left.appendChild(externalSection);
+		right.appendChild(inboxSection);
+		right.appendChild(reportSection);
+		columns.appendChild(left);
+		columns.appendChild(right);
+		// 끝나지 않은 일감을 든 채 멈춘 세션이 있으면 상태 줄 아래에 깨우기 단추를 둔다.
+		const stall = el('div', 'stall-banner');
+		stall.hidden = true;
+		main.appendChild(stats);
+		main.appendChild(stall);
+		main.appendChild(columns);
+		root.appendChild(main);
+		const command = buildCommand();
+		root.appendChild(command.box);
+		tickUsage();
+		manage = { main, usage, stats, stall, inboxSection, inboxTitle, inbox, agentTitle, pickAll, agents, externalSection, external, reports, command, questionNodes: new Map() };
+		updateManage();
+	}
+
+	function updateManage() {
+		if (!manage) {
+			return;
+		}
+		const snapshot = state.snapshot;
+		if (!snapshot) {
+			manage.agents.textContent = '';
+			manage.agents.appendChild(el('p', 'boot', '에이전트를 불러오는 중…'));
+			return;
+		}
+		const known = new Set(snapshot.sessions.map(session => session.id).concat((snapshot.external || []).map(session => session.id)));
+		state.selected.forEach(id => {
+			if (!known.has(id)) {
+				state.selected.delete(id);
+			}
+		});
+		if (state.target === 'selected' && !state.selected.size) {
+			state.target = 'auto';
+		}
+		if (String(state.target).startsWith('group:') && !snapshot.groups.some(group => 'group:' + group.id === state.target)) {
+			state.target = 'auto';
+		}
+		if (state.planOverride && !sessionOf(state.planOverride)) {
+			state.planOverride = undefined;
+		}
+		const titles = root.querySelector('.bar .bar-titles');
+		if (titles && snapshot.computer) {
+			if (root.querySelector('.bar .bar-brand')) {
+				// 휴대폰: 아이콘 옆 제목이 PC 이름이다.
+				titles.querySelector('.bar-title').textContent = snapshot.computer;
+			} else {
+				const sub = titles.querySelector('.bar-sub') || titles.appendChild(el('div', 'bar-sub'));
+				sub.textContent = snapshot.computer;
+			}
+		}
+		drawUsage(manage.usage, false);
+		drawStats();
+		drawStall();
+		drawInbox();
+		drawAgents();
+		drawExternal();
+		drawRecentReports();
+		updateTarget();
+	}
+
+	function drawStats() {
+		const sessions = sessionsInOrder();
+		const counts = { all: sessions.length, waiting: 0, busy: 0, error: 0, ready: 0, idle: 0 };
+		sessions.forEach(session => { counts[phaseOf(session)]++; });
+		manage.stats.textContent = '';
+		for (const [id, label] of FILTERS) {
+			const chip = button('stat ' + id + (state.filter === id ? ' on' : ''), '', () => {
+				state.filter = state.filter === id ? 'all' : id;
+				updateManage();
+			});
+			chip.setAttribute('aria-pressed', String(state.filter === id));
+			chip.appendChild(el('span', 'stat-count', String(counts[id])));
+			chip.appendChild(el('span', 'stat-label', label));
+			manage.stats.appendChild(chip);
+		}
+	}
+
+	/** 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류). 한도로 멈춘 세션은 풀리는 때를 보인다. */
+	function drawStall() {
+		const stalled = sessionsInOrder().filter(session => session.stalled);
+		const box = manage.stall;
+		const waiting = stalled.filter(session => session.limitResumeAt && session.limitResumeAt > Date.now());
+		const next = waiting.length ? Math.min.apply(null, waiting.map(session => session.limitResumeAt)) : 0;
+		const signature = stalled.map(session => session.id).join(',') + '|' + next;
+		box.hidden = !stalled.length;
+		if (box.dataset.signature === signature) {
+			return;
+		}
+		box.dataset.signature = signature;
+		box.textContent = '';
+		if (!stalled.length) {
+			return;
+		}
+		box.appendChild(svgIcon('alarm'));
+		const text = el('div', 'stall-text');
+		text.appendChild(el('strong', null, '멈춘 일 ' + stalled.length + '개'));
+		text.appendChild(el('span', null, next
+			? '사용 한도로 멈춤 · ' + clockText(next) + '쯤 한도가 풀리면 알아서 이어 합니다'
+			: '사용 한도·오류로 끝나지 못하고 멈췄습니다'));
+		box.appendChild(text);
+		const wake = button('secondary', '깨우기', () => resumeStalled(wake));
+		wake.dataset.tip = '멈춘 세션들이 하던 일을 이어서 합니다' + (next ? '. 한도가 풀리기 전에 깨우면 다시 한도에 걸릴 수 있습니다' : '');
+		box.appendChild(wake);
+	}
+
+	async function resumeStalled(trigger) {
+		if (trigger) {
+			trigger.disabled = true;
+		}
+		try {
+			const result = await api('/api/resume-stalled', {});
+			if (!result.resumed.length && !result.failed.length) {
+				toast('깨울 멈춘 일이 없습니다.');
+			} else if (result.failed.length) {
+				toast(result.resumed.length + '개 깨움, ' + result.failed.length + '개 실패: ' + result.failed.map(item => item.name + '(' + item.error + ')').join(', '));
+			} else {
+				toast('멈춘 일 ' + result.resumed.length + '개를 이어서 합니다: ' + result.resumed.join(', '));
+			}
+			loadSnapshot().catch(() => undefined);
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 깨우지 못했습니다.' : (error.message || '깨우지 못했습니다.'));
+		} finally {
+			if (trigger) {
+				trigger.disabled = false;
+			}
+		}
+	}
+
+/** 답한 질문을 들고 있는 관리 화면 자료에서 뺀다. 대화 화면에서 답하고 관리 화면으로 돌아와도 남아 있지 않다. */
+	function forgetQuestion(entryId) {
+		if (state.snapshot && Array.isArray(state.snapshot.questions)) {
+			state.snapshot.questions = state.snapshot.questions.filter(question => question.entry.id !== entryId);
+		}
+	}
+
+	/** 질문 카드는 한 번 만들면 답할 때까지 그대로 둔다. 쓰던 답이 지워지지 않는다. */
+	function drawInbox() {
+		const questions = state.snapshot.questions || [];
+		const nodes = manage.questionNodes;
+		const seen = new Set();
+		let previous = null;
+		for (const question of questions) {
+			seen.add(question.entry.id);
+			let node = nodes.get(question.entry.id);
+			if (!node) {
+				node = questionNode(question.entry, {
+					sessionId: question.sessionId,
+					sessionName: question.sessionName,
+					answered: () => {
+						node.remove();
+						nodes.delete(question.entry.id);
+						toast(question.sessionName + '에 답했습니다.');
+						loadSnapshot().catch(() => undefined);
+					},
+				});
+				nodes.set(question.entry.id, node);
+			}
+			const expected = previous ? previous.nextSibling : manage.inbox.firstChild;
+			if (node !== expected) {
+				manage.inbox.insertBefore(node, expected);
+			}
+			previous = node;
+		}
+		nodes.forEach((node, id) => {
+			if (!seen.has(id)) {
+				node.remove();
+				nodes.delete(id);
+			}
+		});
+		manage.inboxTitle.textContent = '답이 필요해요 ' + questions.length;
+		manage.inboxSection.classList.toggle('quiet', !questions.length);
+		let empty = manage.inbox.querySelector('.section-empty');
+		if (!questions.length && !empty) {
+			empty = el('p', 'section-empty', '기다리는 질문이 없습니다.');
+			manage.inbox.appendChild(empty);
+		} else if (questions.length && empty) {
+			empty.remove();
+		}
+	}
+
+	function agentCard(session) {
+		const phase = phaseOf(session);
+		const work = session.work || { title: '', source: 'none', steps: [], done: 0 };
+		const card = el('div', 'agent ' + phase + (state.selected.has(session.id) ? ' selected' : ''));
+		const pick = el('label', 'pick');
+		const check = el('input');
+		check.type = 'checkbox';
+		check.checked = state.selected.has(session.id);
+		check.setAttribute('aria-label', session.name + '을(를) 지시 대상으로 고르기');
+		check.addEventListener('change', () => toggleSelected(session.id, check.checked));
+		pick.appendChild(check);
+		card.appendChild(pick);
+
+		const main = el('a', 'agent-main');
+		main.href = '#/s/' + session.id;
+		const top = el('div', 'agent-top');
+		top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
+		top.appendChild(el('span', 'agent-name', session.name));
+		if (session.issueKey) {
+			top.appendChild(el('span', 'chip', session.issueKey));
+		}
+		if (session.keepAwake) {
+			const pin = el('span', 'chip awake', '항상 깨어 있음');
+			pin.title = '쉬는 상태로 바뀌지 않고, 오래 쉬어도 정리하지 않습니다.';
+			top.appendChild(pin);
+		}
+		const pill = el('span', 'pill ' + phase);
+		if (phase === 'busy' && session.turnStartedAt) {
+			pill.appendChild(document.createTextNode('작업 중 · '));
+			pill.appendChild(since(session.turnStartedAt));
+		} else if (phase === 'waiting') {
+			pill.textContent = '답 필요 ' + session.pendingQuestions;
+		} else {
+			pill.textContent = PHASE_LABEL[phase];
+		}
+		top.appendChild(pill);
+		main.appendChild(top);
+		// 끝나지 않은 일감을 든 채 멈춘 세션: 이름이 잘리지 않게 이름 줄 아래에 따로 적는다.
+		if (session.limitResumeAt) {
+			main.appendChild(el('div', 'agent-stall', '사용 한도로 멈춤 · ' + clockText(session.limitResumeAt) + '쯤 알아서 이어 함'));
+		} else if (session.stalled) {
+			main.appendChild(el('div', 'agent-stall', '일감을 끝내지 못하고 멈춤 · 위의 깨우기로 이어 하게 합니다'));
+		}
+		if (session.baseName) {
+			main.appendChild(el('div', 'agent-base', '처음 이름 ' + session.baseName));
+		}
+		// 도우미 관계: 일을 맡긴 세션, 받은 도우미
+		if (session.helperOf) {
+			main.appendChild(el('div', 'agent-relation', '도우미 · ' + (session.helperOfName ? session.helperOfName + '에게서 받은 일' : '맡긴 세션은 정리됨')));
+		}
+		const helpers = sessionsInOrder().filter(candidate => candidate.helperOf === session.id);
+		if (helpers.length) {
+			const working = helpers.filter(helper => helper.state === 'busy').length;
+			main.appendChild(el('div', 'agent-relation', '도우미 ' + helpers.length + '개' + (working ? ' · ' + working + '개 작업 중' : '') + ': ' + helpers.map(helper => helper.name).join(', ')));
+		}
+
+		if (work.source === 'none') {
+			main.appendChild(el('div', 'agent-title muted', '맡은 일 없음 · 지시를 기다립니다'));
+		} else {
+			main.appendChild(el('div', 'agent-label', work.source === 'reported' ? (phase === 'busy' ? '지금 하는 일' : '맡은 일') : '받은 지시'));
+			main.appendChild(el('div', 'agent-title', work.title));
+		}
+		if (work.steps && work.steps.length) {
+			const progress = el('div', 'progress');
+			const track = el('div', 'progress-track');
+			const fill = el('span', 'progress-fill');
+			fill.style.width = Math.round(work.done / work.steps.length * 100) + '%';
+			track.appendChild(fill);
+			progress.appendChild(track);
+			const next = work.steps.find(step => step.status === 'active') || work.steps.find(step => step.status === 'pending');
+			progress.appendChild(el('div', 'progress-label', work.done + '/' + work.steps.length + ' 단계' + (next && next.text !== work.title ? ' · 지금: ' + next.text : '')));
+			main.appendChild(progress);
+		}
+		if (phase === 'busy' && work.note) {
+			main.appendChild(el('div', 'agent-note', work.note));
+		}
+		if (phase !== 'busy' && work.report) {
+			const report = el('div', 'agent-report' + (work.reportOk === false ? ' failed' : ''));
+			report.appendChild(el('span', 'agent-report-label', (work.reportOk === false ? '실패 보고 · ' : '최근 보고 · ') + ago(work.reportAt)));
+			report.appendChild(el('span', 'agent-report-text', work.report));
+			main.appendChild(report);
+		}
+		if (session.state === 'error' && session.errorMessage) {
+			main.appendChild(el('div', 'agent-error', session.errorMessage));
+		}
+		card.appendChild(main);
+		if (phase !== 'busy' && work.report && work.reportId) {
+			const report = ((state.snapshot && state.snapshot.reports) || []).find(candidate => candidate.id === work.reportId) || saved.reports.get(work.reportId);
+			const row = el('div', 'agent-files');
+			if (report && report.files && report.files.length) {
+				row.appendChild(fileStrip(report, 4));
+			}
+			const open = el('a', 'report-open', '보고 보기 ›');
+			open.href = '#/r/' + work.reportId;
+			row.appendChild(open);
+			card.appendChild(row);
+		}
+		const actions = el('div', 'agent-actions');
+		if (session.state === 'busy') {
+			actions.appendChild(iconButton('hurry', '서두르기 · 나눌 수 있는 일은 도우미 세션이 받습니다', async () => {
+				try {
+					await api('/api/hurry', { sessionId: session.id });
+					toast(session.name + '에 서두르라고 알렸습니다. 나눌 일은 도우미 세션이 받습니다.');
+				} catch (error) {
+					toast(error.message || '알리지 못했습니다.');
+				}
+			}, 'chip-icon'));
+		}
+		const awake = iconButton(session.keepAwake ? 'sun' : 'moon', session.keepAwake ? '항상 깨어 있음 · 누르면 오래 쉴 때 재웁니다' : '오래 쉬면 재움 · 누르면 항상 깨어 둡니다', async () => {
+			try {
+				await api('/api/keep-awake', { sessionId: session.id, on: !session.keepAwake });
+				toast(session.keepAwake ? '이제 오래 쉬면 재우고 정리합니다.' : '항상 깨어 있게 했습니다. 정리하지 않습니다.');
+				loadSnapshot().catch(() => undefined);
+			} catch (error) {
+				toast(error.message || '바꾸지 못했습니다.');
+			}
+		}, 'chip-icon' + (session.keepAwake ? ' on' : ''));
+		awake.setAttribute('aria-pressed', String(!!session.keepAwake));
+		actions.appendChild(awake);
+		card.appendChild(actions);
+		return card;
+	}
+
+	function drawAgents() {
+		const sessions = sessionsInOrder();
+		const shown = sessions.filter(session => state.filter === 'all' || phaseOf(session) === state.filter);
+		manage.agentTitle.textContent = '에이전트 ' + (state.filter === 'all' ? sessions.length : shown.length + ' / ' + sessions.length);
+		const allPicked = shown.length && shown.every(session => state.selected.has(session.id));
+		manage.pickAll.textContent = allPicked ? '고른 것 풀기' : '모두 고르기';
+		manage.pickAll.hidden = !shown.length;
+		manage.agents.textContent = '';
+		if (!shown.length) {
+			manage.agents.appendChild(el('p', 'section-empty', sessions.length ? '이 상태인 에이전트가 없습니다.' : '아직 에이전트가 없습니다. 오른쪽 위 ＋ 로 만드세요.'));
+			return;
+		}
+		const groups = new Map(state.snapshot.groups.map(group => [group.id, group.name]));
+		let lastGroup = null;
+		for (const session of shown) {
+			const groupName = groups.get(session.groupId) || '';
+			if (groups.size && groupName !== lastGroup) {
+				lastGroup = groupName;
+				manage.agents.appendChild(el('h4', 'agents-group', groupName || '그룹 없음'));
+			}
+			manage.agents.appendChild(agentCard(session));
+		}
+	}
+
+	function drawExternal() {
+		const list = state.snapshot.external || [];
+		manage.externalSection.hidden = !list.length;
+		manage.external.textContent = '';
+		for (const session of list) {
+			const phase = session.state === 'busy' ? 'busy' : session.state === 'idle' ? 'idle' : 'ready';
+			const card = el('div', 'agent external ' + phase + (state.selected.has(session.id) ? ' selected' : ''));
+			const pick = el('label', 'pick');
+			const check = el('input');
+			check.type = 'checkbox';
+			check.checked = state.selected.has(session.id);
+			check.setAttribute('aria-label', session.name + '을(를) 지시 대상으로 고르기');
+			check.addEventListener('change', () => toggleSelected(session.id, check.checked));
+			pick.appendChild(check);
+			card.appendChild(pick);
+			const main = el('div', 'agent-main');
+			const top = el('div', 'agent-top');
+			top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
+			top.appendChild(el('span', 'agent-name', session.name));
+			top.appendChild(el('span', 'pill ' + phase, PHASE_LABEL[phase]));
+			main.appendChild(top);
+			main.appendChild(el('div', 'agent-title' + (session.work ? '' : ' muted'), session.work ? session.work.task : '지금 하는 일을 알리지 않았습니다.'));
+			card.appendChild(main);
+			manage.external.appendChild(card);
+		}
+	}
+
+	function reportItem(report) {
+		const item = el('div', 'report ' + report.kind);
+		const top = el('div', 'report-top');
+		top.appendChild(el('span', 'report-mark', REPORT_MARK[report.kind] || '·'));
+		if (report.kind === 'instruction') {
+			top.appendChild(el('span', 'report-who', report.route ? '관리 → ' + ((report.targets && report.targets[0]) || '세션') : '관리 → ' + ((report.targets && report.targets.length) || 0) + '개 세션'));
+		} else if (report.kind === 'system' && !report.sessionId) {
+			top.appendChild(el('span', 'report-who', '앙상블'));
+		} else if (report.sessionId && sessionOf(report.sessionId)) {
+			const who = el('a', 'report-who', report.sessionName || '세션');
+			who.href = '#/s/' + report.sessionId;
+			top.appendChild(who);
+		} else {
+			top.appendChild(el('span', 'report-who', report.sessionName || '지워진 세션'));
+		}
+		top.appendChild(el('span', 'report-time', ago(report.ts)));
+		item.appendChild(top);
+		const text = el('div', 'report-text', report.text);
+		if (report.text.length > 140 || report.text.indexOf('\n') >= 0) {
+			text.classList.add('clamp');
+			text.setAttribute('role', 'button');
+			text.tabIndex = 0;
+			const toggle = () => text.classList.toggle('clamp');
+			text.addEventListener('click', toggle);
+			text.addEventListener('keydown', event => {
+				if (event.key === 'Enter' || event.key === ' ') {
+					event.preventDefault();
+					toggle();
+				}
+			});
+		}
+		item.appendChild(text);
+		if (report.files && report.files.length) {
+			item.appendChild(fileStrip(report, 5));
+		}
+		if (report.kind === 'instruction' && report.route) {
+			item.appendChild(el('div', 'report-meta', '알아서 맡김: ' + (ROUTE_LABEL[report.route] || report.route) + (report.reason && report.route !== 'chosen' ? ' · ' + report.reason : '')));
+		} else if (report.kind === 'instruction' && report.targets && report.targets.length) {
+			item.appendChild(el('div', 'report-meta', '받은 세션: ' + report.targets.join(', ')));
+		} else if (report.kind === 'system') {
+			// 앙상블이 알아서 한 일은 펼쳐 볼 것이 없다.
+		} else {
+			const foot = el('div', 'report-foot');
+			const meta = [];
+			if (report.durationMs !== undefined && report.kind !== 'question') {
+				meta.push('걸린 시간 ' + duration(report.durationMs));
+			}
+			if (report.files && report.files.length) {
+				meta.push(describeFiles(report.files));
+			}
+			foot.appendChild(el('span', 'report-meta', meta.join(' · ')));
+			const open = el('a', 'report-open', '자세히 ›');
+			open.href = '#/r/' + report.id;
+			open.setAttribute('aria-label', '보고 전문과 파일 보기');
+			foot.appendChild(open);
+			item.appendChild(foot);
+		}
+		return item;
+	}
+
+	function drawRecentReports() {
+		const reports = (state.snapshot.reports || []).filter(report => report.kind !== 'instruction').slice(0, RECENT_REPORTS);
+		manage.reports.textContent = '';
+		if (!reports.length) {
+			manage.reports.appendChild(el('p', 'section-empty', '아직 보고가 없습니다. 에이전트가 작업을 마치면 여기에 쌓입니다.'));
+			return;
+		}
+		reports.forEach(report => manage.reports.appendChild(reportItem(report)));
+	}
+
+	function toggleSelected(id, on) {
+		if (on) {
+			state.selected.add(id);
+			state.target = 'selected';
+		} else {
+			state.selected.delete(id);
+			if (!state.selected.size && state.target === 'selected') {
+				state.target = 'auto';
+			}
+		}
+		updateManage();
+	}
+
+	function toggleAll() {
+		const shown = sessionsInOrder().filter(session => state.filter === 'all' || phaseOf(session) === state.filter);
+		const all = shown.every(session => state.selected.has(session.id));
+		shown.forEach(session => {
+			if (all) {
+				state.selected.delete(session.id);
+			} else {
+				state.selected.add(session.id);
+			}
+		});
+		state.target = state.selected.size ? 'selected' : 'auto';
+		updateManage();
+	}
+
+	// ---- 지시 줄 ----
+
+	function buildCommand() {
+		const box = el('footer', 'composer command');
+		const target = button('target', '', () => openTargets());
+		target.setAttribute('aria-haspopup', 'dialog');
+		const line = el('div', 'composer-line');
+		const plan = el('div', 'plan');
+		plan.setAttribute('aria-live', 'polite');
+		const input = el('textarea');
+		input.rows = 1;
+		input.placeholder = '할 일을 적으세요';
+		input.setAttribute('aria-label', '에이전트에게 지시');
+		input.value = state.commandDraft;
+		// 단추 하나: 쓴 글이 있으면 지시 보내기(↑), 비어 있고 고른 대상이 작업 중이면 멈추기(■).
+		const send = button('send-button', '', () => {
+			if (send.dataset.mode === 'stop') {
+				interruptTargets();
+			} else {
+				sendInstruction(input.value, true);
+			}
+		});
+		// 대상이 작업 중이면 하던 일을 멈추지 않고 바로 답을 받는다.
+		const quick = iconButton('zap', '바로 답 받기 · 작업 중인 대상이 하던 일을 멈추지 않고 답합니다', () => sendQuick(input.value), 'round quick');
+		quick.hidden = true;
+		// 지시에 붙이는 사진·파일 (받는 세션에는 세션 대화의 첨부와 같은 길로 들어간다).
+		const previews = el('div', 'previews');
+		const showPreviews = () => {
+			drawAttachmentPreviews(previews, state.commandAttachments, showPreviews);
+			refresh();
+		};
+		const { picker, attach } = attachPicker(() => state.commandAttachments, showPreviews);
+		const refresh = () => {
+			const hasText = !!input.value.trim();
+			const busy = quickTargets();
+			// 멈출 대상: 고른 대상 가운데 작업 중인 세션 (알아서 맡기기면 모든 에이전트 가운데). 멈추기 전에 한 번 묻는다.
+			const mode = !hasText && busyTargets().length ? 'stop' : 'send';
+			if (send.dataset.mode !== mode) {
+				send.dataset.mode = mode;
+				send.textContent = '';
+				send.appendChild(svgIcon(mode));
+			}
+			tip(send, mode === 'stop' ? '대상 가운데 작업 중인 세션 멈추기' : '지시 보내기');
+			send.disabled = state.sending || (mode === 'send' && (!hasText || !targetsOf(state.target).length));
+			// 바로 답 받기는 글만 보낸다. 첨부가 있으면 보통 지시로 보낸다.
+			quick.hidden = !hasText || !busy.length || state.commandAttachments.length > 0;
+			quick.disabled = state.sending;
+			attach.disabled = state.sending;
+		};
+		let planTimer = 0;
+		let planRequest = 0;
+		const loadPlan = () => {
+			clearTimeout(planTimer);
+			planTimer = setTimeout(async () => {
+				const text = input.value.trim();
+				const request = ++planRequest;
+				if (!text || state.target !== 'auto') {
+					state.plan = null;
+					drawPlan();
+					return;
+				}
+				try {
+					const result = await api('/api/dispatch-plan', { text });
+					if (request === planRequest) {
+						state.plan = result;
+						drawPlan();
+					}
+				} catch (error) {
+					// 미리 보기만 못 할 뿐 보내기는 된다.
+				}
+			}, 350);
+		};
+		const grow = () => {
+			input.style.height = 'auto';
+			input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+			input.style.overflowY = input.scrollHeight > 140 ? 'auto' : 'hidden';
+		};
+		input.addEventListener('input', () => {
+			state.commandDraft = input.value;
+			saveDrafts();
+			grow();
+			refresh();
+			loadPlan();
+		});
+		line.appendChild(picker);
+		line.appendChild(attach);
+		line.appendChild(input);
+		line.appendChild(quick);
+		line.appendChild(send);
+		box.appendChild(target);
+		box.appendChild(plan);
+		box.appendChild(previews);
+		box.appendChild(line);
+		setTimeout(grow, 0);
+		if (state.commandDraft.trim()) {
+			setTimeout(loadPlan, 0);
+		}
+		// 다른 화면에 다녀와도 붙여 둔 첨부가 남아 있게 다시 그린다.
+		setTimeout(() => drawAttachmentPreviews(previews, state.commandAttachments, showPreviews), 0);
+		return { box, target, plan, input, send, quick, grow, loadPlan, refresh, showPreviews };
+	}
+
+	/** 알아서 맡기기: 쓰는 지시를 누가 받을지 보여 주고, 다른 세션으로 바꿀 수 있게 한다. */
+	function drawPlan() {
+		if (!manage) {
+			return;
+		}
+		const box = manage.command.plan;
+		box.textContent = '';
+		box.hidden = state.target !== 'auto';
+		if (box.hidden) {
+			return;
+		}
+		const override = state.planOverride ? sessionOf(state.planOverride) : null;
+		const plan = state.plan;
+		if (!override && (!plan || !manage.command.input.value.trim())) {
+			box.appendChild(el('span', 'plan-hint', '하던 세션 → 남는 세션 → 새 세션 순서로 맡깁니다'));
+			return;
+		}
+		const route = override ? 'chosen' : plan.route;
+		box.appendChild(el('span', 'plan-route ' + route, ROUTE_LABEL[route]));
+		const planKind = plan && plan.kind === 'codex' ? 'Codex ' : '';
+		box.appendChild(el('strong', 'plan-name', override ? override.name : plan.route === 'new' ? '새 ' + planKind + '세션 "' + plan.sessionName + '"' : plan.sessionName));
+		if (!override && plan.reason) {
+			box.appendChild(el('span', 'plan-reason', plan.reason));
+		}
+		box.appendChild(button('link-button', override ? '되돌리기' : '바꾸기', () => {
+			if (override) {
+				state.planOverride = undefined;
+				updateTarget();
+			} else {
+				pickPlanSession();
+			}
+		}));
+		// 새 세션이 받을 지시면 그 세션의 모델·생각 깊이·권한을 아랫줄에서 고른다.
+		// 지시에 "코덱스로" 처럼 AI 를 말하면 새 세션은 그 AI 로 만들어지므로 그 AI 의 목록을 보인다. 고른 값은 AI 마다 남긴다.
+		if (!override && plan.route === 'new') {
+			const kind = plan.kind || NEW_KIND;
+			const options = state.kindOptions[kind];
+			if (options === undefined) {
+				ensureKindOptions(kind).then(() => drawPlan());
+			} else if (options) {
+				state.dispatchSettings = state.dispatchSettings || {};
+				state.dispatchSettings[kind] = state.dispatchSettings[kind] || defaultSettings(kind, options);
+				const row = el('div', 'composer-settings plan-settings');
+				drawPickedSettings(row, options, state.dispatchSettings[kind], next => {
+					state.dispatchSettings[kind] = next;
+					drawPlan();
+				});
+				box.appendChild(row);
+			}
+		}
+	}
+
+	function pickPlanSession() {
+		const sessions = sessionsInOrder();
+		if (!sessions.length) {
+			toast('아직 세션이 없습니다. 보내면 새 세션이 받습니다.');
+			return;
+		}
+		sheet('받을 세션 고르기', (body, close) => {
+			const list = el('div', 'kinds');
+			for (const session of sessions) {
+				const option = el('label', 'kind');
+				const radio = el('input');
+				radio.type = 'radio';
+				radio.name = 'plan-session';
+				radio.checked = session.id === (state.planOverride || (state.plan && state.plan.sessionId));
+				radio.addEventListener('change', () => {
+					state.planOverride = session.id;
+					updateTarget();
+					close();
+				});
+				option.appendChild(radio);
+				const text = el('div');
+				text.appendChild(el('div', 'kind-name', session.name));
+				text.appendChild(el('div', 'kind-reason', PHASE_LABEL[phaseOf(session)] + (session.work && session.work.title ? ' · ' + session.work.title : '')));
+				option.appendChild(text);
+				list.appendChild(option);
+			}
+			body.appendChild(list);
+		});
+	}
+
+	function updateTarget() {
+		if (!manage) {
+			return;
+		}
+		const list = targetsOf(state.target);
+		const command = manage.command;
+		command.target.textContent = '';
+		command.target.appendChild(el('span', 'target-label', '대상'));
+		command.target.appendChild(el('span', 'target-value', targetLabel(state.target, list.length)));
+		command.target.appendChild(el('span', 'target-more', '바꾸기'));
+		command.refresh();
+		drawPlan();
+	}
+
+	/** 대상 가운데 지금 작업 중인 세션. */
+	function quickTargets() {
+		return targetsOf(state.target).filter(target => {
+			const session = target.id ? sessionOf(target.id) : null;
+			return session && session.state === 'busy';
+		});
+	}
+
+	/** 작업 중인 대상에게 즉시 보낸다. 답은 대화와 보고(즉시 답)에 온다. */
+	async function sendQuick(raw) {
+		const text = String(raw || '').trim();
+		const list = quickTargets();
+		if (!text || state.sending) {
+			return;
+		}
+		if (!list.length) {
+			return sendInstruction(raw, true);
+		}
+		if (list.length > 1 && !await ask('작업 중인 ' + list.length + '개 세션에 즉시 보낼까요?', '하던 일은 멈추지 않고, 각 세션이 지금까지 아는 것으로 바로 답합니다.', '즉시 보내기')) {
+			return;
+		}
+		state.sending = true;
+		updateTarget();
+		try {
+			for (const target of list) {
+				await api('/api/ask-now', { sessionId: target.id, text });
+			}
+			if (manage && manage.command.input.value.trim() === text) {
+				manage.command.input.value = '';
+				state.commandDraft = '';
+				saveDrafts(true);
+				manage.command.grow();
+			}
+			state.plan = null;
+			toast(list.map(target => target.name).join(', ') + '에 즉시 보냈습니다. 답은 곧 보고에 옵니다.');
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '보내지 못했습니다.'));
+		} finally {
+			state.sending = false;
+			updateTarget();
+		}
+	}
+
+	function openTargets() {
+		const groups = state.snapshot ? state.snapshot.groups.slice().sort((a, b) => a.order - b.order) : [];
+		const modes = ['auto', 'all', 'busy', 'free'].concat(groups.map(group => 'group:' + group.id)).concat(['selected']);
+		sheet('지시 대상', (body, close) => {
+			const list = el('div', 'kinds');
+			for (const mode of modes) {
+				const count = targetsOf(mode).length;
+				const option = el('label', 'kind' + (mode === 'selected' && !state.selected.size ? ' unavailable' : ''));
+				const radio = el('input');
+				radio.type = 'radio';
+				radio.name = 'target';
+				radio.checked = state.target === mode;
+				radio.disabled = mode === 'selected' && !state.selected.size;
+				radio.addEventListener('change', () => {
+					state.target = mode;
+					updateTarget();
+					if (mode === 'auto' && manage) {
+						manage.command.loadPlan();
+					}
+					close();
+				});
+				option.appendChild(radio);
+				const text = el('div');
+				text.appendChild(el('div', 'kind-name', targetLabel(mode, count)));
+				if (mode === 'auto') {
+					text.appendChild(el('div', 'kind-reason', '그 일을 하던 세션 → 남는 세션 → 새 세션 순서로 한 세션이 받습니다.'));
+				}
+				if (mode === 'selected' && !state.selected.size) {
+					text.appendChild(el('div', 'kind-reason', '카드 왼쪽의 칸을 눌러 세션을 고르세요.'));
+				}
+				option.appendChild(text);
+				list.appendChild(option);
+			}
+			body.appendChild(list);
+			body.appendChild(el('h4', 'sheet-sub', '빠른 지시'));
+			body.appendChild(button('secondary wide', '진행 상황 보고 요청', () => {
+				close();
+				sendInstruction(REPORT_REQUEST, false);
+			}));
+			body.appendChild(button('stop wide', '대상 가운데 작업 중인 세션 모두 중단', () => {
+				close();
+				interruptTargets();
+			}));
+		});
+	}
+
+	/** 알아서 맡긴다. 하던 세션이나 남는 세션이 받고, 없으면 새 세션을 만든다. 새 세션은 고른 모델·생각 깊이·권한으로 만든다. */
+	/** 보낸 지시의 글과 첨부를 비운다. */
+	function clearCommand() {
+		manage.command.input.value = '';
+		state.commandDraft = '';
+		saveDrafts(true);
+		manage.command.grow();
+		state.commandAttachments = [];
+		manage.command.showPreviews();
+	}
+
+	async function dispatchInstruction(text, fromInput) {
+		state.sending = true;
+		updateTarget();
+		try {
+			// 새 세션이 받을 때만, 그 세션의 AI 에 맞춰 고른 설정을 보낸다.
+			const plan = state.plan;
+			const chosen = !state.planOverride && plan && plan.route === 'new' && state.dispatchSettings ? state.dispatchSettings[plan.kind || NEW_KIND] : null;
+			const picked = chosen ? { model: chosen.model, effort: chosen.effort, permissionMode: chosen.permissionMode } : {};
+			const attachments = fromInput ? attachmentPayload(state.commandAttachments) : [];
+			const result = await api('/api/dispatch', { text, sessionId: state.planOverride || '', ...picked, attachments }, uploadTimeout(attachments));
+			if (fromInput && manage) {
+				clearCommand();
+			}
+			state.plan = null;
+			state.planOverride = undefined;
+			toast(result.sessionName + '이(가) 맡았습니다 · ' + (ROUTE_LABEL[result.route] || ''));
+			loadSnapshot().catch(() => undefined);
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '지시를 맡기지 못했습니다.'));
+		} finally {
+			state.sending = false;
+			updateTarget();
+		}
+	}
+
+	async function sendInstruction(raw, fromInput) {
+		const text = String(raw || '').trim();
+		if (text && !state.sending && state.target === 'auto' && text !== REPORT_REQUEST) {
+			return dispatchInstruction(text, fromInput);
+		}
+		const list = targetsOf(state.target === 'auto' ? 'all' : state.target);
+		if (!text || state.sending) {
+			return;
+		}
+		if (!list.length) {
+			toast('지시를 받을 에이전트가 없습니다. 대상을 고르세요.');
+			return;
+		}
+		if (list.length > 1) {
+			const asleep = list.filter(target => target.asleep).length;
+			const detail = '받는 세션: ' + list.map(target => target.name).join(', ') + (asleep ? '\n쉬는 세션 ' + asleep + '개는 깨어나 작업을 시작합니다.' : '') + '\n작업 중인 세션은 지금 차례를 마친 뒤 이어서 받습니다.';
+			if (!await ask(list.length + '개 세션에 지시를 보낼까요?', detail, '보내기')) {
+				return;
+			}
+		}
+		state.sending = true;
+		updateTarget();
+		try {
+			const attachments = fromInput ? attachmentPayload(state.commandAttachments) : [];
+			const result = await api('/api/broadcast', { sessionIds: list.map(target => target.id), text, attachments }, uploadTimeout(attachments));
+			if (fromInput && manage) {
+				clearCommand();
+			}
+			toast(result.sent + '개 세션에 지시를 보냈습니다.' + (result.failed && result.failed.length ? ' ' + result.failed.length + '개는 보내지 못했습니다: ' + result.failed.map(failure => failure.name).join(', ') : ''));
+			loadSnapshot().catch(() => undefined);
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '지시를 보내지 못했습니다.'));
+		} finally {
+			state.sending = false;
+			updateTarget();
+		}
+	}
+
+	/** 멈출 대상: 고른 대상 가운데 작업 중인 세션 (알아서 맡기기면 모든 에이전트 가운데). */
+	function busyTargets() {
+		return targetsOf(state.target === 'auto' ? 'all' : state.target).filter(target => {
+			const session = sessionOf(target.id);
+			return session && session.state === 'busy';
+		});
+	}
+
+	async function interruptTargets() {
+		const busy = busyTargets();
+		if (!busy.length) {
+			toast('대상 가운데 작업 중인 세션이 없습니다.');
+			return;
+		}
+		if (!await ask('작업 중인 ' + busy.length + '개 세션을 멈출까요?', busy.map(target => target.name).join(', '), '중단')) {
+			return;
+		}
+		let failed = 0;
+		for (const target of busy) {
+			try {
+				await api('/api/interrupt', { sessionId: target.id });
+			} catch (error) {
+				failed++;
+			}
+		}
+		toast(busy.length - failed + '개 세션에 중단을 요청했습니다.' + (failed ? ' ' + failed + '개는 실패했습니다.' : ''));
+	}
+
+	// ---- 보고 파일 ----
+	// 보고에 딸린 보고서·이미지·영상은 PC 의 원본을 그대로 받는다 (PC 에 사본을 만들지 않는다).
+	// 한 번 받은 파일과 보고 전문은 휴대폰(IndexedDB)에 남겨 두고, 다시 볼 때는 PC 에 묻지 않고 바로 보인다.
+
+	const FILE_DB = 'ensemble-files';
+	/** 이 크기 이하의 이미지는 보일 때 알아서 받는다. */
+	const AUTO_IMAGE_BYTES = 8 * 1024 * 1024;
+	/** 메뉴의 받아 둔 파일 목록에 보이는 최대 개수 (새것부터). */
+	const SAVED_LIST_MAX = 150;
+	/** 이 크기 이하의 글 문서(md·txt·html)는 열 때 알아서 받는다. */
+	const AUTO_TEXT_BYTES = 2 * 1024 * 1024;
+	/** 휴대폰에 남겨 두는 보고 전문 수. */
+	const KEEP_REPORTS = 200;
+	const FILE_KIND_LABEL = { image: '이미지', video: '영상', audio: '소리', document: '문서' };
+	const REPORT_KIND_LABEL = { done: '완료 보고', failed: '실패 보고', question: '질문', instruction: '지시', system: '앙상블 알림', answer: '즉시 답' };
+	const TEXT_EXTENSIONS = ['md', 'markdown', 'txt', 'csv', 'log'];
+
+	/** 휴대폰에서 하나씩 지운 파일(받는 주소). 작은 이미지라도 저절로 다시 받지 않고, 누를 때만 받는다. */
+	const FORGOTTEN_KEY = 'ensemble.forgotten.v1';
+	const forgotten = (() => {
+		try {
+			return new Set(JSON.parse(localStorage.getItem(FORGOTTEN_KEY) || '[]'));
+		} catch (error) {
+			return new Set();
+		}
+	})();
+	function storeForgotten() {
+		try {
+			localStorage.setItem(FORGOTTEN_KEY, JSON.stringify([...forgotten].slice(-500)));
+		} catch (error) {
+			// 저장소가 꽉 찼다. 이번 실행 동안만 기억한다.
+		}
+	}
+
+	const saved = {
+		db: null,
+		/** 받아 둔 파일: 받는 주소 → { url(blob:), blob, size, name, kind, savedAt } */
+		files: new Map(),
+		/** 받아 둔 보고 전문: 보고 ID → 보고 */
+		reports: new Map(),
+		/** 받는 중인 파일: 받는 주소 → { promise, listeners } */
+		pending: new Map(),
+	};
+
+	function fileSize(size) {
+		if (size < 1024) {
+			return size + 'B';
+		}
+		if (size < 1024 * 1024) {
+			return Math.round(size / 1024) + 'KB';
+		}
+		if (size < 1024 * 1024 * 1024) {
+			return (size / 1024 / 1024).toFixed(1) + 'MB';
+		}
+		return (size / 1024 / 1024 / 1024).toFixed(2) + 'GB';
+	}
+
+	function extensionOf(name) {
+		const dot = String(name).lastIndexOf('.');
+		return dot > 0 ? String(name).slice(dot + 1).toLowerCase() : '';
+	}
+
+	function describeFiles(files) {
+		const counts = {};
+		(files || []).forEach(file => { counts[file.kind] = (counts[file.kind] || 0) + 1; });
+		return ['document', 'image', 'video', 'audio'].filter(kind => counts[kind]).map(kind => FILE_KIND_LABEL[kind] + ' ' + counts[kind]).join(' · ');
+	}
+
+	/** 보고 글의 파일 링크·이미지는 글자로만 남긴다. 파일은 아래에 따로 모아 보여 준다. */
+	function plainLinks(text) {
+		// 대상은 linkTargetAt 규칙으로 읽는다 (꺾쇠·공백 있는 PC 경로·괄호 든 경로). 웹 주소 링크는 그대로 둔다.
+		const source = String(text || '');
+		const pattern = /!?\[([^\]\n]*)\]\(/g;
+		let out = '';
+		let last = 0;
+		let match;
+		while ((match = pattern.exec(source))) {
+			const image = match[0][0] === '!';
+			const link = linkTargetAt(source, match.index + match[0].length);
+			if (!link || (!image && /^https?:\/\//i.test(link.target))) {
+				continue;
+			}
+			out += source.slice(last, match.index) + (image ? imageLabel(match[1]) : match[1] || link.target);
+			last = link.end;
+			pattern.lastIndex = last;
+		}
+		return out + source.slice(last);
+	}
+
+	function openFileDb() {
+		return new Promise(resolve => {
+			let request;
+			try {
+				request = window.indexedDB && indexedDB.open(FILE_DB, 1);
+			} catch (error) {
+				request = null;
+			}
+			if (!request) {
+				resolve(null);
+				return;
+			}
+			request.onupgradeneeded = () => {
+				const db = request.result;
+				if (!db.objectStoreNames.contains('files')) {
+					db.createObjectStore('files', { keyPath: 'key' });
+				}
+				if (!db.objectStoreNames.contains('reports')) {
+					db.createObjectStore('reports', { keyPath: 'id' });
+				}
+			};
+			request.onsuccess = () => resolve(request.result);
+			request.onerror = () => resolve(null);
+			request.onblocked = () => resolve(null);
+		});
+	}
+
+	/** 저장소 하나에 한 번 묻는다. run 이 돌려준 요청의 결과로 끝난다. */
+	function idb(storeName, mode, run) {
+		return new Promise((resolve, reject) => {
+			if (!saved.db) {
+				reject(new Error('휴대폰 저장소를 쓸 수 없습니다.'));
+				return;
+			}
+			let request;
+			try {
+				const transaction = saved.db.transaction(storeName, mode);
+				request = run(transaction.objectStore(storeName));
+				transaction.oncomplete = () => resolve(request ? request.result : undefined);
+				transaction.onerror = () => reject(transaction.error || new Error('휴대폰에 저장하지 못했습니다.'));
+				transaction.onabort = () => reject(transaction.error || new Error('휴대폰 저장 공간이 모자랍니다.'));
+			} catch (error) {
+				reject(error);
+			}
+		});
+	}
+
+	/** 처음 켤 때 받아 둔 파일을 모두 바로 쓸 수 있게 준비한다. 파일 내용은 읽지 않고 주소만 만든다. */
+	async function loadSaved() {
+		saved.db = await openFileDb();
+		if (!saved.db) {
+			return;
+		}
+		try {
+			const [files, reports] = await Promise.all([idb('files', 'readonly', store => store.getAll()), idb('reports', 'readonly', store => store.getAll())]);
+			for (const record of files || []) {
+				saved.files.set(record.key, { url: URL.createObjectURL(record.blob), blob: record.blob, size: record.size, name: record.name, kind: record.kind, savedAt: record.savedAt });
+			}
+			for (const report of reports || []) {
+				saved.reports.set(report.id, report);
+			}
+		} catch (error) {
+			// 비어 있는 것으로 시작한다.
+		}
+		if (navigator.storage && navigator.storage.persist) {
+			navigator.storage.persist().catch(() => { /* 브라우저가 거절했다 */ });
+		}
+	}
+
+	function savedFile(file) {
+		return saved.files.get(file.url) || null;
+	}
+
+	/** 원본 파일을 받아 휴대폰에 남긴다. 같은 파일을 두 번 받지 않는다. onProgress(받은 바이트, 전체 바이트). */
+	function downloadFile(file, onProgress) {
+		const existing = savedFile(file);
+		if (existing) {
+			return Promise.resolve(existing);
+		}
+		let job = saved.pending.get(file.url);
+		if (!job) {
+			job = { listeners: new Set() };
+			job.promise = (async () => {
+				let response;
+				try {
+					response = await fetch(file.url, { credentials: 'same-origin' });
+				} catch (error) {
+					throw new NetworkError('PC에 닿지 않습니다.');
+				}
+				if (response.status === 401) {
+					becomeUnpaired();
+					throw new ApiError('이 기기는 연결이 해제됐습니다.');
+				}
+				if (!response.ok) {
+					let message = '원본 파일을 받지 못했습니다.';
+					try {
+						message = (await response.json()).error || message;
+					} catch (error) {
+						// 본문이 JSON 이 아니다.
+					}
+					throw new ApiError(message);
+				}
+				const total = Number(response.headers.get('Content-Length')) || file.size;
+				const chunks = [];
+				let loaded = 0;
+				if (response.body && response.body.getReader) {
+					const reader = response.body.getReader();
+					for (;;) {
+						const part = await reader.read();
+						if (part.done) {
+							break;
+						}
+						chunks.push(part.value);
+						loaded += part.value.length;
+						job.listeners.forEach(listener => listener(loaded, total));
+					}
+				} else {
+					chunks.push(await response.arrayBuffer());
+				}
+				const blob = new Blob(chunks, { type: response.headers.get('Content-Type') || '' });
+				const record = { key: file.url, blob, size: blob.size, name: file.name, kind: file.kind, savedAt: Date.now() };
+				try {
+					await idb('files', 'readwrite', store => store.put(record));
+				} catch (error) {
+					toast('휴대폰 저장 공간에 남기지 못했습니다. 이번에만 보입니다.');
+				}
+				const entry = { url: URL.createObjectURL(blob), blob, size: blob.size, name: file.name, kind: file.kind, savedAt: record.savedAt };
+				saved.files.set(file.url, entry);
+				if (forgotten.delete(file.url)) {
+					storeForgotten();
+				}
+				return entry;
+			})();
+			saved.pending.set(file.url, job);
+			job.promise.then(() => saved.pending.delete(file.url), () => saved.pending.delete(file.url));
+		}
+		if (onProgress) {
+			job.listeners.add(onProgress);
+		}
+		return job.promise;
+	}
+
+	async function clearSaved() {
+		try {
+			await Promise.all([idb('files', 'readwrite', store => store.clear()), idb('reports', 'readwrite', store => store.clear())]);
+		} catch (error) {
+			// 저장소가 없다.
+		}
+		saved.files.forEach(entry => URL.revokeObjectURL(entry.url));
+		saved.files.clear();
+		saved.reports.clear();
+	}
+
+/**
+	 * 받아 둔 파일을 휴대폰에서 지운다 (keys: 받는 주소). PC 의 원본은 그대로다.
+	 * remember 면 작은 이미지라도 저절로 다시 받지 않는다.
+	 */
+	function forgetFiles(keys, remember) {
+		const found = keys.filter(key => saved.files.has(key));
+		found.forEach(key => {
+			URL.revokeObjectURL(saved.files.get(key).url);
+			saved.files.delete(key);
+		});
+		if (remember) {
+			keys.forEach(key => forgotten.add(key));
+			storeForgotten();
+		}
+		if (!found.length) {
+			return Promise.resolve();
+		}
+		return idb('files', 'readwrite', store => {
+			found.forEach(key => store.delete(key));
+			return null;
+		}).catch(() => { /* 다음에 다시 정리한다 */ });
+	}
+
+	/** 대화 기록까지 지운 세션에서 휴대폰에 받아 둔 파일(답 속 영상·첨부)도 지운다. */
+	function forgetSessionFiles(sessionId) {
+		const marks = ['/remote/entry-file?session=' + encodeURIComponent(sessionId) + '&', '/remote/file?session=' + encodeURIComponent(sessionId) + '&'];
+		forgetFiles([...saved.files.keys()].filter(key => marks.some(mark => key.startsWith(mark))), false);
+	}
+
+	function rememberReport(report) {
+		saved.reports.set(report.id, report);
+		idb('reports', 'readwrite', store => store.put(report)).catch(() => { /* 다음에 다시 받는다 */ });
+		if (saved.reports.size > KEEP_REPORTS) {
+			const old = [...saved.reports.values()].sort((a, b) => a.ts - b.ts).slice(0, saved.reports.size - KEEP_REPORTS);
+			old.forEach(item => saved.reports.delete(item.id));
+			idb('reports', 'readwrite', store => {
+				old.forEach(item => store.delete(item.id));
+				return null;
+			}).catch(() => { /* 다음에 다시 정리한다 */ });
+		}
+	}
+
+	/** 화면에 들어올 때 한 번 일을 시킨다 (목록의 이미지를 미리 다 받지 않게). */
+	const lazyJobs = new WeakMap();
+	const lazyObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+		for (const entry of entries) {
+			if (entry.isIntersecting) {
+				lazyObserver.unobserve(entry.target);
+				const run = lazyJobs.get(entry.target);
+				lazyJobs.delete(entry.target);
+				if (run) {
+					run();
+				}
+			}
+		}
+	}, { rootMargin: '200px' }) : null;
+
+	function whenVisible(node, run) {
+		if (lazyObserver) {
+			lazyJobs.set(node, run);
+			lazyObserver.observe(node);
+		} else {
+			run();
+		}
+	}
+
+	/** 보고 아래 작은 타일 줄. 누르면 보고를 펼쳐 그 파일로 간다. */
+	function fileStrip(report, max) {
+		const files = report.files || [];
+		const strip = el('div', 'rfiles');
+		strip.setAttribute('aria-label', '딸린 파일: ' + describeFiles(files));
+		const shown = files.length > max ? max - 1 : files.length;
+		const link = (node, index) => {
+			node.href = '#/r/' + report.id;
+			node.addEventListener('click', () => { state.reportFocus = index; });
+		};
+		files.slice(0, shown).forEach((file, index) => {
+			const tile = el('a', 'rtile ' + file.kind);
+			link(tile, index);
+			tile.setAttribute('aria-label', FILE_KIND_LABEL[file.kind] + ' ' + file.name + ' 보기');
+			const entry = savedFile(file);
+			if (file.kind === 'image' && (entry || (file.size <= AUTO_IMAGE_BYTES && !forgotten.has(file.url)))) {
+				const image = el('img');
+				image.alt = '';
+				image.decoding = 'async';
+				if (entry) {
+					image.src = entry.url;
+				} else {
+					whenVisible(tile, () => downloadFile(file).then(loaded => { image.src = loaded.url; }, () => tile.classList.add('missing')));
+				}
+				tile.appendChild(image);
+			} else if (file.kind === 'video' && entry) {
+				const video = el('video');
+				video.muted = true;
+				video.preload = 'metadata';
+				video.src = entry.url + '#t=0.1';
+				tile.appendChild(video);
+				tile.appendChild(el('span', 'rtile-play', '▶'));
+			} else {
+				tile.appendChild(el('span', 'rtile-ext', file.kind === 'video' ? '▶' : file.kind === 'audio' ? '♪' : (extensionOf(file.name).toUpperCase().slice(0, 4) || '문서')));
+				tile.appendChild(el('span', 'rtile-name', file.name));
+			}
+			if (entry) {
+				tile.classList.add('saved');
+			}
+			strip.appendChild(tile);
+		});
+		if (files.length > shown) {
+			const more = el('a', 'rtile more', '+' + (files.length - shown));
+			link(more, shown);
+			more.setAttribute('aria-label', '파일 ' + (files.length - shown) + '개 더 보기');
+			strip.appendChild(more);
+		}
+		return strip;
+	}
+
+	/** 다른 앱(PDF 보기 등)으로 연다. 휴대폰 앱은 자기 받기 기능으로, 브라우저는 새 탭으로 연다. */
+	function openOutside(file) {
+		if (bridge && bridge.openFile) {
+			bridge.openFile(location.origin + file.url, file.name);
+			return;
+		}
+		const entry = savedFile(file);
+		window.open(entry ? entry.url : file.url, '_blank', 'noopener');
+	}
+
+	/** 보고 화면의 파일 하나. 받아 둔 것은 바로, 아니면 받거나 바로 재생한다. */
+	function fileView(file, index) {
+		const box = el('div', 'rfile ' + file.kind);
+		box.dataset.index = String(index);
+		const media = el('div', 'rfile-media');
+		box.appendChild(media);
+		const bar = el('div', 'rfile-progress');
+		const fill = el('span');
+		bar.appendChild(fill);
+		bar.hidden = true;
+		box.appendChild(bar);
+		const foot = el('div', 'rfile-foot');
+		foot.appendChild(el('span', 'rfile-name', file.name));
+		const status = el('span', 'rfile-status', fileSize(file.size));
+		foot.appendChild(status);
+		box.appendChild(foot);
+		const actions = el('div', 'rfile-actions');
+		box.appendChild(actions);
+
+		const forget = async () => {
+			await forgetFiles([file.url], true);
+			toast('휴대폰에서 지웠습니다. PC 원본은 남아 있습니다.');
+			box.replaceWith(fileView(file, index));
+		};
+		const markSaved = () => {
+			box.classList.add('saved');
+			status.textContent = fileSize(file.size) + ' · 휴대폰에 있음';
+			// 휴대폰에 있으니 받기·PC 에서 바로 재생 단추는 더 필요 없다.
+			actions.querySelectorAll('.save, .stream').forEach(node => node.remove());
+			if (!actions.querySelector('.rfile-forget')) {
+				actions.appendChild(iconButton('trash', '휴대폰에서 지우기 (PC 원본은 남음)', forget, 'rfile-forget'));
+			}
+		};
+		/** 그림·영상 위 오른쪽 위의 크게 보기 단추. */
+		const expandButton = run => iconButton('expand', file.kind === 'video' ? '화면 가득 보기' : '크게 보기', run, 'media-expand');
+		const missing = message => {
+			media.textContent = '';
+			media.appendChild(el('p', 'rfile-missing', message || '원본 파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.'));
+			actions.textContent = '';
+		};
+		/** 받아서 휴대폰에 남긴 뒤 show(받은 것). */
+		const fetchThen = show => {
+			actions.querySelectorAll('button').forEach(node => { node.disabled = true; });
+			bar.hidden = false;
+			fill.style.width = '0%';
+			status.textContent = '받는 중…';
+			downloadFile(file, (loaded, total) => {
+				const percent = total ? Math.min(100, Math.round(loaded / total * 100)) : 0;
+				fill.style.width = percent + '%';
+				status.textContent = '받는 중 ' + percent + '% · ' + fileSize(loaded) + ' / ' + fileSize(total);
+			}).then(entry => {
+				bar.hidden = true;
+				actions.querySelectorAll('button').forEach(node => { node.disabled = false; });
+				markSaved();
+				show(entry);
+			}, error => {
+				bar.hidden = true;
+				actions.querySelectorAll('button').forEach(node => { node.disabled = false; });
+				status.textContent = fileSize(file.size);
+				if (error instanceof NetworkError) {
+					toast('PC에 닿지 않아 받지 못했습니다.');
+				} else {
+					missing(error && error.message);
+				}
+			});
+		};
+		const saveButton = (label, show) => {
+			const node = button('secondary save', label, () => fetchThen(show));
+			actions.appendChild(node);
+			return node;
+		};
+
+		const entry = savedFile(file);
+		if (entry) {
+			markSaved();
+		}
+		if (file.kind === 'image') {
+			const showImage = loaded => {
+				media.textContent = '';
+				const image = el('img');
+				image.alt = file.name;
+				image.src = loaded.url;
+				const enlarge = () => mediaViewer([{ kind: 'image', src: loaded.url, label: file.name }], 0);
+				image.addEventListener('click', enlarge);
+				media.appendChild(image);
+				media.appendChild(expandButton(enlarge));
+			};
+			if (entry) {
+				showImage(entry);
+			} else {
+				media.appendChild(el('div', 'rfile-wait', '이미지 · ' + fileSize(file.size)));
+				if (file.size <= AUTO_IMAGE_BYTES && !forgotten.has(file.url)) {
+					fetchThen(showImage);
+				} else {
+					saveButton('받아서 보기', showImage);
+				}
+			}
+			actions.appendChild(button('secondary', '다른 앱으로 열기', () => openOutside(file)));
+		} else if (file.kind === 'video' || file.kind === 'audio') {
+			let player = null;
+			const play = (src, start) => {
+				media.textContent = '';
+				player = el(file.kind);
+				player.controls = true;
+				player.preload = 'metadata';
+				player.setAttribute('playsinline', '');
+				player.addEventListener('error', () => missing(src.startsWith('blob:') ? '이 휴대폰에서 재생할 수 없는 형식입니다. "다른 앱으로 열기" 를 쓰세요.' : '재생하지 못했습니다. 원본이 옮겨졌거나 휴대폰이 이 형식을 틀 수 없습니다.'));
+				player.src = src;
+				media.appendChild(player);
+				if (file.kind === 'video') {
+					media.appendChild(expandButton(() => {
+						const time = player.currentTime;
+						player.pause();
+						mediaViewer([{ kind: 'video', src, label: file.name }], 0, { time, onClose: at => { player.currentTime = at; } });
+					}));
+				}
+				if (start) {
+					player.play().catch(() => { /* 사용자가 직접 누른다 */ });
+				}
+			};
+			if (entry) {
+				play(entry.url, false);
+			} else {
+				media.appendChild(el('div', 'rfile-wait', FILE_KIND_LABEL[file.kind] + ' · ' + fileSize(file.size)));
+				actions.appendChild(button('primary stream', '바로 재생', () => play(file.url, true)));
+				saveButton('받아 두기', loaded => {
+					// 바로 재생 중이면 끊지 않는다. 다음에 열 때부터 휴대폰의 것을 튼다.
+					if (!player || player.paused) {
+						play(loaded.url, false);
+					}
+				});
+			}
+			actions.appendChild(button('secondary', '다른 앱으로 열기', () => openOutside(file)));
+		} else {
+			const extension = extensionOf(file.name);
+			const card = el('div', 'rfile-doc');
+			card.appendChild(el('span', 'rtile-ext', extension.toUpperCase().slice(0, 4) || '문서'));
+			card.appendChild(el('span', 'rfile-doc-name', file.name));
+			media.appendChild(card);
+			const html = extension === 'html' || extension === 'htm';
+			const textual = TEXT_EXTENSIONS.indexOf(extension) >= 0;
+			const preview = loaded => {
+				loaded.blob.text().then(text => {
+					const area = el('div', 'rfile-preview' + (html ? ' html' : ''));
+					if (html) {
+						const frame = el('iframe');
+						// 스크립트·양식·이동을 모두 막은 채로 보여 준다.
+						frame.setAttribute('sandbox', '');
+						frame.title = file.name;
+						frame.srcdoc = text;
+						area.appendChild(frame);
+					} else if (extension === 'md' || extension === 'markdown') {
+						area.appendChild(markdown(plainLinks(text.slice(0, 200000))));
+					} else {
+						area.appendChild(el('pre', null, text.slice(0, 200000)));
+					}
+					media.appendChild(area);
+				}, () => missing('파일을 읽지 못했습니다.'));
+			};
+			if (html || textual) {
+				if (entry) {
+					preview(entry);
+				} else if (file.size <= AUTO_TEXT_BYTES && !forgotten.has(file.url)) {
+					fetchThen(preview);
+				} else {
+					saveButton('받아서 보기', preview);
+				}
+			} else if (!entry) {
+				saveButton('받아 두기', () => { /* 받아 두면 다른 앱으로 열 때도 바로 연다 */ });
+			}
+			actions.appendChild(button(textual || html ? 'secondary' : 'primary', extension === 'pdf' ? 'PDF 열기' : '다른 앱으로 열기', () => openOutside(file)));
+		}
+		// 휴대폰에서 지우기 단추는 늘 맨 끝에 둔다.
+		const forgetNode = actions.querySelector('.rfile-forget');
+		if (forgetNode) {
+			actions.appendChild(forgetNode);
+		}
+		return box;
+	}
+
+	function knownReport(id) {
+		return saved.reports.get(id)
+			|| ((state.snapshot && state.snapshot.reports) || []).find(report => report.id === id)
+			|| (state.reports || []).find(report => report.id === id)
+			|| null;
+	}
+
+	let reportPage = null;
+
+	/** 보고 하나: 전문, 이미지, 영상, 문서. 받아 둔 보고는 PC 에 묻지 않고 바로 그린다. */
+	function renderReportPage(id) {
+		root.textContent = '';
+		const bar = header('보고', '', { back: state.reportBack || '#/reports' });
+		root.appendChild(bar);
+		root.appendChild(offlineBanner());
+		const page = el('main', 'report-page');
+		root.appendChild(page);
+		const view = { id };
+		reportPage = view;
+
+		const draw = (report, full) => {
+			if (reportPage !== view) {
+				return;
+			}
+			const titles = bar.querySelector('.bar-titles');
+			titles.textContent = '';
+			titles.appendChild(el('div', 'bar-title', report.kind === 'instruction' ? '관리 → ' + ((report.targets && report.targets.length) || 0) + '개 세션' : report.kind === 'system' && !report.sessionId ? '앙상블' : report.sessionName || '지워진 세션'));
+			titles.appendChild(el('div', 'bar-sub', (REPORT_KIND_LABEL[report.kind] || '보고') + ' · ' + ago(report.ts)));
+
+			const focus = state.reportFocus;
+			state.reportFocus = undefined;
+			page.textContent = '';
+			const head = el('section', 'report-head report ' + report.kind);
+			const top = el('div', 'report-top');
+			top.appendChild(el('span', 'report-mark', REPORT_MARK[report.kind] || '·'));
+			top.appendChild(el('span', 'report-who', REPORT_KIND_LABEL[report.kind] || '보고'));
+			top.appendChild(el('span', 'report-time', new Date(report.ts).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })));
+			head.appendChild(top);
+			const meta = [];
+			if (report.durationMs !== undefined && report.kind !== 'question') {
+				meta.push('걸린 시간 ' + duration(report.durationMs));
+			}
+			if (report.files && report.files.length) {
+				meta.push(describeFiles(report.files));
+			}
+			if (report.kind === 'instruction' && report.targets && report.targets.length) {
+				meta.push('받은 세션: ' + report.targets.join(', '));
+			}
+			if (meta.length) {
+				head.appendChild(el('div', 'report-meta', meta.join(' · ')));
+			}
+			if (report.sessionId && sessionOf(report.sessionId)) {
+				const open = el('a', 'report-open', '대화 열기 ›');
+				open.href = '#/s/' + report.sessionId;
+				head.appendChild(open);
+			}
+			page.appendChild(head);
+
+			const body = markdown(plainLinks(full ? (report.body || report.text) : report.text));
+			body.classList.add('report-body');
+			page.appendChild(body);
+			if (!full) {
+				page.appendChild(el('p', 'muted report-more', '전문을 불러오는 중…'));
+			}
+
+			const files = report.files || [];
+			for (const kind of ['image', 'video', 'audio', 'document']) {
+				const group = files.map((file, index) => ({ file, index })).filter(item => item.file.kind === kind);
+				if (!group.length) {
+					continue;
+				}
+				const section = el('section', 'rgroup ' + kind);
+				section.appendChild(el('h3', 'section-title', FILE_KIND_LABEL[kind] + ' ' + group.length));
+				group.forEach(item => section.appendChild(fileView(item.file, item.index)));
+				page.appendChild(section);
+			}
+			if (focus !== undefined) {
+				const target = page.querySelector('.rfile[data-index="' + focus + '"]');
+				if (target) {
+					target.classList.add('focused');
+					setTimeout(() => target.scrollIntoView({ block: 'center' }), 0);
+				}
+			}
+		};
+
+		const cached = knownReport(id);
+		const full = !!cached && (cached.body !== undefined || !cached.long);
+		if (cached) {
+			draw(cached, full);
+		} else {
+			page.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
+		}
+		if (cached && cached.body !== undefined) {
+			return; // 보고는 바뀌지 않는다. 받아 둔 것을 그대로 쓴다.
+		}
+		api('/api/report', { id }).then(report => {
+			rememberReport(report);
+			if (!full) {
+				draw(report, true);
+			}
+		}, error => {
+			if (reportPage !== view || cached) {
+				return;
+			}
+			page.textContent = '';
+			page.appendChild(el('p', 'boot', error instanceof NetworkError ? 'PC에 닿지 않습니다. 연결되면 다시 여세요.' : error.message || '보고를 불러오지 못했습니다.'));
+		});
+	}
+
+	// ---- 보고 ----
+
+	let reportsView = null;
+
+	async function renderReports() {
+		root.textContent = '';
+		root.appendChild(homeHeader('#/reports'));
+		root.appendChild(tabs('#/reports'));
+		root.appendChild(offlineBanner());
+		if (isWide()) {
+			// 넓은 화면: 목록과 거르기는 왼쪽에 있다. 고른 보고가 여기에 열린다.
+			root.appendChild(placeholder('reports', '왼쪽에서 보고를 고르면 전문과 파일이 여기에 열립니다.'));
+			await refreshReports();
+			return;
+		}
+		const filters = el('div', 'stats filters');
+		filters.setAttribute('role', 'toolbar');
+		filters.setAttribute('aria-label', '보고 거르기');
+		const list = el('main', 'list report-list');
+		root.appendChild(filters);
+		root.appendChild(list);
+		const draw = () => {
+			filters.textContent = '';
+			for (const [id, label] of REPORT_FILTERS) {
+				const chip = button('stat small' + (state.reportFilter === id ? ' on' : ''), label, () => {
+					state.reportFilter = id;
+					draw();
+				});
+				chip.setAttribute('aria-pressed', String(state.reportFilter === id));
+				filters.appendChild(chip);
+			}
+			list.textContent = '';
+			if (!state.reports) {
+				list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
+				return;
+			}
+			const shown = state.reports.filter(report => state.reportFilter === 'all' || report.kind === state.reportFilter);
+			if (!shown.length) {
+				list.appendChild(el('p', 'boot', state.reports.length ? '이 종류의 보고가 없습니다.' : '아직 보고가 없습니다.'));
+				return;
+			}
+			shown.forEach(report => list.appendChild(reportItem(report)));
+		};
+		reportsView = draw;
+		draw();
+		await refreshReports();
+	}
+
+	async function refreshReports() {
+		try {
+			const result = await api('/api/reports', { limit: 200 });
+			state.reports = result.reports;
+		} catch (error) {
+			if (!(error instanceof NetworkError)) {
+				toast(error.message || '보고를 불러오지 못했습니다.');
+			}
+		}
+		if (reportsView && location.hash === '#/reports') {
+			reportsView();
+		}
+		if (sideMode() === 'reports') {
+			drawSide();
+		}
+	}
+
+	// ---- AI일감 ----
+	// PC 의 AI일감 보드와 일감 흐름을 휴대폰에서 본다.
+	// 흐름의 배치(줄·칸)와 작업 시간은 PC 가 흐름 그래프와 같은 코드로 계산해 내려주므로 PC 와 같은 그림이 된다.
+
+	const TASK_COLUMNS = [['todo', '예정'], ['doing', '진행 중'], ['done', '완료'], ['unknown', '보류']];
+	const TASK_KIND_LABEL = {
+		born: '일감 생김', assign: '배정', start: '시작', work: '작업 시작', step: '단계 끝', message: '메시지', handoff: '인계', question: '질문', answer: '답변',
+		feedback: '피드백', fork: '나눔 (도우미)', join: '합침 (도우미 결과)', status: '상태', commit: '커밋', push: '올림', note: '메모', report: '보고',
+	};
+
+	function taskStatusLabel(status) {
+		const column = TASK_COLUMNS.find(item => item[0] === status);
+		return column ? column[1] : status;
+	}
+
+	function taskKindLabel(event) {
+		if (event.kind === 'message') {
+			return event.fromSessionId ? '세션 메시지' : '지시';
+		}
+		if (event.kind === 'commit' && event.vcs === 'p4') {
+			return '제출';
+		}
+		return TASK_KIND_LABEL[event.kind] || event.kind;
+	}
+
+	/** 걸린 시간을 짧게: 40초, 12분, 3시간 5분, 2일 4시간 (PC 와 같다). */
+	function span(ms) {
+		const minutes = Math.floor(ms / 60000);
+		if (minutes < 1) {
+			return Math.max(0, Math.round(ms / 1000)) + '초';
+		}
+		if (minutes < 60) {
+			return minutes + '분';
+		}
+		const hours = Math.floor(minutes / 60);
+		if (hours < 24) {
+			return minutes % 60 ? hours + '시간 ' + (minutes % 60) + '분' : hours + '시간';
+		}
+		return hours % 24 ? Math.floor(hours / 24) + '일 ' + (hours % 24) + '시간' : Math.floor(hours / 24) + '일';
+	}
+
+	function clockText(ts) {
+		const date = new Date(ts);
+		return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+	}
+
+	function dayText(ts) {
+		const date = new Date(ts);
+		return (date.getMonth() + 1) + '월 ' + date.getDate() + '일';
+	}
+
+	/** 커밋 해시는 앞 10자리만 보인다. 변경 목록 번호는 그대로. */
+	function shortChange(cl) {
+		return /^[0-9a-f]{11,40}$/.test(cl) ? cl.slice(0, 10) : cl;
+	}
+
+	/** 그림과 짧은 글로 된 칩. 뜻(label)은 길게 누르거나 마우스를 올리면 보인다. */
+	function iconChip(className, icon, text, label) {
+		const chip = el('span', className);
+		chip.appendChild(svgIcon(icon));
+		chip.appendChild(el('span', null, text));
+		return tip(chip, label);
+	}
+
+	/** 작업 시간의 설명: 걸린 시간, 그리고 에이전트마다 일한 시간의 합이 다르면 그것도. */
+	function workTip(title, workMs, agentMs) {
+		return title + ' ' + span(workMs) + (Math.abs(agentMs - workMs) >= 60000 ? ' · 에이전트마다 일한 시간을 더하면 ' + span(agentMs) : '');
+	}
+
+	/** 완성도 막대. 값이 없으면 막대는 비우고 "—" 로 보인다. */
+	function progressBar(progress, done) {
+		const known = typeof progress === 'number';
+		const row = el('div', 'tprogress' + (done ? ' done' : ''));
+		row.setAttribute('role', 'progressbar');
+		row.setAttribute('aria-valuemin', '0');
+		row.setAttribute('aria-valuemax', '100');
+		if (known) {
+			row.setAttribute('aria-valuenow', String(progress));
+		}
+		const track = el('div', 'progress-track');
+		const fill = el('span', 'progress-fill');
+		fill.style.width = (known ? progress : 0) + '%';
+		track.appendChild(fill);
+		row.appendChild(track);
+		row.appendChild(el('span', 'tprogress-value', known ? progress + '%' : '—'));
+		return row;
+	}
+
+	/** 일감 전체의 작업 시간, 생긴 때부터 걸린 시간, 참여한 에이전트 수. 끝났으면 총합이다. */
+	function taskTotals(parent, task, className) {
+		const done = task.status === 'done';
+		if (task.workMs > 0) {
+			const title = done ? '총 작업 시간' : '지금까지 작업 시간';
+			parent.appendChild(iconChip(className, 'clock', span(task.workMs), workTip(title, task.workMs, task.agentMs)));
+		}
+		if (task.createdAt) {
+			const elapsed = (task.closedAt || Date.now()) - task.createdAt;
+			const title = task.closedAt ? '생긴 때부터 끝날 때까지' : '생긴 지';
+			parent.appendChild(iconChip(className, 'calendar', span(elapsed), title + ' ' + span(elapsed)));
+		}
+		const agents = done ? '참여한 에이전트' : '지금까지 참여한 에이전트';
+		parent.appendChild(iconChip(className, 'agents', String(task.agentCount), agents + ' ' + task.agentCount));
+	}
+
+	// -- 보드 --
+
+	let tasksView = null;
+
+	function renderTasks() {
+		root.textContent = '';
+		root.appendChild(homeHeader('#/tasks'));
+		root.appendChild(tabs('#/tasks'));
+		root.appendChild(offlineBanner());
+		const filters = el('div', 'stats filters task-filters');
+		filters.setAttribute('role', 'toolbar');
+		filters.setAttribute('aria-label', '일감 상태로 거르기');
+		const board = el('main', 'list task-board');
+		root.appendChild(filters);
+		root.appendChild(board);
+		const draw = () => {
+			const tasks = (state.tasks || []).filter(task => !task.removedFromBoard);
+			filters.textContent = '';
+			for (const [id, label] of [['all', '전체']].concat(TASK_COLUMNS)) {
+				const count = id === 'all' ? tasks.length : tasks.filter(task => task.status === id).length;
+				const chip = button('stat ' + id + (state.taskFilter === id ? ' on' : ''), '', () => {
+					state.taskFilter = state.taskFilter === id ? 'all' : id;
+					draw();
+				});
+				chip.setAttribute('aria-pressed', String(state.taskFilter === id));
+				chip.appendChild(el('span', 'stat-count', String(count)));
+				chip.appendChild(el('span', 'stat-label', label));
+				filters.appendChild(chip);
+			}
+			const scroll = board.scrollTop;
+			board.textContent = '';
+			board.classList.toggle('single', state.taskFilter !== 'all');
+			if (!state.tasks) {
+				board.appendChild(el('p', 'boot', state.tasksError || '일감을 불러오는 중…'));
+				return;
+			}
+			if (!tasks.length) {
+				const empty = el('div', 'empty');
+				empty.appendChild(el('h2', null, '일감이 없습니다'));
+				empty.appendChild(el('p', null, '에이전트가 일을 시작하면 일감이 생기고, 하는 일이 흐름으로 쌓입니다.'));
+				board.appendChild(empty);
+				return;
+			}
+			for (const [status, label] of TASK_COLUMNS) {
+				if (state.taskFilter !== 'all' && state.taskFilter !== status) {
+					continue;
+				}
+				const list = tasks.filter(task => task.status === status).sort((a, b) => b.updatedAt - a.updatedAt);
+				// 휴대폰에서 전체를 볼 때는 빈 칸을 감춘다. 넓은 화면에서는 PC 보드처럼 네 칸을 다 둔다 (CSS).
+				const column = el('section', 'task-col ' + status + (list.length ? '' : ' is-empty'));
+				const head = el('div', 'task-col-head');
+				const mark = el('span', 'task-col-mark');
+				mark.appendChild(svgIcon(status));
+				head.appendChild(mark);
+				head.appendChild(el('span', 'task-col-name', label));
+				head.appendChild(el('span', 'task-col-count', String(list.length)));
+				column.appendChild(head);
+				const cards = el('div', 'task-col-list');
+				if (!list.length) {
+					cards.appendChild(el('p', 'section-empty', '일감이 없습니다.'));
+				}
+				list.forEach(task => cards.appendChild(taskCard(task)));
+				column.appendChild(cards);
+				board.appendChild(column);
+			}
+			board.scrollTop = scroll;
+		};
+		tasksView = draw;
+		draw();
+		refreshTasks();
+	}
+
+	let tasksRequest = 0;
+
+	async function refreshTasks() {
+		// 겹쳐 보낸 요청은 마지막 것만 쓴다. 늦게 온 옛 응답이 새 목록을 덮지 않게 한다.
+		const request = ++tasksRequest;
+		try {
+			const result = await api('/api/tasks');
+			if (request !== tasksRequest) {
+				return;
+			}
+			state.tasks = result.tasks;
+			state.tasksError = '';
+		} catch (error) {
+			if (request !== tasksRequest) {
+				return;
+			}
+			if (!state.tasks) {
+				state.tasksError = error instanceof NetworkError ? 'PC에 닿지 않습니다. 연결되면 다시 불러옵니다.' : error.message || '일감을 불러오지 못했습니다.';
+			}
+		}
+		if (tasksView && location.hash === '#/tasks') {
+			tasksView();
+		}
+	}
+
+	function taskCard(task) {
+		const card = el('div', 'task-card ' + task.status);
+		card.setAttribute('role', 'link');
+		card.tabIndex = 0;
+		const open = () => { location.hash = '#/t/' + encodeURIComponent(task.issueKey); };
+		card.addEventListener('click', open);
+		card.addEventListener('keydown', event => {
+			if (event.key === 'Enter') {
+				event.preventDefault();
+				open();
+			}
+		});
+		const top = el('div', 'task-top');
+		top.appendChild(el('span', 'chip issue', task.issueKey));
+		top.appendChild(el('span', 'task-time', ago(task.updatedAt)));
+		card.appendChild(top);
+		card.appendChild(el('div', 'task-title', task.title || '(제목 없음)'));
+		if (task.purpose && task.purpose !== task.title) {
+			card.appendChild(el('div', 'task-purpose', task.purpose));
+		}
+		if (typeof task.progress === 'number') {
+			card.appendChild(progressBar(task.progress, task.status === 'done'));
+		}
+		if (task.sessions && task.sessions.length) {
+			const row = el('div', 'task-sessions');
+			for (const session of task.sessions) {
+				const chip = el('a', 'task-session');
+				chip.href = '#/s/' + session.id;
+				chip.addEventListener('click', event => event.stopPropagation());
+				chip.appendChild(el('span', 'dot ' + session.state));
+				chip.appendChild(el('span', 'task-session-name', session.name));
+				if (session.pendingQuestions) {
+					chip.appendChild(el('span', 'badge', '답 필요 ' + session.pendingQuestions));
+				}
+				tip(chip, session.name + ' 대화 열기 · ' + (STATE_LABEL[session.state] || session.state));
+				row.appendChild(chip);
+			}
+			card.appendChild(row);
+		}
+		if (task.lastEvent) {
+			card.appendChild(el('div', 'task-last', taskKindLabel(task.lastEvent) + ' · ' + task.lastEvent.summary));
+		}
+		// 좁은 칸에서도 잘리지 않게 그림과 숫자로 보인다. 뜻은 길게 누르면 나온다.
+		const foot = el('div', 'task-foot');
+		const done = task.status === 'done';
+		if (task.workMs > 0) {
+			foot.appendChild(iconChip('tchip', 'clock', span(task.workMs), workTip(done ? '총 작업 시간' : '지금까지 작업 시간', task.workMs, task.agentMs)));
+		}
+		if (task.agentCount > 0) {
+			foot.appendChild(iconChip('tchip', 'agents', String(task.agentCount), (done ? '참여한 에이전트 ' : '지금까지 참여한 에이전트 ') + task.agentCount));
+		}
+		foot.appendChild(iconChip('tchip', 'history', String(task.eventCount), '기록된 사건 ' + task.eventCount));
+		if (task.changes && task.changes.length) {
+			foot.appendChild(iconChip('tchip', 'commit', String(task.changes.length), '올린 변경 ' + task.changes.map(shortChange).join(', ')));
+		}
+		card.appendChild(foot);
+		return card;
+	}
+
+	// -- 일감 흐름 --
+
+	let taskPage = null;
+	/** 일감 흐름을 받아 올 때마다 늘린다. */
+	let taskRequest = 0;
+	/** 펼쳐 본 사건 카드. 다시 그려도 펼친 채로 둔다. */
+	const expandedEvents = new Set();
+
+	function renderTask(issueKey) {
+		root.textContent = '';
+		const bar = header(issueKey, '', {
+			back: '#/tasks',
+			actions: [{ icon: 'trash', label: '일감 지우기', run: () => deleteTaskFromPhone(issueKey) }],
+		});
+		root.appendChild(bar);
+		root.appendChild(offlineBanner());
+		const page = el('main', 'task-page');
+		page.appendChild(el('p', 'boot', '일감 흐름을 불러오는 중…'));
+		root.appendChild(page);
+		taskPage = { issueKey, bar, page, data: null, first: true, observer: null, frame: 0 };
+		refreshTask();
+	}
+
+	/** 잘못 만들어진 일감을 지운다. 그 일감을 든 세션은 일감에서 풀린다. */
+	async function deleteTaskFromPhone(issueKey) {
+		const loaded = taskPage && taskPage.issueKey === issueKey && taskPage.data ? taskPage.data.task : undefined;
+		const task = loaded || (state.tasks || []).find(item => item.issueKey === issueKey);
+		const holders = task && task.sessions && task.sessions.length ? ' 이 일감을 든 세션 ' + task.sessions.length + '개는 일감에서 풀립니다 (세션은 남습니다).' : '';
+		if (!await ask('일감 지우기', issueKey + (task && task.title ? ' ' + task.title : '') + ' 일감을 지울까요? 보드와 목록에서 사라지고 되돌릴 수 없습니다.' + holders, '지우기')) {
+			return;
+		}
+		try {
+			await api('/api/delete-task', { issueKey });
+			toast(issueKey + ' 일감을 지웠습니다.');
+			if (state.tasks) {
+				state.tasks = state.tasks.filter(item => item.issueKey !== issueKey);
+			}
+			location.replace('#/tasks');
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 지우지 못했습니다.' : (error.message || '지우지 못했습니다.'));
+		}
+	}
+
+	async function refreshTask() {
+		const view = taskPage;
+		if (!view) {
+			return;
+		}
+		// 겹쳐 보낸 요청은 마지막 것만 쓴다. 늦게 온 옛 흐름이 새 흐름을 덮지 않게 한다.
+		const request = ++taskRequest;
+		let data;
+		try {
+			data = await api('/api/task', { issueKey: view.issueKey });
+		} catch (error) {
+			if (taskPage === view && !view.data && request === taskRequest) {
+				view.page.textContent = '';
+				view.page.appendChild(el('p', 'boot', error instanceof NetworkError ? 'PC에 닿지 않습니다. 연결되면 다시 엽니다.' : error.message || '일감을 불러오지 못했습니다.'));
+			}
+			return;
+		}
+		if (taskPage !== view || request !== taskRequest) {
+			return;
+		}
+		view.data = data;
+		drawTask(view);
+	}
+
+	function closeTaskPage() {
+		if (taskPage) {
+			if (taskPage.observer) {
+				taskPage.observer.disconnect();
+			}
+			cancelAnimationFrame(taskPage.frame);
+		}
+		taskPage = null;
+	}
+
+	function drawTask(view) {
+		const data = view.data;
+		const task = data.task;
+		const page = view.page;
+		const titles = view.bar.querySelector('.bar-titles');
+		titles.textContent = '';
+		titles.appendChild(el('div', 'bar-title', task && task.title ? task.title : view.issueKey));
+		titles.appendChild(el('div', 'bar-sub', view.issueKey + (task ? ' · ' + taskStatusLabel(task.status) : '')));
+
+		const atEnd = page.scrollTop + page.clientHeight >= page.scrollHeight - 8;
+		const scrollTop = page.scrollTop;
+		const oldWrap = page.querySelector('.tflow-wrap');
+		const scrollLeft = oldWrap ? oldWrap.scrollLeft : 0;
+		if (view.observer) {
+			view.observer.disconnect();
+			view.observer = null;
+		}
+		page.textContent = '';
+		page.appendChild(taskHero(task, data.events.length));
+		if (!data.events.length) {
+			page.appendChild(el('p', 'section-empty', '아직 기록된 일이 없습니다. 에이전트가 이 일감의 일을 시작하면 사건이 카드로 쌓입니다.'));
+			return;
+		}
+
+		const events = new Map(data.events.map(event => [event.id, event]));
+		const context = {
+			names: data.names || {},
+			stepMs: data.work.stepMs || {},
+			units: new Map(data.work.units.map(unit => [unit.headId, unit])),
+			finalDoneId: undefined,
+		};
+		if (task && task.status === 'done') {
+			for (const event of data.events) {
+				if (event.status) {
+					context.finalDoneId = event.status === 'done' ? event.id : undefined;
+				}
+			}
+		}
+
+		// 넓은 화면: PC 처럼 왼쪽에 시간 칸, 세션마다 세로 칸을 두고 카드 사이를 선으로 잇는다.
+		// 휴대폰: 같은 카드를 시간순 한 줄로 쌓고, 도우미 칸은 조금 들여 쓴다. 날이 바뀌면 날짜를 끼운다.
+		const wrap = el('div', 'tflow-wrap');
+		const graph = el('div', 'tflow');
+		graph.style.setProperty('--cols', String(Math.max(1, data.flow.columns)));
+		const edges = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		edges.setAttribute('class', 'tflow-edges');
+		edges.setAttribute('aria-hidden', 'true');
+		graph.appendChild(edges);
+		wrap.appendChild(graph);
+		page.appendChild(wrap);
+
+		const cards = new Map();
+		const nodes = data.flow.nodes.filter(node => events.has(node.id)).sort((a, b) => a.row - b.row || a.column - b.column);
+		// 줄마다 그 줄에서 가장 이른 사건의 시각. 앞 줄과 같은 시각은 거른다.
+		const rowTime = new Map();
+		for (const node of nodes) {
+			const ts = events.get(node.id).ts;
+			rowTime.set(node.row, Math.min(rowTime.has(node.row) ? rowTime.get(node.row) : Infinity, ts));
+		}
+		let lastDay = '';
+		let lastClock = '';
+		let lastRow = -1;
+		for (const node of nodes) {
+			const event = events.get(node.id);
+			if (node.row !== lastRow) {
+				lastRow = node.row;
+				const ts = rowTime.get(node.row);
+				const day = dayText(ts);
+				const at = clockText(ts);
+				if (day !== lastDay || at !== lastClock) {
+					const time = el('div', 'tflow-time' + (day !== lastDay ? ' day' : ''));
+					time.style.gridRow = String(node.row + 1);
+					if (day !== lastDay) {
+						time.appendChild(el('span', 'tflow-date', day));
+					}
+					time.appendChild(el('span', 'tflow-clock', at));
+					graph.appendChild(time);
+					lastDay = day;
+					lastClock = at;
+				}
+			}
+			const card = flowCard(node, event, context);
+			graph.appendChild(card);
+			cards.set(event.id, card);
+		}
+
+		// 끝 카드: 끝났으면 언제, 얼마나 걸렸고 무엇을 올렸는지. 아직이면 지금 완성도.
+		const trunk = nodes.filter(node => node.column === 0).pop() || nodes[nodes.length - 1];
+		const end = endCard(task, data.events);
+		end.style.gridRow = String(data.flow.rows + 1);
+		end.style.gridColumn = String(trunk.column + 2);
+		end.style.setProperty('--col', String(trunk.column));
+		graph.appendChild(end);
+		cards.set('__end__', end);
+		view.lines = data.flow.edges.concat([{ from: trunk.id, to: '__end__', kind: 'next' }]);
+		view.cards = cards;
+		view.graph = graph;
+		view.edges = edges;
+		if (typeof ResizeObserver === 'function') {
+			view.observer = new ResizeObserver(() => scheduleTaskEdges(view));
+			view.observer.observe(graph);
+		}
+		scheduleTaskEdges(view);
+
+		if (view.first) {
+			// 처음 열 때 끝난 일감은 태어난 곳부터, 진행 중인 일감은 가장 최근 사건부터 보인다.
+			view.first = false;
+			page.scrollTop = task && task.status === 'done' ? 0 : page.scrollHeight;
+		} else {
+			page.scrollTop = atEnd ? page.scrollHeight : scrollTop;
+			wrap.scrollLeft = scrollLeft;
+		}
+	}
+
+	function taskHero(task, eventCount) {
+		const hero = el('section', 'task-hero');
+		if (!task) {
+			return hero;
+		}
+		const top = el('div', 'task-hero-top');
+		top.appendChild(el('span', 'chip issue', task.issueKey));
+		const status = el('span', 'pill task-status ' + task.status, taskStatusLabel(task.status));
+		top.appendChild(status);
+		hero.appendChild(top);
+		if (task.purpose) {
+			const purpose = el('div', 'task-purpose-line');
+			const mark = el('span', 'task-purpose-mark');
+			mark.appendChild(svgIcon('target'));
+			tip(mark, '목적: 이 일감을 시킨 지시');
+			purpose.appendChild(mark);
+			purpose.appendChild(el('span', null, task.purpose));
+			hero.appendChild(purpose);
+		}
+		const progress = progressBar(task.progress, task.status === 'done');
+		tip(progress, typeof task.progress === 'number' ? '완성도: 에이전트가 알린 단계 가운데 끝낸 비율' : '완성도: 에이전트가 아직 단계를 알리지 않았습니다');
+		hero.appendChild(progress);
+		const facts = el('div', 'task-facts');
+		if (task.createdAt) {
+			facts.appendChild(iconChip('tchip', 'born', dayText(task.createdAt) + ' ' + clockText(task.createdAt), task.origin === 'dispatch' ? '생긴 때 · 관리창 지시에서' : '생긴 때'));
+		}
+		taskTotals(facts, task, 'tchip');
+		facts.appendChild(iconChip('tchip', 'history', String(eventCount), '기록된 사건 ' + eventCount));
+		if (task.changes && task.changes.length) {
+			facts.appendChild(iconChip('tchip', 'commit', String(task.changes.length), '올린 변경: ' + task.changes.map(shortChange).join(', ')));
+		}
+		hero.appendChild(facts);
+		return hero;
+	}
+
+	function flowSummary(event, names) {
+		const name = id => (id && names[id]) || '다른 세션';
+		if (event.kind === 'fork') {
+			// 도우미 이름이 맡긴 일의 제목과 같으면, 제목 대신 맡긴 일의 내용을 보인다.
+			const helper = name(event.toSessionId);
+			return '→ ' + helper + ': ' + (event.summary === helper && event.evidence ? event.evidence : event.summary);
+		}
+		if (event.kind === 'join') {
+			return '← ' + name(event.fromSessionId) + ': ' + event.summary;
+		}
+		return event.summary || '(내용 없음)';
+	}
+
+	function flowCard(node, event, context) {
+		const kind = String(event.kind || '').replace(/[^a-z]/gi, '');
+		// 이름이 겹치지 않게 누가(a-) 와 종류(k-) 에 머리를 붙인다 (.agent 는 관리 화면의 카드다).
+		const card = el('div', 'tf-card a-' + node.actor + (kind ? ' k-' + kind : '') + ' lane-' + (node.column % 6));
+		card.style.gridRow = String(node.row + 1);
+		card.style.gridColumn = String(node.column + 2);
+		card.style.setProperty('--col', String(node.column));
+
+		const head = el('div', 'tf-head');
+		const iconName = event.kind === 'status' && event.status ? event.status : (TASK_KIND_LABEL[event.kind] && ICONS[event.kind] ? event.kind : 'status');
+		const icon = el('span', 'tf-icon');
+		icon.appendChild(svgIcon(iconName));
+		head.appendChild(tip(icon, taskKindLabel(event)));
+		const who = node.actor === 'user' ? '나' : node.actor === 'system' ? '앙상블' : context.names[node.lane] || event.sessionName || '에이전트';
+		head.appendChild(el('span', 'tf-who', who));
+		const took = context.stepMs[event.id];
+		if (typeof took === 'number') {
+			head.appendChild(iconChip('tf-took', 'clock', span(took), '이 단계에 걸린 시간 ' + span(took)));
+		}
+		head.appendChild(el('span', 'tf-at', clockText(event.ts)));
+		card.appendChild(head);
+		card.appendChild(el('div', 'tf-summary', flowSummary(event, context.names)));
+
+		// 작업의 첫 카드에 그 작업에 걸린 시간과 참여한 에이전트 수.
+		const unit = context.units.get(event.id);
+		if (unit && (!unit.open || unit.endedAt > unit.startedAt)) {
+			const row = el('div', 'tf-effort' + (unit.open ? ' open' : ''));
+			const elapsed = unit.endedAt - unit.startedAt;
+			row.appendChild(iconChip('tf-effort-chip', 'clock', span(elapsed), unit.open ? '진행 중 · 마지막 기록까지 ' + span(elapsed) : workTip('이 작업에 걸린 시간', elapsed, unit.agentMs)));
+			const names = unit.agents.map(id => context.names[id] || '세션');
+			row.appendChild(iconChip('tf-effort-chip', 'agents', String(unit.agents.length), '참여한 에이전트 ' + unit.agents.length + ': ' + names.join(', ')));
+			card.appendChild(row);
+		}
+		if (event.kind === 'status' && event.status === 'done' && typeof event.workMs === 'number' && event.id !== context.finalDoneId) {
+			// 끝났다가 다시 열린 일감: 그때 남긴 총합을 그 완료 카드에 보인다.
+			const row = el('div', 'tf-effort');
+			row.appendChild(iconChip('tf-effort-chip', 'clock', span(event.workMs), workTip('그때까지 총 작업 시간', event.workMs, typeof event.agentMs === 'number' ? event.agentMs : event.workMs)));
+			if (typeof event.agentCount === 'number') {
+				row.appendChild(iconChip('tf-effort-chip', 'agents', String(event.agentCount), '그때까지 참여한 에이전트 ' + event.agentCount));
+			}
+			card.appendChild(row);
+		}
+		if ((event.kind === 'commit' || event.kind === 'push') && event.cl) {
+			card.appendChild(changeRow(event, [event.vcs === 'p4' ? 'Perforce' : 'git', event.branch, event.repo].filter(Boolean).join(' · ')));
+		}
+		if (typeof event.progress === 'number' && (event.kind === 'work' || event.kind === 'step' || event.kind === 'report')) {
+			card.appendChild(progressBar(event.progress, false));
+		}
+
+		const details = [];
+		if (event.purpose && event.purpose !== event.summary) {
+			details.push(['목적', event.purpose]);
+		}
+		if (event.evidence) {
+			details.push([event.kind === 'fork' ? '맡긴 일' : '근거', event.evidence]);
+		}
+		if (event.repo && event.kind !== 'commit' && event.kind !== 'push') {
+			details.push(['저장소', event.repo]);
+		}
+		if (event.cl && event.kind !== 'commit' && event.kind !== 'push') {
+			details.push(['변경', event.cl]);
+		}
+		if (details.length) {
+			// 누르면 근거·목적 같은 자세한 내용을 펼친다.
+			card.classList.add('has-details');
+			card.classList.toggle('expanded', expandedEvents.has(event.id));
+			const more = el('span', 'tf-more');
+			more.appendChild(svgIcon('chevron'));
+			head.insertBefore(more, head.lastChild);
+			const box = el('div', 'tf-details');
+			for (const [label, value] of details) {
+				const row = el('div', 'tf-detail');
+				row.appendChild(el('span', 'tf-detail-label', label));
+				row.appendChild(el('span', 'tf-detail-value', value));
+				box.appendChild(row);
+			}
+			card.appendChild(box);
+			card.setAttribute('role', 'button');
+			card.setAttribute('aria-expanded', String(expandedEvents.has(event.id)));
+			card.tabIndex = 0;
+			const toggle = () => {
+				const open = !card.classList.contains('expanded');
+				card.classList.toggle('expanded', open);
+				card.setAttribute('aria-expanded', String(open));
+				if (open) {
+					expandedEvents.add(event.id);
+				} else {
+					expandedEvents.delete(event.id);
+				}
+				if (taskPage) {
+					scheduleTaskEdges(taskPage);
+				}
+			};
+			card.addEventListener('click', toggle);
+			card.addEventListener('keydown', domEvent => {
+				if (domEvent.key === 'Enter' || domEvent.key === ' ') {
+					domEvent.preventDefault();
+					toggle();
+				}
+			});
+		}
+		return card;
+	}
+
+	/** 커밋·올림 한 줄: 번호(누르면 복사)와 어디에 올렸는지. */
+	function changeRow(event, where) {
+		const row = el('div', 'tf-cl');
+		const id = button('tf-cl-id', shortChange(event.cl), domEvent => {
+			domEvent.stopPropagation();
+			copyText(event.cl);
+		});
+		tip(id, event.cl + ' · 누르면 복사합니다');
+		row.appendChild(id);
+		row.appendChild(el('span', 'tf-cl-where', where));
+		return row;
+	}
+
+	async function copyText(text) {
+		try {
+			await navigator.clipboard.writeText(text);
+			toast('복사했습니다.');
+		} catch (error) {
+			toast('복사하지 못했습니다.');
+		}
+	}
+
+	function endCard(task, events) {
+		const done = !!task && task.status === 'done';
+		const card = el('div', 'tf-card end' + (done ? '' : ' open'));
+		const head = el('div', 'tf-head');
+		const icon = el('span', 'tf-icon');
+		icon.appendChild(svgIcon(done ? 'done' : 'open'));
+		head.appendChild(icon);
+		head.appendChild(el('span', 'tf-who', done ? '끝' : '진행 중'));
+		if (done && task.closedAt) {
+			head.appendChild(el('span', 'tf-at', clockText(task.closedAt)));
+		}
+		card.appendChild(head);
+		if (!done) {
+			card.appendChild(progressBar(task ? task.progress : undefined, false));
+		}
+		if (task) {
+			const totals = el('div', 'tf-effort total');
+			taskTotals(totals, task, 'tf-effort-chip');
+			card.appendChild(totals);
+		}
+		if (done) {
+			const changes = events.filter(event => (event.kind === 'commit' || event.kind === 'push') && event.cl);
+			const list = el('div', 'tf-end-list');
+			if (!changes.length) {
+				list.appendChild(el('span', 'muted', '저장소에 올린 변경 기록이 없습니다.'));
+			}
+			changes.forEach(change => list.appendChild(changeRow(change, change.summary)));
+			card.appendChild(list);
+		}
+		return card;
+	}
+
+	function scheduleTaskEdges(view) {
+		cancelAnimationFrame(view.frame);
+		view.frame = requestAnimationFrame(() => drawTaskEdges(view));
+	}
+
+	/** 카드 사이 선 (넓은 화면): 같은 세션은 곧은 선, 갈라짐·합쳐짐·인계·메시지는 굽은 선. */
+	function drawTaskEdges(view) {
+		const graph = view.graph;
+		const layer = view.edges;
+		if (taskPage !== view || !graph || !graph.isConnected) {
+			return;
+		}
+		layer.textContent = '';
+		if (!isWide()) {
+			return;
+		}
+		const origin = graph.getBoundingClientRect();
+		layer.setAttribute('width', String(graph.scrollWidth));
+		layer.setAttribute('height', String(graph.scrollHeight));
+		for (const edge of view.lines) {
+			const fromCard = view.cards.get(edge.from);
+			const toCard = view.cards.get(edge.to);
+			if (!fromCard || !toCard) {
+				continue;
+			}
+			const from = fromCard.getBoundingClientRect();
+			const to = toCard.getBoundingClientRect();
+			const x1 = from.left + from.width / 2 - origin.left;
+			const y1 = from.bottom - origin.top;
+			const x2 = to.left + to.width / 2 - origin.left;
+			const y2 = to.top - origin.top;
+			const bend = Math.max(14, (y2 - y1) / 2);
+			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			path.setAttribute('d', Math.abs(x1 - x2) < 1 ? 'M ' + x1 + ' ' + y1 + ' L ' + x2 + ' ' + y2 : 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + bend) + ', ' + x2 + ' ' + (y2 - bend) + ', ' + x2 + ' ' + y2);
+			path.setAttribute('class', 'tflow-edge ' + edge.kind);
+			layer.appendChild(path);
+		}
+	}
+
+	// ---- 넓은 화면의 틀: 왼쪽 그림 막대와 목록 ----
+
+	/** 지금 주소가 속한 화면 (그림 막대에서 켜 둘 것). */
+	function pageOf(hash) {
+		if (/^#\/(s\/|sessions$)/.test(hash)) {
+			return '#/sessions';
+		}
+		if (/^#\/(t\/|tasks$)/.test(hash)) {
+			return '#/tasks';
+		}
+		if (/^#\/(r\/|reports$)/.test(hash)) {
+			return '#/reports';
+		}
+		if (hash === '#/new' || hash === '#/menu') {
+			return hash;
+		}
+		return '#/';
+	}
+
+	/** 넓은 화면에서 왼쪽 목록에 둘 것: 세션 화면이면 세션 목록, 보고 화면이면 보고 목록. */
+	function sideMode() {
+		if (!isWide() || state.unpaired) {
+			return '';
+		}
+		const page = pageOf(location.hash || '#/');
+		return page === '#/sessions' ? 'sessions' : page === '#/reports' ? 'reports' : '';
+	}
+
+	function drawRail() {
+		if (!isWide() || state.unpaired) {
+			rail.textContent = '';
+			return;
+		}
+		const current = pageOf(location.hash || '#/');
+		rail.textContent = '';
+		const item = (hash, icon, label, badgeCount) => {
+			const link = el('a', 'rail-item' + (current === hash ? ' on' : ''));
+			link.href = hash;
+			link.appendChild(svgIcon(icon));
+			if (badgeCount) {
+				link.appendChild(el('span', 'rail-badge', String(badgeCount)));
+			}
+			if (current === hash) {
+				link.setAttribute('aria-current', 'page');
+			}
+			rail.appendChild(tip(link, label + (badgeCount ? ' · 답 필요 ' + badgeCount : '')));
+		};
+		const questions = state.snapshot && state.snapshot.questions ? state.snapshot.questions.length : 0;
+		PAGES.forEach(([hash, label, icon]) => item(hash, icon, label, hash === '#/' ? questions : 0));
+		rail.appendChild(el('div', 'rail-gap'));
+		item('#/new', 'plus', '새 세션', 0);
+		item('#/menu', 'more', '메뉴', 0);
+	}
+
+	function drawSide() {
+		const mode = sideMode();
+		appRoot.classList.toggle('with-side', !!mode);
+		if (!mode) {
+			side.textContent = '';
+			delete side.dataset.mode;
+			return;
+		}
+		const old = side.querySelector('.side-list');
+		const scroll = old && side.dataset.mode === mode ? old.scrollTop : 0;
+		side.dataset.mode = mode;
+		side.textContent = '';
+		const head = el('div', 'side-head');
+		const list = el('div', 'side-list');
+		if (mode === 'sessions') {
+			const count = state.snapshot ? state.snapshot.sessions.length : 0;
+			head.appendChild(el('div', 'side-title', '세션 ' + count));
+			side.appendChild(head);
+			fillSessions(list);
+		} else {
+			head.appendChild(el('div', 'side-title', '보고'));
+			const filters = el('div', 'side-filters');
+			for (const [id, label] of REPORT_FILTERS) {
+				const chip = button('stat small' + (state.reportFilter === id ? ' on' : ''), label, () => {
+					state.reportFilter = id;
+					drawSide();
+				});
+				chip.setAttribute('aria-pressed', String(state.reportFilter === id));
+				filters.appendChild(chip);
+			}
+			head.appendChild(filters);
+			side.appendChild(head);
+			const match = /^#\/r\/([\w-]{1,80})$/.exec(location.hash);
+			const reports = state.reports;
+			if (!reports) {
+				list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
+			} else {
+				const shown = reports.filter(report => state.reportFilter === 'all' || report.kind === state.reportFilter);
+				if (!shown.length) {
+					list.appendChild(el('p', 'boot', reports.length ? '이 종류의 보고가 없습니다.' : '아직 보고가 없습니다.'));
+				}
+				shown.forEach(report => list.appendChild(reportRow(report, !!match && match[1] === report.id)));
+			}
+		}
+		side.appendChild(list);
+		list.scrollTop = scroll;
+	}
+
+	/** 왼쪽 보고 목록의 한 줄: 누가, 언제, 앞부분. 누르면 오른쪽에 전문이 열린다. */
+	function reportRow(report, on) {
+		const row = el('a', 'srow report ' + report.kind + (on ? ' on' : ''));
+		row.href = '#/r/' + report.id;
+		const top = el('div', 'report-top');
+		top.appendChild(el('span', 'report-mark', REPORT_MARK[report.kind] || '·'));
+		const who = report.kind === 'instruction'
+			? '관리 → ' + (report.route ? (report.targets && report.targets[0]) || '세션' : ((report.targets && report.targets.length) || 0) + '개 세션')
+			: report.kind === 'system' && !report.sessionId ? '앙상블' : report.sessionName || '지워진 세션';
+		top.appendChild(el('span', 'report-who', who));
+		top.appendChild(el('span', 'report-time', ago(report.ts)));
+		row.appendChild(top);
+		row.appendChild(el('div', 'srow-text', report.text));
+		if (report.files && report.files.length) {
+			row.appendChild(el('div', 'report-meta', describeFiles(report.files)));
+		}
+		return row;
+	}
+
+	// ---- 새 세션 ----
+
+	async function renderNew() {
+		root.textContent = '';
+		root.appendChild(header('새 세션', '', { back: '#/' }));
+		root.appendChild(offlineBanner());
+		const form = el('form', 'form');
+		root.appendChild(form);
+		form.appendChild(el('p', 'lead', 'PC의 세션 전용 폴더에서 시작합니다. 특정 프로젝트 폴더에서 일하려면 PC에서 세션을 만드세요.'));
+		const kinds = el('div', 'kinds');
+		kinds.appendChild(el('p', 'boot', '쓸 수 있는 에이전트를 확인하는 중…'));
+		form.appendChild(el('label', 'label', '에이전트'));
+		form.appendChild(kinds);
+		// 모델 · 생각 깊이 · 권한. 에이전트를 고르면 그 에이전트가 받는 것만 보인다. 만든 뒤에도 대화 화면 입력창 아래에서 바꿀 수 있다.
+		const settingsLabel = el('label', 'label', '모델 · 생각 깊이 · 권한');
+		const settingsRow = el('div', 'composer-settings new-settings');
+		settingsLabel.hidden = true;
+		form.appendChild(settingsLabel);
+		form.appendChild(settingsRow);
+		/** 고른 설정. 에이전트를 바꾸면 그 에이전트의 기본값으로 돌아간다. */
+		let picked = null;
+		const drawNewSettings = async () => {
+			const kind = chosen;
+			settingsRow.textContent = '';
+			settingsLabel.hidden = true;
+			if (!kind) {
+				return;
+			}
+			const options = await ensureKindOptions(kind);
+			if (kind !== chosen || !options) {
+				return;
+			}
+			if (!picked || picked.kind !== kind) {
+				const saved = state.newDraft.settings && state.newDraft.settings.kind === kind ? state.newDraft.settings : null;
+				picked = saved || defaultSettings(kind, options);
+			}
+			drawPickedSettings(settingsRow, options, picked, next => {
+				picked = next;
+				state.newDraft = { ...state.newDraft, settings: picked };
+				saveDrafts();
+				drawNewSettings();
+			});
+			settingsLabel.hidden = !settingsRow.childElementCount;
+		};
+		const nameLabel = el('label', 'label', '이름 (비워도 됩니다)');
+		nameLabel.htmlFor = 'new-name';
+		const name = el('input');
+		name.id = 'new-name';
+		name.type = 'text';
+		name.maxLength = 80;
+		const messageLabel = el('label', 'label', '첫 메시지');
+		messageLabel.htmlFor = 'new-message';
+		const message = el('textarea');
+		message.id = 'new-message';
+		message.rows = 5;
+		const create = el('button', 'primary wide', '만들기');
+		create.type = 'submit';
+		create.disabled = true;
+		form.appendChild(nameLabel);
+		form.appendChild(name);
+		form.appendChild(messageLabel);
+		form.appendChild(message);
+		form.appendChild(create);
+		// 쓰던 글은 접거나 펴서 화면을 다시 그리거나 앱을 다시 열어도 남는다.
+		name.value = state.newDraft.name;
+		message.value = state.newDraft.message;
+		const keepDraft = () => {
+			state.newDraft = { ...state.newDraft, name: name.value, message: message.value };
+			saveDrafts();
+		};
+		name.addEventListener('input', keepDraft);
+		message.addEventListener('input', keepDraft);
+
+		let chosen = '';
+		form.addEventListener('submit', async event => {
+			event.preventDefault();
+			if (!chosen) {
+				return;
+			}
+			create.disabled = true;
+			create.textContent = '만드는 중…';
+			try {
+				const settings = picked && picked.kind === chosen ? { model: picked.model, effort: picked.effort, permissionMode: picked.permissionMode } : {};
+				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, ...settings });
+				state.newDraft = { name: '', message: '', kind: '' };
+				saveDrafts(true);
+				await loadSnapshot().catch(() => undefined);
+				location.replace('#/s/' + result.id);
+			} catch (error) {
+				toast(error.message || '세션을 만들지 못했습니다.');
+				create.disabled = false;
+				create.textContent = '만들기';
+			}
+		});
+		try {
+			const result = await api('/api/kinds');
+			kinds.textContent = '';
+			for (const kind of result.kinds) {
+				const option = el('label', 'kind' + (kind.available ? '' : ' unavailable'));
+				const radio = el('input');
+				radio.type = 'radio';
+				radio.name = 'kind';
+				radio.value = kind.id;
+				radio.disabled = !kind.available;
+				radio.addEventListener('change', () => {
+					chosen = kind.id;
+					create.disabled = false;
+					state.newDraft = { ...state.newDraft, kind: kind.id };
+					saveDrafts();
+					drawNewSettings();
+				});
+				option.appendChild(radio);
+				const text = el('div');
+				text.appendChild(el('div', 'kind-name', kind.label));
+				if (!kind.available && kind.reason) {
+					text.appendChild(el('div', 'kind-reason', kind.reason));
+				}
+				option.appendChild(text);
+				kinds.appendChild(option);
+				// 전에 고른 에이전트가 있으면 그것을, 없으면 쓸 수 있는 첫 에이전트를 고른다.
+				if (kind.available && (kind.id === state.newDraft.kind || !chosen)) {
+					radio.checked = true;
+					chosen = kind.id;
+					create.disabled = false;
+				}
+			}
+			drawNewSettings();
+		} catch (error) {
+			kinds.textContent = '';
+			kinds.appendChild(el('p', 'boot', error.message || '에이전트 목록을 불러오지 못했습니다.'));
+		}
+	}
+
+	// ---- 메뉴 ----
+
+	/** 옛 휴대폰 앱(2.1.1 이하): 방식만 고른다. "15분마다 확인"은 앱이 켜져 있어도 15분마다만 확인한다. */
+	const NOTIFY_MODES = [
+		['off', '끄기', '작업 알림을 받지 않습니다.'],
+		['app', '앱이 켜져 있을 때', '앱을 열어 둔 동안 작업이 끝나거나 답이 필요하면 알립니다.'],
+		['periodic', '15분마다 확인', '앱을 닫아도 15분마다 PC에 물어 알립니다. 최대 15분 늦게 옵니다.'],
+	];
+	/** 앱을 닫은 뒤 확인 간격(분). Android 는 15분보다 자주 확인하지 않는다. */
+	const NOTIFY_INTERVALS = [[15, '15분'], [30, '30분'], [60, '1시간'], [180, '3시간']];
+	/** 알릴 일. */
+	const NOTIFY_EVENTS = [['done', '작업 완료'], ['ask', '답 필요'], ['error', '오류']];
+
+	function intervalLabel(minutes) {
+		const found = NOTIFY_INTERVALS.find(item => item[0] === minutes);
+		if (found) {
+			return found[1];
+		}
+		const hours = Math.floor(minutes / 60);
+		const rest = minutes % 60;
+		return hours ? hours + '시간' + (rest ? ' ' + rest + '분' : '') : minutes + '분';
+	}
+
+	function hourLabel(hour) {
+		return hour === 0 ? '밤 12시' : hour < 6 ? '새벽 ' + hour + '시' : hour < 12 ? '아침 ' + hour + '시' : hour === 12 ? '낮 12시' : hour < 18 ? '오후 ' + (hour - 12) + '시' : hour < 21 ? '저녁 ' + (hour - 12) + '시' : '밤 ' + (hour - 12) + '시';
+	}
+
+	function renderMenu() {
+		root.textContent = '';
+		root.appendChild(header('메뉴', '', { back: '#/' }));
+		// 여기서 PC 를 다시 시작하거나 새 버전을 넣으면 이 띠에서 고양이들이 기다리다 만세를 부른다.
+		root.appendChild(offlineBanner());
+		const page = el('main', 'menu');
+		root.appendChild(page);
+		const snapshot = state.snapshot;
+		const info = el('section', 'panel');
+		info.appendChild(el('h3', null, '연결된 PC'));
+		info.appendChild(el('p', null, snapshot ? snapshot.computer + ' · 앙상블 ' + snapshot.version : '확인하는 중…'));
+		info.appendChild(el('p', 'muted', state.offline ? 'PC에 닿지 않습니다.' : '연결됨 · ' + location.host));
+		pcBox = el('div', 'pc-update');
+		info.appendChild(pcBox);
+		drawPc(snapshot && snapshot.pc);
+		refreshPc();
+		page.appendChild(info);
+
+		// AI 별 남은 사용량 (자세히)
+		if (snapshot && snapshot.providers && snapshot.providers.length) {
+			const usagePanel = el('section', 'panel');
+			usagePanel.appendChild(el('h3', null, 'AI 사용량'));
+			const usageBox = el('div', 'usage-strip detailed');
+			usagePanel.appendChild(usageBox);
+			drawUsage(usageBox, true);
+			page.appendChild(usagePanel);
+		}
+
+		const look = el('section', 'panel');
+		page.appendChild(look);
+		/** 테마: 밝기와 색. 누르면 바로 바뀐다. */
+		const drawLook = () => {
+			look.textContent = '';
+			look.appendChild(el('h3', null, '테마'));
+			look.appendChild(el('div', 'notify-label', '밝기'));
+			const modes = el('div', 'notify-row');
+			for (const [mode, label] of THEME_MODES) {
+				const chip = button('chip-button' + (theme.mode === mode ? ' on' : ''), label, () => {
+					setTheme({ mode });
+					drawLook();
+				});
+				chip.setAttribute('aria-pressed', theme.mode === mode ? 'true' : 'false');
+				modes.appendChild(chip);
+			}
+			look.appendChild(modes);
+			look.appendChild(el('div', 'notify-label', '색'));
+			const colors = el('div', 'theme-swatches');
+			const dark = document.documentElement.dataset.mode === 'dark';
+			for (const [id, label, light, night, grad] of THEME_PALETTES) {
+				const swatch = button('theme-swatch' + (theme.palette === id ? ' on' : ''), '', () => {
+					setTheme({ palette: id });
+					drawLook();
+				});
+				const dot = el('span', 'theme-dot');
+				dot.style.background = grad ? 'linear-gradient(135deg, ' + grad[0] + ', ' + grad[1] + ' 55%, ' + grad[2] + ')' : dark ? night : light;
+				swatch.appendChild(dot);
+				swatch.appendChild(el('span', 'theme-name', label));
+				swatch.setAttribute('aria-pressed', theme.palette === id ? 'true' : 'false');
+				colors.appendChild(tip(swatch, label + ' 테마'));
+			}
+			look.appendChild(colors);
+		};
+		drawLook();
+
+		const cleanup = el('section', 'panel');
+		cleanup.appendChild(el('h3', null, '쉬는 세션 정리'));
+		cleanup.appendChild(el('p', 'muted', '오래 쉰 세션은 목록에서 정리합니다 (대화 기록은 PC에 남음). 항상 깨어 있게 한 세션은 정리하지 않습니다.'));
+		const currentCleanup = snapshot ? snapshot.idleCleanupMs : undefined;
+		for (const [ms, label] of CLEANUP_CHOICES) {
+			const option = el('label', 'kind');
+			const radio = el('input');
+			radio.type = 'radio';
+			radio.name = 'cleanup';
+			radio.checked = currentCleanup === ms;
+			radio.addEventListener('change', async () => {
+				try {
+					await api('/api/idle-cleanup', { ms });
+					toast(ms ? label + ' 넘게 쉰 세션은 정리합니다.' : '쉬는 세션을 정리하지 않습니다.');
+					await loadSnapshot();
+				} catch (error) {
+					toast(error.message || '바꾸지 못했습니다.');
+				}
+			});
+			option.appendChild(radio);
+			const text = el('div');
+			text.appendChild(el('div', 'kind-name', ms ? label + ' 쉬면 정리' : label));
+			option.appendChild(text);
+			cleanup.appendChild(option);
+		}
+		page.appendChild(cleanup);
+
+		const files = el('section', 'panel saved-files');
+		page.appendChild(files);
+		/** 받아 둔 파일 목록. 새로 받은 것부터 보이고, 하나씩 또는 모두 지운다. */
+		const drawSavedFiles = () => {
+			files.textContent = '';
+			// 제목 줄에 모두 지우기를 둔다. 목록이 길어도 바로 보인다.
+			const head = el('div', 'saved-head');
+			head.appendChild(el('h3', null, '받아 둔 파일'));
+			if (saved.files.size || saved.reports.size) {
+				head.appendChild(button('secondary saved-clear', '모두 지우기', async () => {
+					if (await ask('받아 둔 파일을 모두 지울까요?', '휴대폰에 받아 둔 파일 ' + saved.files.size + '개를 지웁니다. PC의 원본은 그대로 남고, 다시 볼 때 PC에서 새로 받습니다.', '모두 지우기')) {
+						await clearSaved();
+						toast('받아 둔 파일을 모두 지웠습니다.');
+						drawSavedFiles();
+					}
+				}));
+			}
+			files.appendChild(head);
+			let total = 0;
+			saved.files.forEach(entry => { total += entry.size; });
+			files.appendChild(el('p', 'muted', saved.files.size
+				? saved.files.size + '개 · ' + fileSize(total) + ' · 다시 볼 때 PC에서 받지 않고 바로 보입니다. 지워도 PC의 원본은 남습니다.'
+				: '아직 받아 둔 파일이 없습니다. 보고나 대화의 이미지·영상·문서를 열면 휴대폰에 남겨 둡니다.'));
+			const rows = [...saved.files.entries()].sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0));
+			if (rows.length) {
+				const list = el('div', 'saved-list');
+				rows.slice(0, SAVED_LIST_MAX).forEach(([key, entry]) => {
+					const row = el('div', 'saved-row');
+					const viewable = entry.kind === 'image' || entry.kind === 'video';
+					const thumb = el(viewable ? 'button' : 'span', 'saved-thumb ' + (entry.kind || 'document'));
+					if (entry.kind === 'image') {
+						const image = el('img');
+						image.alt = '';
+						image.loading = 'lazy';
+						image.src = entry.url;
+						thumb.appendChild(image);
+					} else {
+						thumb.textContent = entry.kind === 'video' ? '▶' : entry.kind === 'audio' ? '♪' : (extensionOf(entry.name).toUpperCase().slice(0, 4) || '문서');
+					}
+					if (viewable) {
+						thumb.type = 'button';
+						tip(thumb, entry.name + (entry.kind === 'video' ? ' 틀기' : ' 크게 보기'));
+						thumb.addEventListener('click', () => mediaViewer([{ kind: entry.kind, src: entry.url, label: entry.name }], 0));
+					}
+					row.appendChild(thumb);
+					const text = el('div', 'saved-text');
+					text.appendChild(el('div', 'saved-name', entry.name));
+					text.appendChild(el('div', 'saved-meta', (FILE_KIND_LABEL[entry.kind] || '파일') + ' · ' + fileSize(entry.size) + (entry.savedAt ? ' · ' + ago(entry.savedAt) : '')));
+					row.appendChild(text);
+					row.appendChild(iconButton('trash', entry.name + ' 휴대폰에서 지우기', async () => {
+						await forgetFiles([key], true);
+						toast('"' + entry.name + '" 을(를) 휴대폰에서 지웠습니다.');
+						drawSavedFiles();
+					}, 'saved-forget'));
+					list.appendChild(row);
+				});
+				files.appendChild(list);
+				if (rows.length > SAVED_LIST_MAX) {
+					files.appendChild(el('p', 'muted', '오래된 ' + (rows.length - SAVED_LIST_MAX) + '개는 목록에서 줄였습니다. "모두 지우기" 로 함께 지울 수 있습니다.'));
+				}
+			}
+		};
+		drawSavedFiles();
+
+		if (!bridge) {
+			const note = el('section', 'panel');
+			note.appendChild(el('h3', null, '브라우저로 접속 중'));
+			note.appendChild(el('p', 'muted', '작업 알림과 집 밖 접속(NAS 중계)은 휴대폰 앱에서 쓸 수 있습니다.'));
+			page.appendChild(note);
+			return;
+		}
+
+		const notify = el('section', 'panel');
+		notify.appendChild(el('h3', null, '작업 알림'));
+		/** 확인 간격을 직접 적는 칸을 펼쳤는지. */
+		let notifyCustomOpen = false;
+		const readNotify = () => {
+			try {
+				return JSON.parse(bridge.notifyState()) || {};
+			} catch (error) {
+				return {};
+			}
+		};
+		const drawNotify = () => {
+			while (notify.children.length > 1) {
+				notify.lastChild.remove();
+			}
+			if (!bridge.notifyState || !bridge.setNotifyMode) {
+				notify.appendChild(el('p', 'muted', '이 앱 버전에서는 작업 알림을 쓸 수 없습니다.'));
+				return;
+			}
+			const current = readNotify();
+			const rich = !!bridge.setNotifyOptions;
+			const interval = current.interval || 15;
+			// 2.1.4 부터는 간격을 마음대로 정할 수 있다(앱이 받는 범위를 알려 준다).
+			const minInterval = Number(current.minInterval) || 0;
+			const maxInterval = Number(current.maxInterval) || 0;
+			const custom = minInterval > 0 && maxInterval >= minInterval;
+			const modes = rich ? [
+				['off', '끄기', '작업 알림을 받지 않습니다.'],
+				['app', '앱이 켜져 있을 때', '앱을 열어 둔 동안 바로 알립니다. 앱을 닫으면 오지 않습니다.'],
+				['periodic', '앱을 닫아도 확인', '앱이 켜져 있으면 바로 알리고, 닫은 뒤에는 ' + intervalLabel(interval) + '마다 PC에 물어 알립니다.'],
+			] : NOTIFY_MODES;
+			for (const [mode, label, description] of modes) {
+				const option = el('label', 'kind');
+				const radio = el('input');
+				radio.type = 'radio';
+				radio.name = 'notify';
+				radio.checked = current.mode === mode;
+				radio.addEventListener('change', () => {
+					bridge.setNotifyMode(mode);
+					setTimeout(drawNotify, 400);
+				});
+				option.appendChild(radio);
+				const text = el('div');
+				text.appendChild(el('div', 'kind-name', label));
+				text.appendChild(el('div', 'kind-reason', description));
+				option.appendChild(text);
+				notify.appendChild(option);
+			}
+			if (current.mode && current.mode !== 'off' && current.allowed === false && bridge.openNotifySettings) {
+				notify.appendChild(el('p', 'muted', '휴대폰에서 이 앱의 알림이 꺼져 있습니다.'));
+				notify.appendChild(button('secondary wide', '알림 설정 열기', () => bridge.openNotifySettings()));
+			}
+			if (!rich) {
+				notify.appendChild(el('p', 'muted', '확인 간격·알릴 일·조용한 시간은 새 휴대폰 앱(2.1.2 이상)에서 고를 수 있습니다. 새 앱에서는 "앱을 닫아도 확인"을 골라도 앱이 켜져 있으면 바로 알립니다.'));
+				return;
+			}
+			if (!current.mode || current.mode === 'off') {
+				return;
+			}
+			const save = (changes, message) => {
+				bridge.setNotifyOptions(JSON.stringify(changes));
+				if (message) {
+					toast(message);
+				}
+				setTimeout(drawNotify, 300);
+			};
+			/** 칩 단추 한 줄. on 이면 고른 것으로 보인다. */
+			const chipRow = (label, items) => {
+				notify.appendChild(el('div', 'notify-label', label));
+				const row = el('div', 'notify-row');
+				for (const item of items) {
+					const chip = button('chip-button' + (item.on ? ' on' : ''), item.label, item.run);
+					chip.setAttribute('aria-pressed', item.on ? 'true' : 'false');
+					row.appendChild(chip);
+				}
+				notify.appendChild(row);
+				return row;
+			};
+			/** 확인 간격을 직접 적는 칸: 숫자와 단위(분·시간). 앱이 받는 범위 밖이면 알려 주고 저장하지 않는다. */
+			const drawCustomInterval = () => {
+				const row = el('div', 'notify-row');
+				const amount = el('input', 'notify-number');
+				amount.type = 'number';
+				amount.inputMode = 'numeric';
+				amount.min = '1';
+				amount.setAttribute('aria-label', '확인 간격');
+				const unit = el('select', 'notify-select');
+				for (const [value, label] of [['m', '분'], ['h', '시간']]) {
+					const option = el('option', null, label);
+					option.value = value;
+					unit.appendChild(option);
+				}
+				unit.setAttribute('aria-label', '간격 단위');
+				const inHours = interval % 60 === 0;
+				amount.value = String(inHours ? interval / 60 : interval);
+				unit.value = inHours ? 'h' : 'm';
+				const range = intervalLabel(minInterval) + '부터 ' + intervalLabel(maxInterval);
+				const apply = () => {
+					const minutes = Math.round(Number(amount.value) * (unit.value === 'h' ? 60 : 1));
+					if (!Number.isFinite(minutes) || minutes < minInterval || minutes > maxInterval) {
+						toast(range + ' 사이로 정해 주세요.');
+						return;
+					}
+					notifyCustomOpen = false;
+					save({ interval: minutes }, '앱을 닫은 뒤에는 ' + intervalLabel(minutes) + '마다 확인합니다.');
+				};
+				amount.addEventListener('keydown', event => {
+					if (event.key === 'Enter') {
+						event.preventDefault();
+						apply();
+					}
+				});
+				row.appendChild(amount);
+				row.appendChild(unit);
+				row.appendChild(button('chip-button on', '정하기', apply));
+				notify.appendChild(row);
+				notify.appendChild(el('p', 'muted', range + '까지 정할 수 있습니다. 안드로이드가 배터리를 아끼려고 조금 늦게 확인할 때가 있습니다.'
+					+ (minInterval < 15 ? ' 15분보다 짧으면 배터리를 더 쓰고, 휴대폰이 오래 잠자기(화면 꺼짐)에 있으면 더 늦어질 수 있습니다.' : '')));
+			};
+			if (current.mode === 'periodic') {
+				const preset = NOTIFY_INTERVALS.some(([minutes]) => minutes === interval);
+				const chips = NOTIFY_INTERVALS.map(([minutes, label]) => ({
+					label,
+					on: interval === minutes,
+					run: () => {
+						notifyCustomOpen = false;
+						save({ interval: minutes }, '앱을 닫은 뒤에는 ' + label + '마다 확인합니다.');
+					},
+				}));
+				if (custom) {
+					chips.push({
+						label: preset ? '직접 정하기' : '직접 · ' + intervalLabel(interval),
+						on: !preset || notifyCustomOpen,
+						run: () => {
+							notifyCustomOpen = !notifyCustomOpen;
+							drawNotify();
+						},
+					});
+				}
+				chipRow('앱을 닫은 뒤 확인 간격', chips);
+				if (custom && notifyCustomOpen) {
+					drawCustomInterval();
+				}
+				if (!custom) {
+					notify.appendChild(el('p', 'muted', '간격을 직접 정하려면 새 휴대폰 앱(2.1.4 이상)을 까세요.'));
+				}
+			}
+			chipRow('알릴 일', NOTIFY_EVENTS.map(([key, label]) => ({
+				label,
+				on: current[key] !== false,
+				run: () => save({ [key]: current[key] === false }, label + (current[key] === false ? ' 을(를) 알립니다.' : ' 은(는) 알리지 않습니다.')),
+			})));
+			// 조용한 시간: 그 시간에는 소리·진동 없이 알림만 쌓는다.
+			const quietFrom = Number.isInteger(current.quietFrom) ? current.quietFrom : 23;
+			const quietTo = Number.isInteger(current.quietTo) ? current.quietTo : 7;
+			const quietRow = chipRow('조용한 시간', [
+				{ label: '끄기', on: !current.quiet, run: () => save({ quiet: false }, '조용한 시간을 껐습니다.') },
+				{ label: '켜기', on: !!current.quiet, run: () => save({ quiet: true, quietFrom, quietTo }, hourLabel(quietFrom) + '부터 ' + hourLabel(quietTo) + '까지는 소리 없이 알립니다.') },
+			]);
+			if (current.quiet) {
+				const hourSelect = (value, label, key) => {
+					const select = el('select', 'notify-select');
+					for (let hour = 0; hour < 24; hour++) {
+						const option = el('option', null, hourLabel(hour));
+						option.value = String(hour);
+						select.appendChild(option);
+					}
+					select.value = String(value);
+					select.setAttribute('aria-label', label);
+					select.addEventListener('change', () => save({ [key]: Number(select.value) }));
+					return select;
+				};
+				quietRow.appendChild(hourSelect(quietFrom, '조용한 시간 시작', 'quietFrom'));
+				quietRow.appendChild(el('span', 'muted', '~'));
+				quietRow.appendChild(hourSelect(quietTo, '조용한 시간 끝', 'quietTo'));
+				notify.appendChild(el('p', 'muted', '이 시간에는 소리·진동 없이 알림만 쌓아 둡니다.' + (quietFrom === quietTo ? ' 시작과 끝이 같으면 조용한 시간이 없습니다.' : '')));
+			}
+			if (current.checkedAt) {
+				notify.appendChild(el('p', 'muted', '마지막 확인: ' + ago(current.checkedAt) + ' · ' + (current.checkOk ? 'PC에 닿음' : 'PC에 닿지 못함')));
+			}
+			const tools = el('div', 'notify-row');
+			tools.appendChild(button('secondary', '시험 알림 보내기', () => {
+				let sent = false;
+				try {
+					sent = !!bridge.testNotify();
+				} catch (error) {
+					sent = false;
+				}
+				toast(sent ? '시험 알림을 보냈습니다.' : '알림이 막혀 있습니다. 허용한 뒤 다시 눌러 보세요.');
+				setTimeout(drawNotify, 600);
+			}));
+			if (bridge.openNotifySettings) {
+				tools.appendChild(button('secondary', '소리·진동 설정', () => bridge.openNotifySettings()));
+			}
+			notify.appendChild(tools);
+		};
+		drawNotify();
+		page.appendChild(notify);
+
+		const app = el('section', 'panel');
+		app.appendChild(el('h3', null, '휴대폰 앱'));
+		let version = '';
+		try {
+			version = bridge.appVersion ? bridge.appVersion() : '';
+		} catch (error) {
+			// 버전을 알 수 없다.
+		}
+		if (version) {
+			app.appendChild(el('p', 'muted', '앱 버전 ' + version));
+		}
+		if (bridge.patchInfo) {
+			patchBox = el('div', 'patch-info');
+			app.appendChild(patchBox);
+			drawPatch();
+		}
+		if (bridge.settings) {
+			app.appendChild(button('secondary wide', '연결 설정', () => bridge.settings()));
+		}
+		if (bridge.reconnect) {
+			app.appendChild(button('secondary wide', '다시 연결', () => bridge.reconnect()));
+		}
+		if (bridge.repair) {
+			app.appendChild(button('secondary wide', '다시 페어링', () => bridge.repair()));
+		}
+		page.appendChild(app);
+	}
+
+	// ---- 화면 패치 ----
+	// 휴대폰 앱은 NAS 에서 화면 패치를 받아 다시 설치하지 않고 화면을 바꾼다. 메뉴에서 상태를 보고, 받아 둔 화면을 바로 켠다.
+
+	let patchBox = null;
+	let patchBanner = null;
+	let patchOffered = 0;
+
+	function patchState() {
+		try {
+			return JSON.parse(bridge.patchInfo());
+		} catch (error) {
+			return {};
+		}
+	}
+
+	function drawPatch() {
+		if (!patchBox) {
+			return;
+		}
+		const info = patchState();
+		patchBox.textContent = '';
+		const using = info.serving === 'patch' ? 'NAS에서 받은 화면 ' + (info.activeUi || '') : 'PC 화면' + (info.pcUi ? ' ' + info.pcUi : '');
+		patchBox.appendChild(el('p', 'muted', '화면: ' + using + (info.trial ? ' (확인 중)' : '')));
+		if (info.lastCheck) {
+			patchBox.appendChild(el('p', 'muted', '화면 업데이트 확인: ' + ago(info.lastCheck)));
+		}
+		if (info.error) {
+			patchBox.appendChild(el('p', 'muted patch-error', info.error));
+		}
+		if (info.stagedUi) {
+			patchBox.appendChild(el('p', null, '새 화면 ' + info.stagedUi + '을(를) 받아 두었습니다.'));
+			patchBox.appendChild(button('primary wide', '지금 적용', () => bridge.applyPatch()));
+		}
+		if (info.canPatch !== false && bridge.checkPatch) {
+			const check = button('secondary wide', info.checking ? '확인하는 중…' : '화면 업데이트 확인', () => {
+				check.disabled = true;
+				check.textContent = '확인하는 중…';
+				bridge.checkPatch();
+			});
+			check.disabled = !!info.checking;
+			patchBox.appendChild(check);
+		}
+		// 새 휴대폰 앱: 2.1.5 부터는 앱이 PC·NAS 중 받을 곳과 받는 상태(app)를 알려 준다. 그 전 앱은 NAS 의 새 앱(shellVersion)만 안다.
+		const update = info.app && info.app.version ? info.app : info.shellVersion ? { version: info.shellVersion } : null;
+		if (update && info.app && info.app.saved && !info.app.downloading && bridge.openDownloads) {
+			// 이미 받아 다운로드 폴더에 두었다. 설치만 하면 된다.
+			patchBox.appendChild(el('p', null, '새 앱 ' + update.version + '을(를) 받아 두었습니다.'));
+			patchBox.appendChild(button('primary wide', '다운로드 폴더 열기', () => bridge.openDownloads()));
+			patchBox.appendChild(button('secondary wide', '다시 받기', () => bridge.downloadUpdate()));
+		} else if (bridge.downloadUpdate && (update || (info.app && info.app.downloading))) {
+			const busy = !!(info.app && info.app.downloading);
+			const label = busy ? '새 앱 받는 중 ' + (info.app.progress || 0) + '%' : '새 앱 받기 (' + update.version + (update.source === 'pc' ? ' · PC' : update.source === 'nas' ? ' · NAS' : '') + ')';
+			const get = button('primary wide', label, () => bridge.downloadUpdate());
+			get.disabled = busy;
+			patchBox.appendChild(get);
+			if (!busy) {
+				patchBox.appendChild(el('p', 'muted', '받으면 다운로드 폴더가 열립니다. 거기서 Ensemble.apk 를 눌러 설치하세요.'));
+			}
+		}
+	}
+
+	// ---- 새 휴대폰 앱 ----
+	// 연결된 PC(또는 NAS)에 새 앱이 있으면 위쪽 알림 막대로 한 번 알린다. 받는 동안은 진행률을 보이고, 다 받으면 앱이 다운로드 폴더를 연다.
+
+	let appBanner = null;
+	let appOffered = '';
+
+	function closeAppBanner() {
+		if (appBanner) {
+			appBanner.remove();
+			appBanner = null;
+		}
+	}
+
+	function offerApp(info) {
+		const app = info && info.app;
+		if (!app || !bridge.downloadUpdate) {
+			return;
+		}
+		if (app.downloading) {
+			if (appBanner) {
+				appBanner.querySelector('.app-banner-text').textContent = '새 앱 받는 중 ' + (app.progress || 0) + '%';
+				appBanner.classList.add('busy');
+			}
+			return;
+		}
+		if (!app.version || app.saved) {
+			// 새 앱이 없어졌거나, 다 받았다(앱이 다운로드 폴더를 연다. 다시 열기는 메뉴 › 휴대폰 앱).
+			closeAppBanner();
+			return;
+		}
+		if (appBanner) {
+			if (appBanner.classList.contains('busy')) {
+				// 받다가 멈췄다(이유는 앱이 알린다). 다시 받을 수 있게 되돌린다.
+				appBanner.classList.remove('busy');
+				appBanner.querySelector('.app-banner-text').textContent = '휴대폰 앱 새 버전 ' + app.version;
+			}
+			return;
+		}
+		if (appOffered === app.version) {
+			return;
+		}
+		appOffered = app.version;
+		appBanner = el('div', 'patch-banner app-banner');
+		appBanner.setAttribute('role', 'status');
+		if (patchBanner) {
+			appBanner.classList.add('stacked');
+		}
+		appBanner.appendChild(el('span', 'app-banner-text', '휴대폰 앱 새 버전 ' + app.version));
+		const get = button('primary patch-apply app-get', '', () => {
+			appBanner.classList.add('busy');
+			appBanner.querySelector('.app-banner-text').textContent = '새 앱 받는 중…';
+			bridge.downloadUpdate();
+		});
+		get.appendChild(svgIcon('apply'));
+		get.appendChild(el('span', null, '받기'));
+		tip(get, (app.source === 'pc' ? '연결된 PC에서' : 'NAS에서') + ' 새 앱을 받고, 다 받으면 다운로드 폴더를 엽니다');
+		appBanner.appendChild(get);
+		appBanner.appendChild(iconButton('close', '나중에 · 메뉴 › 휴대폰 앱에서 받을 수 있습니다', closeAppBanner, 'patch-later'));
+		document.body.appendChild(appBanner);
+	}
+
+	// ---- PC 앙상블 업데이트·다시 시작 ----
+	// PC 가 받아 둔 새 버전을 휴대폰에서 적용하거나, PC 앙상블을 다시 시작한다(바깥 틀이 바뀐 새 버전은 다시 시작해야 적용된다).
+
+	let pcBox = null;
+	let pcBanner = null;
+	let pcTimer = 0;
+
+	/** 빌드 번호(빌드 시각)를 읽는 날짜로. 0 이면 개발 실행. */
+	function buildLabel(build) {
+		return build ? new Date(build).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' 빌드' : '개발 실행';
+	}
+
+	function busySessions() {
+		return state.snapshot && state.snapshot.sessions ? state.snapshot.sessions.filter(session => session.state === 'busy').length : 0;
+	}
+
+	/** 받아 둔 새 버전을 언제 어떻게 적용하는지 (PC 설정 › 앙상블 업데이트와 같은 말). */
+	function pcApplyLine(apply) {
+		if (!apply || apply.mode === 'restart') {
+			return '앱 바깥 틀이 바뀌어 다시 시작해야 적용됩니다 (하던 대화는 그대로 남습니다)';
+		}
+		if (apply.requested) {
+			return '적용하는 중 · PC 화면이 잠깐 새로 고쳐집니다';
+		}
+		return apply.busy ? '일하는 세션 ' + apply.busy + '개가 끝나면 저절로 적용합니다' : '곧 저절로 적용합니다 (앙상블은 꺼지지 않습니다)';
+	}
+
+	function pcStateLine(status) {
+		switch (status.state) {
+			case 'checking': return 'NAS에서 새 버전을 찾는 중…';
+			case 'downloading': return '새 버전을 받는 중…';
+			case 'idle': return status.checkedAt ? '최신입니다 · ' + ago(status.checkedAt) + ' 확인' : '아직 새 버전을 확인하지 않았습니다';
+			default: return status.message || '';
+		}
+	}
+
+	/** 그림과 짧은 글이 같이 있는 단추. 무엇을 하는지는 길게 누르면 보인다. */
+	function pcButton(className, icon, label, help, onClick) {
+		const node = button(className + ' pc-button', '', onClick);
+		node.appendChild(svgIcon(icon));
+		node.appendChild(el('span', null, label));
+		return tip(node, help);
+	}
+
+	function drawPc(status) {
+		if (!pcBox) {
+			return;
+		}
+		clearTimeout(pcTimer);
+		pcBox.textContent = '';
+		// 휴대폰 업데이트를 모르는 옛 PC 면 보이지 않는다.
+		pcBox.hidden = !status;
+		if (!status) {
+			return;
+		}
+		const now = el('p', 'muted pc-now', '지금 ' + status.current.version + ' · ' + buildLabel(status.current.build));
+		if (status.current.patched) {
+			now.appendChild(el('span', 'pc-chip', '패치'));
+		}
+		pcBox.appendChild(now);
+		const ready = status.ready;
+		const restartMode = !!ready && (!status.apply || status.apply.mode === 'restart');
+		if (ready) {
+			const card = el('div', 'pc-ready');
+			const mark = el('span', 'pc-ready-mark');
+			mark.appendChild(svgIcon('apply'));
+			card.appendChild(mark);
+			const words = el('div', 'pc-ready-words');
+			words.appendChild(el('div', 'pc-ready-title', '새 버전 ' + ready.version + ' 준비됨'));
+			words.appendChild(el('div', 'muted', buildLabel(ready.build) + ' · ' + pcApplyLine(status.apply)));
+			card.appendChild(words);
+			if (restartMode) {
+				card.appendChild(pcButton('primary', 'rotate', '다시 시작', 'PC 앙상블을 다시 시작해 새 버전을 적용합니다', () => restartPc()));
+			} else {
+				const go = pcButton('primary', 'zap', status.apply.requested ? '적용하는 중' : '지금 적용', 'PC 앙상블을 끄지 않고 지금 새 버전을 넣습니다', () => applyPc());
+				go.disabled = !!status.apply.requested;
+				card.appendChild(go);
+			}
+			pcBox.appendChild(card);
+		} else {
+			const line = pcStateLine(status);
+			if (line) {
+				pcBox.appendChild(el('p', status.state === 'error' ? 'muted pc-error' : 'muted', line));
+			}
+		}
+		const row = el('div', 'notify-row pc-actions');
+		const busy = status.state === 'checking' || status.state === 'downloading';
+		const check = pcButton('secondary', 'history', busy ? '찾는 중' : '새 버전 확인', 'PC가 NAS에서 새 앙상블을 찾아 받아 둡니다', () => checkPc(check));
+		check.disabled = busy;
+		row.appendChild(check);
+		if (!restartMode) {
+			row.appendChild(pcButton('secondary', 'rotate', '다시 시작', 'PC 앙상블을 다시 시작합니다', () => restartPc()));
+		}
+		pcBox.appendChild(row);
+		// 찾는 중·받는 중·적용하는 중이면 바뀔 때까지 자주 다시 본다.
+		if (busy || (status.apply && status.apply.requested)) {
+			pcTimer = setTimeout(refreshPc, 2000);
+		}
+	}
+
+	function refreshPc() {
+		if (!pcBox || !pcBox.isConnected) {
+			return;
+		}
+		api('/api/pc-update').then(status => {
+			if (state.snapshot) {
+				state.snapshot.pc = status;
+			}
+			drawPc(status);
+		}, () => {
+			// 닿지 않으면 보이던 것을 그대로 둔다.
+		});
+	}
+
+	async function checkPc(node) {
+		node.disabled = true;
+		node.querySelector('span').textContent = '찾는 중';
+		try {
+			const status = await api('/api/pc-update/check');
+			drawPc(status);
+			if (status.message && status.state !== 'error' && status.state !== 'off') {
+				toast(status.message);
+			} else if (!status.ready && status.state === 'idle') {
+				toast('PC 앙상블이 최신입니다.');
+			}
+		} catch (error) {
+			toast(error.message || '확인하지 못했습니다.');
+			refreshPc();
+		}
+	}
+
+	async function applyPc() {
+		const busy = busySessions();
+		if (busy && !(await ask('새 버전을 지금 넣을까요?', '일하는 세션 ' + busy + '개가 잠깐 끊겼다가 새 코드로 이어서 합니다. 휴대폰도 잠깐 끊겼다가 다시 연결됩니다.', '지금 적용'))) {
+			return;
+		}
+		try {
+			drawPc(await api('/api/pc-update/apply'));
+			setPcWork('apply');
+		} catch (error) {
+			toast(error.message || '적용하지 못했습니다.');
+		}
+	}
+
+	async function restartPc() {
+		const pc = state.snapshot && state.snapshot.pc;
+		const busy = busySessions();
+		const lines = [];
+		if (busy) {
+			lines.push('일하는 세션 ' + busy + '개가 잠깐 멈췄다가, 다시 켜진 뒤 이어서 합니다.');
+		}
+		if (pc && pc.ready) {
+			lines.push('받아 둔 새 버전(' + buildLabel(pc.ready.build) + ')이 이때 적용됩니다.');
+		}
+		lines.push('휴대폰은 잠깐 끊겼다가 저절로 다시 연결됩니다.');
+		if (!(await ask('PC 앙상블을 다시 시작할까요?', lines.join(' '), '다시 시작'))) {
+			return;
+		}
+		try {
+			await api('/api/pc-restart');
+			closePcBanner();
+			setPcWork('restart');
+			toast('PC 앙상블을 다시 시작합니다. 다시 켜지면 저절로 이어집니다.');
+		} catch (error) {
+			toast(error.message || '다시 시작하지 못했습니다.');
+		}
+	}
+
+	function closePcBanner() {
+		if (pcBanner) {
+			pcBanner.remove();
+			pcBanner = null;
+		}
+	}
+
+	/** 다시 시작해야 적용되는 PC 새 버전을 받아 두었으면 위쪽 알림 막대로 한 번 알린다(끄지 않고 적용되는 것은 저절로 들어간다). */
+	function offerPc(pc) {
+		const ready = pc && pc.ready;
+		if (!ready || (pc.apply && pc.apply.mode !== 'restart')) {
+			closePcBanner();
+			return;
+		}
+		let offered = '';
+		try {
+			offered = localStorage.getItem('ens-pc-offered') || '';
+		} catch (error) {
+			// 적어 두지 못하면 이번에만 알린다.
+		}
+		if (pcBanner || offered === String(ready.build) || state.pcWork) {
+			return;
+		}
+		try {
+			localStorage.setItem('ens-pc-offered', String(ready.build));
+		} catch (error) {
+			// 무시
+		}
+		pcBanner = el('div', 'patch-banner pc-banner');
+		pcBanner.setAttribute('role', 'status');
+		pcBanner.style.setProperty('--stack', String(document.querySelectorAll('.patch-banner').length));
+		pcBanner.appendChild(el('span', null, 'PC 앙상블 새 버전 준비됨'));
+		const go = button('primary patch-apply', '', () => restartPc());
+		go.appendChild(svgIcon('rotate'));
+		go.appendChild(el('span', null, '다시 시작'));
+		tip(go, 'PC 앙상블을 다시 시작해 새 버전을 적용합니다');
+		pcBanner.appendChild(go);
+		pcBanner.appendChild(iconButton('close', '나중에 · 메뉴 › 연결된 PC 에서 다시 시작할 수 있습니다', closePcBanner, 'patch-later'));
+		document.body.appendChild(pcBanner);
+	}
+
+	/** 새 화면을 받아 두었으면 한 번 알린다. 지금 켜거나, 다음에 앱을 열 때 켠다. */
+	function offerPatch(info) {
+		if (!info.stagedUi || patchOffered === info.stagedUi || patchBanner) {
+			return;
+		}
+		patchOffered = info.stagedUi;
+		patchBanner = el('div', 'patch-banner');
+		patchBanner.setAttribute('role', 'status');
+		patchBanner.appendChild(el('span', null, '새 화면을 받았습니다.'));
+		const close = () => {
+			patchBanner.remove();
+			patchBanner = null;
+		};
+		const apply = button('primary patch-apply', '', () => {
+			close();
+			bridge.applyPatch();
+		});
+		apply.appendChild(svgIcon('apply'));
+		apply.appendChild(el('span', null, '적용'));
+		tip(apply, '지금 새 화면으로 바꿉니다');
+		patchBanner.appendChild(apply);
+		patchBanner.appendChild(iconButton('close', '나중에 · 앱을 다시 열면 적용됩니다', close, 'patch-later'));
+		document.body.appendChild(patchBanner);
+	}
+
+	if (bridge && bridge.patchInfo) {
+		// 앱이 화면 패치를 확인하거나 받으면 부른다.
+		window.ensembleOnPatch = text => {
+			let info = {};
+			try {
+				info = typeof text === 'string' ? JSON.parse(text) : text || {};
+			} catch (error) {
+				// 상태를 읽지 못하면 메뉴만 다시 그린다.
+			}
+			if (patchBox && patchBox.isConnected) {
+				drawPatch();
+			}
+			offerPatch(info);
+			offerApp(info);
+		};
+		// 앱은 새 앱 알림 막대를 아는 화면인지 이것으로 본다(모르는 옛 화면이면 앱이 창으로 묻는다).
+		window.ensembleOnApp = text => window.ensembleOnPatch(text);
+		// 연결할 때 PC 가 알려 준 새 앱은 화면이 뜬 뒤 알린다.
+		setTimeout(() => offerApp(patchState()), 1200);
+	}
+
+	// ---- 길 찾기 ----
+
+	function route() {
+		const hash = location.hash || '#/';
+		const session = /^#\/s\/([A-Za-z0-9_-]{1,80})$/.exec(hash);
+		const report = /^#\/r\/([\w-]{1,80})$/.exec(hash);
+		const task = /^#\/t\/([A-Za-z0-9_%-]{1,80})$/.exec(hash);
+		if (report && !/^#\/r\//.test(state.lastHash)) {
+			state.reportBack = state.lastHash;
+		}
+		state.lastHash = hash;
+		const previous = state.sessionId;
+		state.sessionId = session ? session[1] : null;
+		chatBox = null;
+		chatStatus = null;
+		composer = null;
+		manage = null;
+		reportsView = null;
+		reportPage = null;
+		tasksView = null;
+		closeTaskPage();
+		if (state.sessionId !== previous) {
+			state.entries = null;
+			state.rev = 0;
+			state.attachments = [];
+			restartWait();
+		}
+		if (state.unpaired) {
+			return;
+		}
+		drawRail();
+		drawSide();
+		if (session) {
+			renderChat();
+			loadHistory().catch(error => {
+				if (chatBox && !(error instanceof NetworkError)) {
+					chatBox.textContent = '';
+					chatBox.appendChild(el('p', 'boot', error.message || '대화를 불러오지 못했습니다.'));
+				}
+			});
+		} else if (report) {
+			renderReportPage(report[1]);
+			if (sideMode() === 'reports' && !state.reports) {
+				refreshReports();
+			}
+		} else if (task) {
+			let issueKey = task[1];
+			try {
+				issueKey = decodeURIComponent(issueKey);
+			} catch (error) {
+				// 잘못된 주소면 그대로 쓴다. PC 가 찾지 못했다고 답한다.
+			}
+			renderTask(issueKey);
+		} else if (hash === '#/tasks') {
+			renderTasks();
+		} else if (hash === '#/new') {
+			renderNew();
+		} else if (hash === '#/menu') {
+			renderMenu();
+		} else if (hash === '#/sessions') {
+			state.home = hash;
+			renderList();
+		} else if (hash === '#/reports') {
+			renderReports();
+		} else {
+			state.home = '#/';
+			renderManage();
+			if (state.snapshot) {
+				// 다른 화면에 있던 사이에 바뀐 질문·상태를 바로 맞춘다. 그리는 것은 들고 있던 자료로 먼저 한다.
+				loadSnapshot().catch(() => undefined);
+			}
+		}
+	}
+
+	function renderForSnapshot() {
+		const hash = location.hash || '#/';
+		if (state.sessionId) {
+			updateChatHeader();
+		} else if (hash === '#/' || hash === '#') {
+			updateManage();
+		} else if (hash === '#/reports') {
+			refreshReports();
+		} else if (hash === '#/tasks') {
+			refreshTasks();
+		} else if (taskPage) {
+			refreshTask();
+		} else if (hash === '#/sessions' && !isWide()) {
+			const list = root.querySelector('.list');
+			const scroll = list ? list.scrollTop : 0;
+			renderList();
+			const next = root.querySelector('.list');
+			if (next) {
+				next.scrollTop = scroll;
+			}
+		}
+		// 넓은 화면: 그림 막대의 질문 수와 왼쪽 목록도 고친다. 보고 목록은 보고가 바뀌면 refreshReports 가 고친다.
+		drawRail();
+		if (sideMode() === 'sessions') {
+			drawSide();
+		} else if (sideMode() === 'reports' && hash !== '#/reports') {
+			refreshReports();
+		}
+	}
+
+	window.addEventListener('hashchange', route);
+	// 펴거나 접으면(넓은 화면 ↔ 휴대폰) 지금 화면을 그 크기에 맞게 다시 그린다.
+	const relayout = () => {
+		if (!state.unpaired) {
+			route();
+		}
+	};
+	if (wideQuery.addEventListener) {
+		wideQuery.addEventListener('change', relayout);
+	} else if (wideQuery.addListener) {
+		wideQuery.addListener(relayout);
+	}
+	// 목록의 "3분 전" 같은 시각 표시를 가끔 새로 그린다.
+	setInterval(() => {
+		const hash = location.hash || '#/';
+		if (document.hidden) {
+			return;
+		}
+		if (!state.sessionId && (hash === '#/' || hash === '#/sessions')) {
+			renderForSnapshot();
+		} else if (tasksView && hash === '#/tasks') {
+			tasksView();
+		}
+	}, 60000);
+	// 작업 중 경과 시간은 1초마다 고친다.
+	setInterval(() => {
+		if (document.hidden) {
+			return;
+		}
+		document.querySelectorAll('[data-since]').forEach(node => {
+			node.textContent = duration(Date.now() - Number(node.dataset.since));
+		});
+	}, 1000);
+	document.addEventListener('visibilitychange', () => {
+		// 화면을 다시 켜면 기다리던 요청이 죽어 있을 수 있다. 바로 새로 묻는다.
+		if (!document.hidden) {
+			restartWait();
+		}
+	});
+	// 관리 화면 자료는 받아 둔 파일을 여는 동안 함께 받는다. 차례로 하면 그만큼 늦게 뜬다.
+	bootSnapshot = api('/api/overview');
+	bootSnapshot.catch(() => undefined);
+	// 받아 둔 파일을 먼저 준비해 첫 화면부터 기다림 없이 보이게 한다. 저장소가 늦으면 기다리지 않는다.
+	Promise.race([loadSaved(), sleep(1500)]).then(() => {
+		route();
+		loop();
+		// 화면이 떴다고 앱에 알린다. 새로 켠 화면 패치가 20초 안에 이 소식을 보내지 못하면 앱이 이전 화면으로 되돌린다.
+		if (bridge && bridge.patchReady) {
+			bridge.patchReady();
+		}
+		// 화면이 뜨기 전에 새 화면을 받아 두었으면 지금 알린다.
+		if (bridge && bridge.patchInfo) {
+			offerPatch(patchState());
+		}
+	});
+})();

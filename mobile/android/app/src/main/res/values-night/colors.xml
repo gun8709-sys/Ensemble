@@ -1,0 +1,5 @@
+<resources>
+    <color name="bg">#1B1814</color>
+    <color name="accent">#D2A566</color>
+    <bool name="light_bars">false</bool>
+</resources>

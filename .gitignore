@@ -1,0 +1,17 @@
+.test-out/
+out/
+node_modules/
+dist/
+*.log
+.build/
+out-tsc/
+# 안드로이드 빌드 산출물·이 PC 의 SDK 경로·서명 키
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+*.pem

@@ -1,0 +1,332 @@
+// AI일감: 보드(예정·진행 중·보류·완료)와 일감 하나의 작업 흐름.
+
+import { AnimatePresence, motion } from 'motion/react';
+import {
+	Archive, ArrowRightLeft, Bot, CheckCircle2, CircleDashed, CircleDot, Clock, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare, MessageSquareReply,
+	PauseCircle, Send, Trash2, Undo2, User, Users, X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import type { ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
+import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor } from '@core/taskFlow';
+import { Tip } from '../components/Floating';
+import { confirmAction } from '../components/Prompt';
+import { Markdown } from '../components/Markdown';
+import { Bar, Chip, EASE, Empty, IconButton } from '../components/ui';
+import { useDraft } from '../lib/drafts';
+import { hub } from '../lib/engine';
+import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
+import { navigate, openChat } from '../lib/nav';
+import { attempt, toast, useStore } from '../lib/store';
+
+const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
+	{ status: 'todo', label: '예정', icon: CircleDashed, tone: 'text-muted' },
+	{ status: 'doing', label: '진행 중', icon: CircleDot, tone: 'text-accent' },
+	{ status: 'unknown', label: '보류', icon: PauseCircle, tone: 'text-warn' },
+	{ status: 'done', label: '완료', icon: CheckCircle2, tone: 'text-ok' },
+];
+
+function TaskCard({ task, active }: { task: ITask; active: boolean }) {
+	return (
+		<motion.button
+			layout="position"
+			layoutId={`task-${task.issueKey}`}
+			type="button"
+			draggable
+			onDragStart={event => {
+				(event as unknown as React.DragEvent).dataTransfer.setData('text/task', task.issueKey);
+			}}
+			onClick={() => navigate({ name: 'tasks', issueKey: task.issueKey })}
+			initial={{ opacity: 0, y: 6 }}
+			animate={{ opacity: 1, y: 0 }}
+			exit={{ opacity: 0, scale: 0.96 }}
+			transition={{ duration: 0.22, ease: EASE }}
+			className={cx('w-full rounded-xl border bg-panel p-2.5 text-left transition-[border-color,box-shadow] hover:border-line-strong', active ? 'border-accent shadow-[0_0_0_3px_var(--c-accent-soft)]' : 'border-line', task.removedFromBoard && 'opacity-50')}
+		>
+			<div className="flex items-center gap-1.5 text-[11px] text-faint">
+				<span className="font-mono font-medium text-muted">{task.issueKey}</span>
+				<span className="flex-1" />
+				<span>{formatAgo(task.updatedAt)}</span>
+			</div>
+			<div className="mt-1 line-clamp-2 text-[12.5px] font-medium leading-snug">{task.title}</div>
+			{task.progress !== undefined && (
+				<div className="mt-2 flex items-center gap-2 text-[10.5px] text-faint">
+					<Bar percent={task.progress} className="h-1 flex-1" color={task.progress >= 100 ? 'var(--c-ok)' : undefined} />
+					<span className="tabular-nums">{task.progress}%</span>
+				</div>
+			)}
+			<div className="mt-2 flex items-center gap-2.5 text-[10.5px] text-faint">
+				<Tip label="참여한 에이전트"><span className="inline-flex items-center gap-0.5"><Users size={11} />{task.agentCount}</span></Tip>
+				<Tip label={task.status === 'done' ? '총 작업 시간' : '지금까지 작업 시간'}><span className="inline-flex items-center gap-0.5"><Clock size={11} />{formatDuration(task.workMs)}</span></Tip>
+				{task.changes.length > 0 && <Tip label="올린 변경"><span className="inline-flex items-center gap-0.5"><GitCommitHorizontal size={11} />{task.changes.length}</span></Tip>}
+			</div>
+		</motion.button>
+	);
+}
+
+function Board({ activeKey }: { activeKey: string | undefined }) {
+	const tasks = useStore(state => state.tasks);
+	const [showRemoved, setShowRemoved] = useState(false);
+	const [dropTarget, setDropTarget] = useState<TaskStatus | undefined>();
+	const shown = tasks.filter(task => showRemoved || !task.removedFromBoard);
+	return (
+		<div className="flex min-w-0 flex-1 flex-col">
+			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-[150px]">
+				<div className="flex items-center gap-2 text-[15px] font-semibold"><KanbanSquare size={17} className="text-accent" />AI일감</div>
+				<span className="text-[12px] text-faint">{shown.length}</span>
+				<div className="flex-1" />
+				<IconButton icon={Trash2} label={showRemoved ? '보드에서 뺀 일감 감추기' : '보드에서 뺀 일감도 보기'} active={showRemoved} onClick={() => setShowRemoved(!showRemoved)} />
+			</div>
+			<div className="grid min-h-0 flex-1 grid-cols-4 gap-3 overflow-hidden p-4">
+				{COLUMNS.map(column => {
+					const items = shown.filter(task => task.status === column.status).toSorted((a, b) => b.updatedAt - a.updatedAt);
+					return (
+						<div
+							key={column.status}
+							onDragOver={event => { event.preventDefault(); setDropTarget(column.status); }}
+							onDragLeave={() => setDropTarget(current => current === column.status ? undefined : current)}
+							onDrop={event => {
+								event.preventDefault();
+								setDropTarget(undefined);
+								const key = event.dataTransfer.getData('text/task');
+								const task = tasks.find(item => item.issueKey === key);
+								if (task && task.status !== column.status) {
+									void attempt(hub.setTaskStatus(key, column.status), '상태를 바꾸지 못했습니다');
+								}
+							}}
+							className={cx('flex min-h-0 flex-col rounded-2xl bg-sunken/60 p-2 transition-colors', dropTarget === column.status && 'bg-accent-soft ring-1 ring-accent/40')}
+						>
+							<div className={cx('flex items-center gap-1.5 px-1.5 pb-2 pt-1 text-[12px] font-semibold', column.tone)}>
+								<column.icon size={14} />{column.label}<span className="font-normal text-faint">{items.length}</span>
+							</div>
+							<div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+								<AnimatePresence initial={false}>
+									{items.map(task => <TaskCard key={task.issueKey} task={task} active={task.issueKey === activeKey} />)}
+								</AnimatePresence>
+							</div>
+						</div>
+					);
+				})}
+			</div>
+			{!tasks.length && <div className="absolute inset-x-0 top-40"><Empty icon={KanbanSquare} title="아직 일감이 없습니다">세션에 일을 시키면 일감이 저절로 생기고, 지시·단계·보고가 흐름으로 남습니다.</Empty></div>}
+		</div>
+	);
+}
+
+// ---- 작업 흐름 ----
+
+const EVENT_LABEL: Record<string, string> = {
+	born: '시작', assign: '배정', work: '작업', step: '단계', message: '메시지', feedback: '피드백', question: '질문', answer: '답', fork: '나눔', join: '합침',
+	handoff: '인계', report: '보고', commit: '커밋', push: '올림', status: '상태', note: '메모',
+};
+
+function eventIcon(event: ITaskEvent) {
+	switch (event.kind) {
+		case 'fork': return GitBranch;
+		case 'join': return GitMerge;
+		case 'handoff': return ArrowRightLeft;
+		case 'commit': case 'push': return GitCommitHorizontal;
+		case 'feedback': case 'answer': return MessageSquareReply;
+		case 'report': return CheckCircle2;
+		default: {
+			const actor = taskEventActor(event);
+			return actor === 'user' ? User : actor === 'agent' ? Bot : CircleDot;
+		}
+	}
+}
+
+const NODE_W = 210;
+const NODE_H = 64;
+const GAP_X = 36;
+const GAP_Y = 22;
+
+function FlowGraph({ events, units }: { events: readonly ITaskEvent[]; units: ReadonlyMap<string, ITaskWorkUnit> }) {
+	const layout = useMemo(() => layoutTaskFlow(events), [events]);
+	const position = useMemo(() => new Map(layout.nodes.map(node => [node.event.id, { x: node.column * (NODE_W + GAP_X), y: node.row * (NODE_H + GAP_Y) }])), [layout]);
+	const width = Math.max(1, layout.columns) * (NODE_W + GAP_X) - GAP_X;
+	const height = Math.max(1, layout.rows) * (NODE_H + GAP_Y) - GAP_Y;
+	if (!layout.nodes.length) {
+		return <div className="py-6 text-center text-[12px] text-faint">흐름이 없습니다</div>;
+	}
+	return (
+		<div className="overflow-auto pb-2">
+			<div className="relative" style={{ width, height: height + 24 }}>
+				<div className="absolute left-0 right-0 top-0 flex">
+					{layout.lanes.map(lane => (
+						<div key={lane.id} className="absolute truncate text-[10.5px] font-semibold text-faint" style={{ left: lane.column * (NODE_W + GAP_X), width: NODE_W, top: 0 }}>{lane.name ?? '일감'}</div>
+					))}
+				</div>
+				<svg className="absolute left-0 top-6 overflow-visible" width={width} height={height}>
+					{layout.edges.map(edge => {
+						const from = position.get(edge.from);
+						const to = position.get(edge.to);
+						if (!from || !to) {
+							return null;
+						}
+						const x1 = from.x + NODE_W / 2;
+						const y1 = from.y + NODE_H;
+						const x2 = to.x + NODE_W / 2;
+						const y2 = to.y;
+						const mid = (y1 + y2) / 2;
+						const color = edge.kind === 'fork' || edge.kind === 'join' ? 'var(--c-accent)' : edge.kind === 'handoff' ? 'var(--c-warn)' : edge.kind === 'message' ? 'var(--c-faint)' : 'var(--c-line-strong)';
+						return (
+							<motion.path
+								key={`${edge.from}-${edge.to}`}
+								d={`M ${x1} ${y1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${y2}`}
+								fill="none" stroke={color} strokeWidth={1.6} strokeDasharray={edge.kind === 'message' ? '4 4' : undefined}
+								initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.5, ease: EASE }}
+							/>
+						);
+					})}
+				</svg>
+				{layout.nodes.map((node, index) => {
+					const point = position.get(node.event.id)!;
+					const Icon = eventIcon(node.event);
+					const unit = units.get(node.event.id);
+					return (
+						<Tip key={node.event.id} label={<span className="whitespace-pre-line">{`${formatClock(node.event.ts)}\n${node.event.summary}`}</span>}>
+							<motion.div
+								initial={{ opacity: 0, scale: 0.94 }}
+								animate={{ opacity: 1, scale: 1 }}
+								transition={{ duration: 0.22, delay: Math.min(index * 0.015, 0.4), ease: EASE }}
+								className={cx('absolute flex flex-col justify-center rounded-xl border bg-panel px-2.5 py-1.5', node.actor === 'user' ? 'border-accent/50' : 'border-line')}
+								style={{ left: point.x, top: point.y + 24, width: NODE_W, height: NODE_H }}
+							>
+								<div className="flex items-center gap-1 text-[10.5px] text-faint">
+									<Icon size={11} className={node.actor === 'user' ? 'text-accent' : node.actor === 'agent' ? 'text-ok' : ''} />
+									<span className="font-medium">{EVENT_LABEL[node.event.kind] ?? node.event.kind}</span>
+									<span className="flex-1" />
+									{unit ? (
+										<span className={cx('inline-flex items-center gap-1 rounded px-1', unit.open ? 'bg-accent-soft text-accent' : 'bg-sunken')}>
+											<Clock size={10} />{formatDuration(unit.endedAt - unit.startedAt)}<Users size={10} />{unit.agents.length}
+										</span>
+									) : node.event.durationMs ? <span>{formatDuration(node.event.durationMs)}</span> : null}
+								</div>
+								<div className="line-clamp-2 text-[11.5px] leading-snug">{node.event.summary}</div>
+							</motion.div>
+						</Tip>
+					);
+				})}
+			</div>
+		</div>
+	);
+}
+
+function Feedback({ task }: { task: ITask }) {
+	const [text, setText, clear] = useDraft(`feedback:${task.issueKey}`);
+	const target = task.sessionIds[task.sessionIds.length - 1];
+	const sessions = useStore(state => state.snapshot?.sessions);
+	const session = sessions?.find(item => item.id === target);
+	if (!session) {
+		return null;
+	}
+	const send = async () => {
+		const value = text.trim();
+		if (!value) {
+			return;
+		}
+		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, `[${task.issueKey}] 피드백: ${value}`).then(() => true), '보내지 못했습니다');
+		if (ok) {
+			clear();
+			toast(`${session.name}에게 피드백을 보냈습니다`, 'ok');
+		}
+	};
+	return (
+		<div className="flex items-end gap-1 rounded-xl border border-line bg-sunken p-1 focus-within:border-accent">
+			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={`${session.name}에게 피드백`} className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
+			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={!text.trim()} onClick={() => void send()} />
+		</div>
+	);
+}
+
+/** 잘못 만들어진 일감을 지운다. 그 일감을 든 세션은 일감에서 풀린다. */
+async function deleteTask(task: ITask): Promise<void> {
+	const holders = task.sessionIds.length ? `\n이 일감을 든 세션 ${task.sessionIds.length}개는 일감에서 풀립니다 (세션은 남습니다).` : '';
+	if (!await confirmAction('일감 지우기', `${task.issueKey} ${task.title || ''} 일감을 지울까요?\n보드와 목록에서 사라지고 되돌릴 수 없습니다.${holders}`, '지우기', true)) {
+		return;
+	}
+	if (await attempt(hub.deleteTask(task.issueKey).then(() => true), '일감을 지우지 못했습니다')) {
+		navigate({ name: 'tasks' });
+		toast(`${task.issueKey} 일감을 지웠습니다`, 'ok');
+	}
+}
+
+function TaskDetail({ task }: { task: ITask }) {
+	const [events, setEvents] = useState<ITaskEvent[] | undefined>();
+	const tasksVersion = useStore(state => state.tasks);
+	useEffect(() => {
+		void hub.getTaskEvents(task.issueKey).then(setEvents, () => setEvents([]));
+	}, [task.issueKey, tasksVersion]);
+	const work = useMemo(() => events ? measureTaskWork(events, task.status) : undefined, [events, task.status]);
+	const units = useMemo(() => new Map((work?.units ?? []).map(unit => [unit.headId, unit])), [work]);
+	const sessions = useStore(state => state.snapshot?.sessions);
+	return (
+		<motion.aside initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={{ duration: 0.26, ease: EASE }} className="flex w-[min(720px,55%)] shrink-0 flex-col border-l border-line bg-panel">
+			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 pr-[150px]">
+				<span className="font-mono text-[12px] text-muted">{task.issueKey}</span>
+				<div className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{task.title}</div>
+				<IconButton icon={X} label="닫기" onClick={() => navigate({ name: 'tasks' })} />
+			</div>
+			<div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+				{task.purpose && <div className="rounded-xl bg-sunken px-3 py-2 text-[12.5px]"><div className="mb-0.5 text-[11px] font-medium text-faint">목적</div><Markdown text={task.purpose} /></div>}
+				<div className="flex flex-wrap items-center gap-2">
+					<select value={task.status} onChange={event => void attempt(hub.setTaskStatus(task.issueKey, event.target.value as TaskStatus))} className="h-7 rounded-lg border border-line bg-sunken px-2 text-[12px] outline-none">
+						{COLUMNS.map(column => <option key={column.status} value={column.status}>{column.label}</option>)}
+					</select>
+					{task.progress !== undefined && <Chip tone="accent">{task.progress}%</Chip>}
+					<Chip><Clock size={11} />{task.status === 'done' ? '총' : '지금까지'} {formatDuration(task.workMs)}</Chip>
+					<Chip><Users size={11} />에이전트 {task.agentCount}</Chip>
+					<Tip label="에이전트마다 일한 시간을 더한 값"><span><Chip><Bot size={11} />합계 {formatDuration(task.agentMs)}</Chip></span></Tip>
+					<span className="flex-1" />
+					<IconButton
+						icon={task.removedFromBoard ? Undo2 : Archive}
+						label={task.removedFromBoard ? '보드에 되돌리기' : '보드에서 빼기 (일감은 남김)'}
+						onClick={() => void attempt(hub.removeTaskFromBoard(task.issueKey, !task.removedFromBoard))}
+					/>
+					<IconButton icon={Trash2} label="일감 지우기 (잘못 만들어진 일감)" tone="danger" onClick={() => void deleteTask(task)} />
+				</div>
+				<div className="flex flex-wrap gap-1">
+					{task.sessionIds.map(id => {
+						const session = sessions?.find(item => item.id === id);
+						return session ? <button key={id} type="button" onClick={() => openChat(id)} className="rounded-md bg-sunken px-1.5 py-0.5 text-[11px] text-muted hover:text-fg">{session.name}</button> : null;
+					})}
+				</div>
+				<Feedback task={task} />
+				<div>
+					<div className="mb-2 text-[12px] font-semibold">작업 흐름</div>
+					{events ? <FlowGraph events={events} units={units} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}
+				</div>
+				{work && work.units.length > 0 && (
+					<div>
+						<div className="mb-1.5 text-[12px] font-semibold">작업마다 걸린 시간</div>
+						<div className="space-y-1">
+							{work.units.map((unit, index) => (
+								<div key={index} className="flex items-center gap-2 text-[12px]">
+									<span className={cx('min-w-0 flex-1 truncate', unit.open && 'text-accent')}>{oneLine(events?.find(event => event.id === unit.headId)?.summary ?? unit.lane, 80)}</span>
+									<Tip label="참여한 에이전트"><span className="inline-flex items-center gap-0.5 text-faint"><Users size={11} />{unit.agents.length}</span></Tip>
+									<span className="w-20 text-right tabular-nums text-muted">{formatDuration(unit.endedAt - unit.startedAt)}</span>
+								</div>
+							))}
+						</div>
+					</div>
+				)}
+				{task.changes.length > 0 && (
+					<div>
+						<div className="mb-1.5 text-[12px] font-semibold">올린 변경</div>
+						<div className="flex flex-wrap gap-1">{task.changes.map(change => <Chip key={change}><GitCommitHorizontal size={11} />{change}</Chip>)}</div>
+					</div>
+				)}
+			</div>
+		</motion.aside>
+	);
+}
+
+export function TasksView({ issueKey }: { issueKey: string | undefined }) {
+	const tasks = useStore(state => state.tasks);
+	const task = tasks.find(item => item.issueKey === issueKey);
+	return (
+		<div className="relative flex h-full min-w-0">
+			<Board activeKey={issueKey} />
+			<AnimatePresence>{task && <TaskDetail key={task.issueKey} task={task} />}</AnimatePresence>
+		</div>
+	);
+}

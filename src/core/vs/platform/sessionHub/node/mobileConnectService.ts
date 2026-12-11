@@ -1,0 +1,1656 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as crypto from 'crypto';
+import * as dgram from 'dgram';
+import * as fs from 'fs';
+import * as http from 'http';
+import * as https from 'https';
+import * as os from 'os';
+import * as zlib from 'zlib';
+import { Emitter, Event } from '../../../base/common/event.js';
+import { Disposable } from '../../../base/common/lifecycle.js';
+import { basename, extname, isAbsolute, join } from '../../../base/common/path.js';
+import {
+	IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
+} from '../common/mobileConnect.js';
+import { isAutoReadablePath } from '../common/markdownPaths.js';
+import { findFileMentions, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
+import { IDispatchPlan, requestedKind } from '../common/sessionDispatch.js';
+import {
+	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
+	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
+} from '../common/sessionHub.js';
+import { layoutTaskFlow, measureTaskWork } from '../common/taskFlow.js';
+import { describeWork } from '../common/sessionWork.js';
+import type { IPcUpdateStatus } from '../common/pcUpdate.js';
+import { writeFileDurable } from './durableFiles.js';
+import { IMobileCertificate, loadOrCreateCertificate } from './mobileCertificate.js';
+import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } from './mobileRelayClient.js';
+
+// 휴대폰 앱이 이 PC 의 앙상블에 접속하는 원격 서버.
+// HTTPS(자체 서명 인증서)로 열고, 휴대폰은 QR 에 담긴 인증서 지문으로 서버를 확인한다.
+// 기기는 PC 화면에 뜬 일회용 코드로 한 번 페어링하고, 이후에는 기기 토큰(쿠키)으로 접속한다.
+// 토큰은 해시만 저장하고, PC 에서 언제든 기기 연결을 끊을 수 있다.
+
+/** 모바일 서버가 세션 허브에서 쓰는 부분. */
+export interface IMobileHub {
+	readonly onDidChangeSnapshot: Event<ISessionHubSnapshot>;
+	readonly onDidSessionEntry: Event<ISessionEntryEvent>;
+	readonly onDidAddReport: Event<ISessionReport>;
+	readonly onDidChangeTasks: Event<void>;
+	getSnapshot(): Promise<ISessionHubSnapshot>;
+	getTasks(): Promise<ITask[]>;
+	getTaskEvents(issueKey: string): Promise<ITaskEvent[]>;
+	getHistory(sessionId: string): Promise<SessionEntry[]>;
+	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
+	createSession(options: ICreateSessionOptions): Promise<ISessionHubSession>;
+	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
+	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;
+	interrupt(sessionId: string, thenRead?: boolean): Promise<void>;
+	getReports(limit?: number): Promise<ISessionReport[]>;
+	getReport(reportId: string): Promise<ISessionReportDetail | undefined>;
+	getPendingQuestions(): Promise<IPendingQuestion[]>;
+	broadcast(sessionIds: readonly string[], text: string, attachments?: readonly ISessionAttachment[]): Promise<IBroadcastResult>;
+	planDispatch(text: string): Promise<IDispatchPlan>;
+	dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments?: readonly ISessionAttachment[]): Promise<IDispatchResult>;
+	hurry(sessionId: string): Promise<void>;
+	askNow(sessionId: string, text: string, entryId?: string): Promise<void>;
+	updateSession(sessionId: string, options: IUpdateSessionOptions): Promise<IUpdateSessionResult>;
+	setIdleCleanup(ms: number): Promise<void>;
+	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
+	deleteTask(issueKey: string): Promise<void>;
+	resumeStalled(): Promise<IResumeStalledResult>;
+	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
+	getProviders?(): Promise<IProviderStatus[]>;
+	readonly onDidChangeProviders?: Event<readonly IProviderStatus[]>;
+}
+
+/** 휴대폰에 보내는 AI 사용량 (로그인 안내 문구·명령은 빼고 표시에 쓰는 값만). */
+export interface IMobileProvider {
+	readonly kind: string;
+	readonly label: string;
+	readonly installed: boolean;
+	readonly loggedIn?: boolean;
+	readonly plan?: string;
+	readonly windows: readonly { id: string; label: string; usedPercent: number; resetsAt?: number; status?: string }[];
+	readonly at?: number;
+	readonly overage?: boolean;
+	readonly credits?: string;
+}
+
+export function mobileProvider(provider: IProviderStatus): IMobileProvider {
+	const limits = provider.limits;
+	return {
+		kind: provider.kind,
+		label: provider.label,
+		installed: provider.installed,
+		loggedIn: provider.loggedIn,
+		plan: provider.plan,
+		windows: (limits?.windows ?? []).map(window => ({ id: window.id, label: window.label, usedPercent: window.usedPercent, resetsAt: window.resetsAt, status: window.status })),
+		at: limits?.at,
+		overage: limits?.overage,
+		credits: limits?.credits,
+	};
+}
+
+export interface IMobileConnectCoreOptions {
+	/** 설정(remote.json)과 인증서를 두는 폴더. */
+	readonly dataDir: string;
+	/** 휴대폰에 내려줄 화면 파일(index.html 등)이 있는 폴더. */
+	readonly webRoot: string;
+	/** 세션 첨부 파일이 있는 폴더 (<attachmentsDir>/<세션 ID>/<파일>). */
+	readonly attachmentsDir: string;
+	/**
+	 * 휴대폰에 내려줄 새 앱(APK). 그 옆의 정보 파일(<APK>.json: version·versionCode·size)이 있어야 알린다.
+	 * 개발 PC 에서는 pnpm mobile:apk 가 만든 .build/mobile/Ensemble.apk. 없으면 휴대폰은 NAS 에서만 새 앱을 찾는다.
+	 */
+	readonly mobileApk?: string;
+	readonly hub: IMobileHub;
+	readonly computerName: string;
+	readonly version: string;
+	/** NAS 중계로 들어온 연결은 PC 안(127.0.0.1)에서 온 것으로 보인다. 시험에서는 끌 수 있다. */
+	readonly treatLoopbackAsRelayed: boolean;
+	/** 휴대폰에서 PC 앙상블을 업데이트·다시 시작한다. 없으면 휴대폰 메뉴에 보이지 않는다. */
+	readonly pc?: IMobilePcControl;
+	log(message: string): void;
+}
+
+/** 휴대폰이 부탁하는 PC 앙상블 업데이트·다시 시작 (엔진의 PC 패치 서비스와 창). */
+export interface IMobilePcControl {
+	getStatus(): Promise<IPcUpdateStatus>;
+	/** NAS 에서 새 버전을 찾아 받아 둔다. */
+	check(): Promise<IPcUpdateStatus>;
+	/** 받아 둔 새 버전을 끄지 않고 지금 적용한다. */
+	apply(): Promise<IPcUpdateStatus>;
+	/** 앙상블을 다시 시작한다(받아 둔 새 버전도 이때 적용된다). 할 수 없으면 까닭을 던진다. */
+	restart(): void;
+}
+
+/** PC 에 있는 휴대폰 앱(APK) 정보. 휴대폰은 versionCode 가 자기보다 크면 새 앱이 있다고 알리고, 받은 뒤 크기·SHA-256 을 맞춰 본다. */
+export interface IMobileAppInfo {
+	readonly version: string;
+	readonly versionCode: number;
+	readonly size: number;
+	readonly sha256: string;
+}
+
+interface IStoredDevice extends IMobileDevice {
+	readonly tokenHash: string;
+}
+
+interface IStoredConfig {
+	enabled: boolean;
+	port: number;
+	devices: IStoredDevice[];
+	relay: { host: string; lanHost: string; port: number; secret: string; previousSecret?: string; enabled: boolean };
+}
+
+interface IWaiter {
+	readonly gen: number;
+	readonly sessionId: string | undefined;
+	readonly rev: number;
+	readonly resolve: () => void;
+}
+
+interface IPendingApproval {
+	readonly id: string;
+	readonly device: string;
+	readonly confirm: string;
+	readonly until: number;
+	readonly decide: (approve: boolean | undefined) => void;
+}
+
+const PAIRING_MS = 10 * 60 * 1000;
+const APPROVAL_MS = 2 * 60 * 1000;
+const WAIT_MS = 25 * 1000;
+const HISTORY_LIMIT = 150;
+/** 관리 화면에 함께 내려주는 최근 보고 수. */
+const OVERVIEW_REPORTS = 30;
+const CLIP = 4000;
+
+const MIME: Record<string, string> = {
+	'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
+	'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon',
+	'.txt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8', '.pdf': 'application/pdf',
+	'.bmp': 'image/bmp', '.md': 'text/markdown; charset=utf-8', '.markdown': 'text/markdown; charset=utf-8', '.csv': 'text/csv; charset=utf-8',
+	'.log': 'text/plain; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+	'.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+	'.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+};
+
+/** 휴대폰에 보내는 보고. 원본 경로 대신 이 서버에서 받을 주소를 준다. */
+function mobileReport(report: ISessionReport): object {
+	const { files, ...rest } = report;
+	return {
+		...rest,
+		files: files?.map((file, index) => ({
+			name: file.name, kind: file.kind, size: file.size, mtime: file.mtime,
+			url: `/remote/report-file?report=${encodeURIComponent(report.id)}&i=${index}&v=${file.size.toString(36)}-${file.mtime.toString(36)}`,
+		})),
+	};
+}
+
+/** 휴대폰에 보내는 일감 사건. 작업 폴더(PC 경로)는 보내지 않고, 긴 근거는 줄인다. */
+function mobileTaskEvent(event: ITaskEvent): object {
+	const { worktree: _worktree, evidence, ...rest } = event;
+	return { ...rest, evidence: evidence ? clip(evidence) : undefined };
+}
+
+/** 휴대폰 일감 보드의 카드 하나. 담당 세션은 이름과 상태를 붙여 준다. */
+function mobileTask(task: ITask, sessions: ReadonlyMap<string, ISessionHubSession>): object {
+	const { sessionIds, lastEvent, ...rest } = task;
+	return {
+		...rest,
+		lastEvent: lastEvent ? { kind: lastEvent.kind, summary: clip(lastEvent.summary), ts: lastEvent.ts, fromSessionId: lastEvent.fromSessionId, vcs: lastEvent.vcs } : undefined,
+		sessions: sessionIds.map(id => sessions.get(id)).filter(session => !!session).map(session => ({
+			id: session.id, name: session.name, state: session.state, pendingQuestions: session.pendingQuestions,
+		})),
+	};
+}
+
+/**
+ * 에이전트 답에 나온 PC 파일(영상·이미지·소리·문서)의 절대 경로. 나온 순서대로 번호가 붙고,
+ * 휴대폰은 경로 대신 그 번호로 받는다 (/remote/entry-file). 그 답에 적힌 파일만 내준다.
+ */
+function chatFilePaths(text: string): string[] {
+	// UNC(\\서버) 를 stat 하면 SMB 로 로그인 정보가 새므로 드라이브 경로만 (위쪽 필터와 겹으로 막는다)
+	return findFileMentions(text).filter(path => isAbsolute(path) && isAutoReadablePath(path, process.platform === 'win32')).slice(0, MAX_REPORT_FILES);
+}
+
+/** 이미지 선택지가 휴대폰에서 열 수 있는 PC 파일인지 본다. 웹 주소나 없는 경로는 휴대폰에 보내지 않는다. */
+function isLocalImage(reference: string | undefined): reference is string {
+	return !!reference && isAbsolute(reference) && isAutoReadablePath(reference, process.platform === 'win32') && reportFileKind(reference) === 'image';
+}
+
+/**
+ * 휴대폰에 보내는 질문. 선택지 이미지는 PC 경로 대신 이 서버에서 받을 주소를 준다.
+ * 질문 항목은 바뀌지 않으므로 주소에 질문 ID 를 넣어 오래 캐시해도 된다.
+ */
+function mobileQuestion(sessionId: string, entry: IQuestionEntry): object {
+	return {
+		...entry,
+		detail: clip(entry.detail),
+		options: entry.options.map((option, index) => ({
+			label: option.label, value: option.value, description: option.description,
+			imageUrl: isLocalImage(option.image) ? `/remote/question-image?session=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(entry.id)}&i=${index}` : undefined,
+		})),
+	};
+}
+
+class RequestError extends Error {
+	constructor(readonly status: number, message: string) {
+		super(message);
+	}
+}
+
+/** 휴대폰 화면 파일로 내주는 이름. */
+const WEB_FILE = /^[\w][\w.-]*$/;
+
+/** 줄여 보내면 크게 작아지는 글 파일. */
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt', '.md']);
+/** 이보다 작은 JSON 은 그대로 보낸다. 줄이는 품이 아끼는 것보다 크다. */
+const COMPRESS_MIN = 1024;
+
+type ContentEncoding = 'br' | 'gzip';
+
+/** 받는 쪽이 풀 수 있는 압축. br 을 먼저 쓴다(같은 글이 gzip 보다 15~20% 더 작다). */
+export function acceptedEncoding(header: string | string[] | undefined): ContentEncoding | undefined {
+	const accepted = new Set<string>();
+	for (const part of String(header ?? '').split(',')) {
+		const [name, ...params] = part.trim().toLowerCase().split(';');
+		const quality = params.map(param => /^\s*q=([\d.]+)\s*$/.exec(param)).find(Boolean);
+		if (name && !(quality && Number(quality[1]) === 0)) {
+			accepted.add(name);
+		}
+	}
+	return accepted.has('br') ? 'br' : accepted.has('gzip') ? 'gzip' : undefined;
+}
+
+/** 압축. 화면 파일은 한 번 줄여 두고 계속 쓰므로 세게, 그때그때 보내는 JSON 은 빠르게 줄인다. */
+function compress(bytes: Buffer, encoding: ContentEncoding, strong: boolean): Buffer {
+	return encoding === 'br'
+		? zlib.brotliCompressSync(bytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: strong ? 10 : 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } })
+		: zlib.gzipSync(bytes, { level: strong ? 9 : 5 });
+}
+
+/** 한 번 읽어 둔 화면 파일. 고쳐지면(크기·시각이 바뀌면) 다시 읽는다. */
+interface IWebFile {
+	readonly size: number;
+	readonly mtimeMs: number;
+	readonly raw: Buffer;
+	readonly etag: string;
+	readonly packed: Map<ContentEncoding, Buffer>;
+}
+
+/**
+ * 휴대폰 화면의 약속 번호(api)·화면 번호(ui)·지문(hash). 앱은 이것을 NAS 화면 패치와 견주어 어느 화면을 쓸지 고른다.
+ * 지문은 이름순으로 "이름\0파일해시\n" 을 이은 SHA-256 (mobile/scripts/patch-bundle.mjs 의 webHash, 앱의 Patch.java 와 같은 식).
+ */
+export function mobileWebInfo(webRoot: string): { api: number; ui: number; hash: string } {
+	const names = fs.readdirSync(webRoot, { withFileTypes: true }).filter(entry => entry.isFile() && WEB_FILE.test(entry.name)).map(entry => entry.name).sort();
+	let lines = '';
+	let version: { api?: unknown; ui?: unknown } = {};
+	for (const name of names) {
+		const bytes = fs.readFileSync(join(webRoot, name));
+		lines += `${name}\0${crypto.createHash('sha256').update(bytes).digest('hex')}\n`;
+		if (name === 'version.json') {
+			version = JSON.parse(bytes.toString('utf8'));
+		}
+	}
+	return {
+		api: typeof version.api === 'number' ? version.api : 0,
+		ui: typeof version.ui === 'number' ? version.ui : 0,
+		hash: crypto.createHash('sha256').update(lines, 'utf8').digest('hex'),
+	};
+}
+
+function randomHex(bytes = 32): string {
+	return crypto.randomBytes(bytes).toString('hex');
+}
+
+function hashToken(token: string): string {
+	return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function isLoopback(address: string | undefined): boolean {
+	return !!address && (address === '::1' || address.replace(/^::ffff:/, '').startsWith('127.'));
+}
+
+function clip(text: string | undefined): string | undefined {
+	return text && text.length > CLIP ? `${text.slice(0, CLIP)}\n… (${text.length - CLIP}자 생략)` : text;
+}
+
+/**
+ * 휴대폰이 보낸 첨부 (세션 대화·관리 화면 지시). 본문은 base64 이고, PC 경로는 받지 않는다.
+ * 이름은 파일 이름만 남긴다 (저장할 때 엔진이 한 번 더 다듬는다).
+ */
+export function phoneAttachments(value: unknown): ISessionAttachment[] {
+	return (Array.isArray(value) ? value : []).slice(0, 8)
+		.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && typeof item.data === 'string' && !!item.data)
+		.map(item => ({ name: basename(String(item.name ?? 'file')) || 'file', mimeType: String(item.mimeType ?? 'application/octet-stream'), data: String(item.data) }));
+}
+
+/** 기본 경로로 나가는 랜카드의 주소. 실제로 패킷을 보내지는 않는다. */
+function localAddress(probeHost: string, probePort: number): Promise<string | undefined> {
+	return new Promise(resolve => {
+		const socket = dgram.createSocket('udp4');
+		const done = (value: string | undefined) => {
+			try {
+				socket.close();
+			} catch {
+				// 이미 닫혔다.
+			}
+			resolve(value);
+		};
+		socket.once('error', () => done(undefined));
+		socket.connect(probePort, probeHost, () => {
+			const address = socket.address().address;
+			done(address && address !== '0.0.0.0' && !address.startsWith('127.') ? address : undefined);
+		});
+	});
+}
+
+export class MobileConnectCore extends Disposable implements IMobileConnectService {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidChangeStatus = this._register(new Emitter<IMobileConnectStatus>());
+	readonly onDidChangeStatus = this._onDidChangeStatus.event;
+
+	private readonly configPath: string;
+	private config: IStoredConfig;
+	private certificate: IMobileCertificate | undefined;
+	private server: https.Server | undefined;
+	private listening = false;
+	private serverError: string | undefined;
+	/** 포트를 열지 못했을 때 다시 열어 보는 타이머와 그 간격(초). 다른 프로그램이 포트를 놓으면 저절로 열린다. */
+	private retryTimer: ReturnType<typeof setTimeout> | undefined;
+	private retryWait = 0;
+	private addresses: IMobileAddress[] = [];
+
+	private pairing: { code: string; until: number; misses: number; uri: string; viaRelay: boolean } | undefined;
+	private approval: IPendingApproval | undefined;
+	/** QR 페어링용 일회용 출입권. 집 밖의 휴대폰이 QR 을 스캔해 중계를 거쳐 페어링할 수 있게 한다. */
+	private ticket: { id: string; until: number } | undefined;
+
+	/** 이 엔진이 뜬 시각. 휴대폰은 이것이 바뀌면 PC 앙상블이 다시 떴다(다시 시작·새 버전 적용)고 안다. */
+	private readonly started = Date.now();
+	/**
+	 * 관리 화면 번호. 엔진이 뜰 때마다 다른 수(뜬 시각)에서 시작한다.
+	 * 1 부터 세면 다시 뜬 엔진이 휴대폰이 들고 있던 번호와 우연히 같아져, 휴대폰이 바뀐 것을 모르고 기다리기만 한다.
+	 */
+	private gen = this.started;
+	/** APK 정보는 파일이 바뀔 때만 다시 읽는다(SHA-256 계산). */
+	private appCache: { readonly key: string; readonly info: IMobileAppInfo | undefined } | undefined;
+	private readonly revisions = new Map<string, number>();
+	/** 요청마다 받는 쪽이 풀 수 있는 압축. */
+	private readonly encodings = new WeakMap<http.ServerResponse, ContentEncoding>();
+	/** 읽어 둔 휴대폰 화면 파일. */
+	private readonly webFiles = new Map<string, IWebFile>();
+	private readonly waiters = new Set<IWaiter>();
+	private readonly relay: MobileRelayClient;
+
+	constructor(private readonly options: IMobileConnectCoreOptions) {
+		super();
+		this.configPath = join(options.dataDir, 'remote.json');
+		this.config = this.load();
+		this.relay = new MobileRelayClient({
+			getSettings: () => this.relaySettings(),
+			getLocalPort: () => this.listening ? this.config.port : undefined,
+			getAllowed: () => {
+				const ids = this.config.devices.map(device => device.id);
+				const ticket = this.activeTicket();
+				return ticket ? [...ids, ticket] : ids;
+			},
+			onRegistered: () => {
+				delete this.config.relay.previousSecret;
+				this.save();
+			},
+			onStateChanged: () => this.changed(),
+			log: options.log,
+		});
+		this._register(options.hub.onDidChangeSnapshot(() => {
+			this.gen++;
+			this.wake();
+		}));
+		this._register(options.hub.onDidAddReport(() => {
+			this.gen++;
+			this.wake();
+		}));
+		// AI일감 기록이 바뀌면 휴대폰의 일감 보드·흐름도 다시 받는다.
+		this._register(options.hub.onDidChangeTasks(() => {
+			this.gen++;
+			this.wake();
+		}));
+		// AI 별 남은 사용량·로그인이 바뀌면 휴대폰의 사용량 띠도 다시 받는다.
+		// 이 알림은 세션 응답마다·10분 확인마다 값이 같아도 오므로, 휴대폰에 보이는 값(받은 때는 분 단위)이 바뀐 때만 올린다 (NAS 중계 데이터량)
+		if (options.hub.onDidChangeProviders) {
+			let last = '';
+			this._register(options.hub.onDidChangeProviders(providers => {
+				const signature = JSON.stringify(providers.map(provider => ({ ...mobileProvider(provider), at: provider.limits?.at ? Math.floor(provider.limits.at / 60000) : undefined })));
+				if (signature === last) {
+					return;
+				}
+				last = signature;
+				this.gen++;
+				this.wake();
+			}));
+		}
+		this._register(options.hub.onDidSessionEntry(event => {
+			this.revisions.set(event.sessionId, (this.revisions.get(event.sessionId) ?? 0) + 1);
+			this.wake();
+		}));
+		if (this.config.enabled) {
+			this.start();
+		}
+	}
+
+	// ---- 설정 ----
+
+	private load(): IStoredConfig {
+		let raw: Partial<IStoredConfig> = {};
+		for (const path of [this.configPath, `${this.configPath}.bak`]) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(path, 'utf8'));
+				if (parsed && typeof parsed === 'object') {
+					raw = parsed;
+					break;
+				}
+			} catch {
+				// 없거나 깨졌다. 사본을 보거나 빈 설정으로 시작한다.
+			}
+		}
+		const relay: Partial<IStoredConfig['relay']> = raw.relay && typeof raw.relay === 'object' ? raw.relay : {};
+		return {
+			enabled: raw.enabled === true,
+			port: Number.isInteger(raw.port) && raw.port! > 0 && raw.port! < 65536 ? raw.port! : MOBILE_DEFAULT_PORT,
+			devices: (Array.isArray(raw.devices) ? raw.devices : []).filter(device => device && typeof device.id === 'string' && typeof device.tokenHash === 'string'),
+			relay: {
+				host: typeof relay.host === 'string' ? relay.host : '',
+				lanHost: typeof relay.lanHost === 'string' ? relay.lanHost : '',
+				port: Number.isInteger(relay.port) && relay.port! > 0 && relay.port! < 65536 ? relay.port! : RELAY_DEFAULT_PORT,
+				secret: typeof relay.secret === 'string' ? relay.secret : '',
+				previousSecret: typeof relay.previousSecret === 'string' ? relay.previousSecret : undefined,
+				enabled: relay.enabled === true,
+			},
+		};
+	}
+
+	/** 설정을 저장한다. 디스크에 닿은 뒤 돌아오고, 온전한 사본(.bak)을 하나 더 둔다. 쓰는 도중 꺼져도 둘 중 하나는 온전하다. */
+	private save(): void {
+		try {
+			fs.mkdirSync(this.options.dataDir, { recursive: true });
+			const body = JSON.stringify(this.config, undefined, '\t');
+			writeFileDurable(this.configPath, body, 0o600);
+			writeFileDurable(`${this.configPath}.bak`, body, 0o600);
+		} catch (error) {
+			this.options.log(`모바일 연결 설정 저장 실패: ${error}`);
+		}
+	}
+
+	/** NAS 중계 설정 (PC 패치 받기도 이 설정과 비밀키로 중계에 붙는다). */
+	getRelaySettings(): IRelaySettings {
+		return this.relaySettings();
+	}
+
+	/** NAS 중계 연결 상태. 연결됨이면 중계가 이 PC 를 안다(등록됨). PC 패치 받기는 그때만 중계에 붙는다. */
+	getRelayState(): { readonly connected: boolean; readonly state: string; readonly error: string | undefined } {
+		return { connected: this.relay.connected, state: this.relay.state, error: this.relay.error };
+	}
+
+	private relaySettings(): IRelaySettings {
+		const relay = this.config.relay;
+		return { host: relay.host, lanHost: relay.lanHost, port: relay.port, secret: relay.secret, previousSecret: relay.previousSecret, enabled: relay.enabled };
+	}
+
+	private changed(): void {
+		this._onDidChangeStatus.fire(this.status());
+	}
+
+	private activeTicket(): string | undefined {
+		return this.ticket && Date.now() < this.ticket.until ? this.ticket.id : undefined;
+	}
+
+	private status(): IMobileConnectStatus {
+		const now = Date.now();
+		const relay = this.config.relay;
+		return {
+			enabled: this.config.enabled,
+			running: this.listening,
+			error: this.serverError,
+			port: this.config.port,
+			addresses: this.addresses,
+			fingerprint: this.certificate?.fingerprint ?? '',
+			computer: this.options.computerName,
+			pairing: this.pairing && this.pairing.until > now
+				? { code: this.pairing.code, seconds: Math.ceil((this.pairing.until - now) / 1000), uri: this.pairing.uri, viaRelay: this.pairing.viaRelay }
+				: undefined,
+			approval: this.approval && this.approval.until > now
+				? { id: this.approval.id, device: this.approval.device, confirm: this.approval.confirm, seconds: Math.ceil((this.approval.until - now) / 1000) }
+				: undefined,
+			devices: this.config.devices.map(({ id, name, via, created, lastSeen }) => ({ id, name, via, created, lastSeen })),
+			relay: {
+				host: relay.host, lanHost: relay.lanHost, port: relay.port, enabled: relay.enabled, secret: relay.secret,
+				state: this.relay.state, error: this.relay.error, wake: this.relay.wake,
+			},
+		};
+	}
+
+	private async refreshAddresses(): Promise<void> {
+		const result: IMobileAddress[] = [];
+		const lan = await localAddress('8.8.8.8', 80);
+		if (lan) {
+			result.push({ kind: 'lan', host: lan });
+		}
+		// Tailscale 이 켜져 있으면 그 주소(100.x)도 알려 준다.
+		const tailscale = await localAddress('100.100.100.100', 53);
+		if (tailscale?.startsWith('100.') && tailscale !== lan) {
+			result.push({ kind: 'tailscale', host: tailscale });
+		}
+		if (!result.length) {
+			for (const list of Object.values(os.networkInterfaces())) {
+				for (const item of list ?? []) {
+					if (item.family === 'IPv4' && !item.internal) {
+						result.push({ kind: 'lan', host: item.address });
+					}
+				}
+			}
+		}
+		this.addresses = result;
+	}
+
+	// ---- PC 화면에서 부르는 기능 ----
+
+	async getStatus(): Promise<IMobileConnectStatus> {
+		await this.refreshAddresses();
+		return this.status();
+	}
+
+	async setEnabled(enabled: boolean): Promise<IMobileConnectStatus> {
+		this.config.enabled = enabled;
+		this.save();
+		this.retryWait = 0;
+		if (enabled) {
+			this.start();
+		} else {
+			this.stop();
+		}
+		return this.getStatus();
+	}
+
+	async setPort(port: number): Promise<IMobileConnectStatus> {
+		if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+			throw new Error('포트는 1024~65535 사이의 숫자여야 합니다.');
+		}
+		if (port !== this.config.port) {
+			this.config.port = port;
+			this.save();
+			this.retryWait = 0;
+			if (this.config.enabled) {
+				this.stop();
+				this.start();
+			}
+		}
+		return this.getStatus();
+	}
+
+	async beginPairing(): Promise<IMobileConnectStatus> {
+		if (!this.config.enabled) {
+			throw new Error('먼저 모바일 연결을 켜 주세요.');
+		}
+		if (!this.listening || !this.certificate) {
+			throw new Error(this.serverError ?? '모바일 서버가 아직 열리지 않았습니다. 잠시 뒤 다시 시도하세요.');
+		}
+		await this.refreshAddresses();
+		this.ticket = undefined; // 새 QR 을 만들면 옛 출입권은 버린다.
+		const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+		const hosts = this.addresses.map(address => address.host).join(',');
+		const name = this.options.computerName.replace(/[^A-Za-z0-9_-]/g, '');
+		let uri = `ensemble://pair?v=1&a=${hosts}&p=${this.config.port}&c=${code}&f=${this.certificate.fingerprint}&n=${name}`;
+		// NAS 중계에 연결돼 있으면 이 QR 전용 출입권(10분)을 넣어, 집 밖의 휴대폰도 중계를 거쳐 페어링하게 한다.
+		const relay = this.relaySettings();
+		let viaRelay = false;
+		if (relayUsable(relay) && this.relay.connected) {
+			const pc = relayId(relay.secret);
+			const id = `pair-${randomHex(8)}`;
+			this.ticket = { id, until: Date.now() + PAIRING_MS };
+			uri += `&rh=${relay.host}&rp=${relay.port}&rc=${pc}&rt=${id}&rk=${deviceKey(relay.secret, pc, id)}`;
+			viaRelay = true;
+		}
+		this.pairing = { code, until: Date.now() + PAIRING_MS, misses: 0, uri, viaRelay };
+		this.changed();
+		return this.status();
+	}
+
+	async cancelPairing(): Promise<IMobileConnectStatus> {
+		this.pairing = undefined;
+		this.ticket = undefined;
+		this.approval?.decide(undefined);
+		await this.settled();
+		this.changed();
+		return this.status();
+	}
+
+	async decidePairing(id: string, approve: boolean): Promise<IMobileConnectStatus> {
+		if (!this.approval || this.approval.id !== id) {
+			throw new Error('이미 끝났거나 없는 요청입니다.');
+		}
+		this.approval.decide(approve);
+		await this.settled();
+		return this.status();
+	}
+
+	/** 승인을 기다리던 페어링이 결정을 받아 마무리할 때까지 한 박자 기다린다. 그래야 돌려주는 상태에 결과가 담긴다. */
+	private settled(): Promise<void> {
+		return new Promise(resolve => setImmediate(resolve));
+	}
+
+	async revokeDevice(id: string): Promise<IMobileConnectStatus> {
+		this.config.devices = this.config.devices.filter(device => device.id !== id);
+		this.save();
+		this.changed();
+		return this.status();
+	}
+
+	async configureRelay(options: IMobileRelayOptions): Promise<IMobileConnectStatus> {
+		const relay = this.config.relay;
+		const hostOf = (value: string, label: string) => {
+			const host = value.trim();
+			if (host.length > 253 || /[/\s:]/.test(host)) {
+				throw new Error(`${label}는 도메인이나 IP만 쓰세요.`);
+			}
+			return host;
+		};
+		if (options.host !== undefined) {
+			relay.host = hostOf(options.host, 'NAS 외부 주소');
+		}
+		if (options.lanHost !== undefined) {
+			relay.lanHost = hostOf(options.lanHost, 'NAS 내부 주소');
+		}
+		if (options.port !== undefined) {
+			if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
+				throw new Error('포트는 1~65535입니다.');
+			}
+			relay.port = options.port;
+		}
+		if (options.newSecret || relay.secret.length < 32) {
+			// 바꾸기 전 비밀키를 잠시 남겨, 새로 등록할 때 옛 등록을 지우는 서명에 쓴다.
+			if (!relay.previousSecret && relay.secret.length >= 32) {
+				relay.previousSecret = relay.secret;
+			}
+			relay.secret = randomHex(32);
+		}
+		if (options.enabled !== undefined) {
+			relay.enabled = options.enabled;
+		}
+		this.save();
+		if (options.enabled || options.newSecret) {
+			this.relay.arm();
+		}
+		this.relay.restart();
+		this.changed();
+		return this.getStatus();
+	}
+
+	// ---- 서버 ----
+
+	private start(): void {
+		this.stop();
+		try {
+			this.certificate = loadOrCreateCertificate(this.options.dataDir);
+		} catch (error) {
+			this.serverError = `인증서를 만들지 못했습니다: ${(error as Error).message}`;
+			this.changed();
+			return;
+		}
+		const port = this.config.port;
+		const server = https.createServer({ cert: this.certificate.cert, key: this.certificate.key }, (request, response) => {
+			const encoding = acceptedEncoding(request.headers['accept-encoding']);
+			if (encoding) {
+				this.encodings.set(response, encoding);
+			}
+			this.respond(request, response).catch(error => {
+				const status = error instanceof RequestError ? error.status : 400;
+				this.sendJson(response, status, { error: (error as Error).message || '요청 실패' });
+			});
+		});
+		server.keepAliveTimeout = 60_000;
+		server.on('error', error => {
+			if (this.server === server) {
+				this.listening = false;
+				// 다른 프로그램(옛 앙상블 등)이 포트를 놓으면 열리도록, 간격을 늘려 가며(5초→1분) 다시 열어 본다.
+				this.retryWait = Math.min(this.retryWait ? this.retryWait * 2 : 5, 60);
+				const reason = (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? '이미 다른 프로그램이 쓰고 있습니다' : error.message;
+				this.serverError = `${port}번 포트를 열지 못했습니다: ${reason}. ${this.retryWait}초 뒤 다시 엽니다.`;
+				clearTimeout(this.retryTimer);
+				this.retryTimer = setTimeout(() => {
+					this.retryTimer = undefined;
+					if (this.config.enabled && this.server === server) {
+						this.start();
+					}
+				}, this.retryWait * 1000);
+				this.retryTimer.unref?.();
+				// 중계도 꺼짐이 아니라 서버가 열리기를 기다리는 상태로 둔다.
+				this.relay.restart();
+				this.changed();
+			}
+		});
+		server.on('tlsClientError', () => { /* 지문이 다른 접속 시도 등. 무시한다. */ });
+		server.listen(port, '0.0.0.0', () => {
+			if (this.server === server) {
+				this.listening = true;
+				this.serverError = undefined;
+				this.retryWait = 0;
+				void this.refreshAddresses().then(() => this.changed());
+				this.relay.restart();
+			}
+		});
+		this.server = server;
+		this.serverError = undefined;
+	}
+
+	private stop(): void {
+		clearTimeout(this.retryTimer);
+		this.retryTimer = undefined;
+		this.relay.stop();
+		const server = this.server;
+		this.server = undefined;
+		this.listening = false;
+		this.serverError = undefined;
+		this.pairing = undefined;
+		this.ticket = undefined;
+		this.approval?.decide(undefined);
+		if (server) {
+			server.close();
+			server.closeAllConnections();
+		}
+		this.wake(true);
+	}
+
+	private sendJson(response: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+		if (response.headersSent) {
+			response.end();
+			return;
+		}
+		const text = Buffer.from(JSON.stringify(body ?? null), 'utf8');
+		// 대화 기록·관리 화면 자료처럼 큰 것은 줄여 보낸다. NAS 중계를 거치는 휴대폰에서 받는 시간이 크게 준다.
+		const encoding = text.length >= COMPRESS_MIN ? this.encodings.get(response) : undefined;
+		const payload = encoding ? compress(text, encoding, false) : text;
+		response.writeHead(status, {
+			'Content-Type': 'application/json; charset=utf-8',
+			'Cache-Control': 'no-store',
+			'Content-Length': String(payload.length),
+			...(encoding ? { 'Content-Encoding': encoding, 'Vary': 'Accept-Encoding' } : {}),
+			...headers,
+		});
+		response.end(payload);
+	}
+
+	private readBody(request: http.IncomingMessage, limit: number): Promise<Record<string, unknown>> {
+		return new Promise((resolve, reject) => {
+			const chunks: Buffer[] = [];
+			let size = 0;
+			request.on('data', (chunk: Buffer) => {
+				size += chunk.length;
+				if (size > limit) {
+					reject(new RequestError(413, '요청이 너무 큽니다.'));
+					request.destroy();
+					return;
+				}
+				chunks.push(chunk);
+			});
+			request.on('error', () => reject(new RequestError(400, '요청을 읽지 못했습니다.')));
+			request.on('end', () => {
+				if (!size) {
+					return resolve({});
+				}
+				try {
+					const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+					resolve(value && typeof value === 'object' ? value : {});
+				} catch {
+					reject(new RequestError(400, '요청 형식이 올바르지 않습니다.'));
+				}
+			});
+		});
+	}
+
+	private tokenOf(request: http.IncomingMessage): string {
+		const authorization = request.headers.authorization;
+		if (authorization?.startsWith('Bearer ')) {
+			return authorization.slice(7).trim();
+		}
+		for (const part of (request.headers.cookie ?? '').split(';')) {
+			const trimmed = part.trim();
+			if (trimmed.startsWith('ens=')) {
+				return trimmed.slice(4);
+			}
+		}
+		return '';
+	}
+
+	private deviceFor(token: string): IStoredDevice | undefined {
+		if (token.length < 32) {
+			return undefined;
+		}
+		const wanted = Buffer.from(hashToken(token), 'hex');
+		const index = this.config.devices.findIndex(device => {
+			const have = Buffer.from(device.tokenHash, 'hex');
+			return have.length === wanted.length && crypto.timingSafeEqual(have, wanted);
+		});
+		if (index < 0) {
+			return undefined;
+		}
+		const device = this.config.devices[index];
+		if (Date.now() - device.lastSeen >= 5 * 60 * 1000) {
+			this.config.devices[index] = { ...device, lastSeen: Date.now() };
+			this.save();
+		}
+		return device;
+	}
+
+	private async respond(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+		const url = new URL(request.url ?? '/', 'https://ensemble.local');
+		const path = url.pathname;
+		const get = request.method === 'GET';
+		if (get && (path === '/' || path === '/m' || path.startsWith('/m/') || path.startsWith('/assets/'))) {
+			return this.staticFile(request, response, path);
+		}
+		if (path === '/remote/hello') {
+			// 휴대폰 앱은 이 값으로 NAS 에서 받은 화면 패치를 쓸지 PC 화면을 쓸지 고른다.
+			let web: { api: number; ui: number; hash: string } | undefined;
+			try {
+				web = mobileWebInfo(this.options.webRoot);
+			} catch {
+				// 화면 정보를 못 읽으면 앱은 PC 화면을 쓴다.
+			}
+			// 페어링한 휴대폰에는 PC 에 있는 새 휴대폰 앱(APK)도 알린다.
+			const mobileApp = this.deviceFor(this.tokenOf(request)) ? this.mobileApp() : undefined;
+			return this.sendJson(response, 200, { app: 'ensemble', version: this.options.version, mobileApi: web?.api, mobileUi: web?.ui, mobileHash: web?.hash, mobileApp });
+		}
+		// 다른 사이트가 휴대폰 브라우저를 통해 몰래 요청하지 못하게 POST 에는 전용 헤더를 요구한다.
+		if (!get && request.headers['x-ensemble'] !== '1') {
+			throw new RequestError(403, 'Forbidden');
+		}
+		// NAS 중계로 들어온 연결은 PC 안(127.0.0.1)에서 온 것으로 보인다. 페어링은 같은 Wi-Fi·Tailscale 에서만 받는다.
+		// 단, QR 출입권이 살아 있는 동안(QR 을 본 휴대폰만 중계를 통과할 수 있음)은 중계로도 페어링을 받는다.
+		const relayed = this.options.treatLoopbackAsRelayed && isLoopback(request.socket.remoteAddress);
+		if (path === '/remote/pair' && !get) {
+			if (relayed && !this.activeTicket()) {
+				throw new RequestError(403, '페어링은 같은 Wi-Fi에서 하거나, PC에서 새 QR을 만들어 스캔하세요.');
+			}
+			const result = await this.pair(await this.readBody(request, 10_000), relayed);
+			return this.sendJson(response, 200, result, { 'Set-Cookie': `ens=${result.token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000` });
+		}
+		const device = this.deviceFor(this.tokenOf(request));
+		if (!device) {
+			throw new RequestError(401, '이 기기는 연결이 해제됐거나 페어링되지 않았습니다. 앱에서 다시 페어링하세요.');
+		}
+		if (get && path === '/remote/file') {
+			return this.attachmentFile(response, url);
+		}
+		if (get && path === '/remote/report-file') {
+			return this.reportFile(request, response, url);
+		}
+		if (get && path === '/remote/question-image') {
+			return this.questionImage(request, response, url);
+		}
+		if (get && path === '/remote/entry-file') {
+			return this.entryFile(request, response, url);
+		}
+		if (get && path === '/remote/app.apk') {
+			const info = this.mobileApp();
+			if (!info || !this.options.mobileApk) {
+				throw new RequestError(404, '이 PC 에는 휴대폰 앱 파일이 없습니다.');
+			}
+			return this.sendFile(response, this.options.mobileApk, { 'Content-Type': 'application/vnd.android.package-archive', 'Cache-Control': 'no-store' });
+		}
+		if (get) {
+			throw new RequestError(404, 'Not found');
+		}
+		const body = await this.readBody(request, path === '/remote/api' ? 13_000_000 : 100_000);
+		switch (path) {
+			case '/remote/ping':
+				return this.sendJson(response, 200, { ok: true, gen: this.gen });
+			case '/remote/sessions':
+				return this.sendJson(response, 200, { sessions: await this.notifySessions(), mobileApp: this.mobileApp() });
+			// 휴대폰 앱 새 버전 배포는 이 PC 가 맡지 않는다. 앱은 NAS 중계에서 직접 받는다.
+			case '/remote/app-update':
+				return this.sendJson(response, 200, { pcVersion: '' });
+			// NAS 중계 접속 정보(이 기기 전용 키). 같은 Wi-Fi 로 붙었을 때 휴대폰이 받아 저장해 두고 밖에서 쓴다.
+			case '/remote/relay':
+				return this.sendJson(response, 200, this.phoneInfo(device.id) ?? {});
+			case '/remote/state':
+				return this.sendJson(response, 200, { gen: this.gen });
+			case '/remote/wait':
+				await this.wait(Number(body['gen']) || 0, typeof body['session'] === 'string' ? body['session'] : undefined, Number(body['rev']) || 0, response);
+				return this.sendJson(response, 200, { gen: this.gen, rev: typeof body['session'] === 'string' ? this.revisions.get(body['session']) ?? 0 : undefined });
+			case '/remote/api':
+				return this.sendJson(response, 200, await this.api(String(body['url'] ?? ''), (body['data'] ?? {}) as Record<string, unknown>));
+		}
+		throw new RequestError(404, 'Not found');
+	}
+
+	/** 휴대폰에 알려 줄 중계 접속 정보. 그 기기 전용 키만 준다 (중계 비밀키는 주지 않음). */
+	private phoneInfo(deviceId: string): object | undefined {
+		const relay = this.relaySettings();
+		if (!relayUsable(relay) || !deviceId) {
+			return undefined;
+		}
+		const pc = relayId(relay.secret);
+		return { host: relay.host, port: relay.port, pc, device: deviceId, key: deviceKey(relay.secret, pc, deviceId) };
+	}
+
+	private async pair(body: Record<string, unknown>, relayed: boolean): Promise<{ token: string; deviceId: string; computer: string; relay: object | null }> {
+		const pairing = this.pairing && this.pairing.until > Date.now() ? this.pairing : undefined;
+		if (!pairing) {
+			throw new Error('페어링 코드가 없거나 만료됐습니다. PC의 모바일 연결 화면에서 새 코드를 만드세요.');
+		}
+		const given = Buffer.from(String(body['code'] ?? '').trim().padEnd(6).slice(0, 6));
+		if (!crypto.timingSafeEqual(given, Buffer.from(pairing.code))) {
+			pairing.misses++;
+			if (pairing.misses >= 5) {
+				this.pairing = undefined;
+				this.ticket = undefined;
+				this.changed();
+				throw new Error('코드가 여러 번 틀려 페어링을 취소했습니다. PC에서 새 코드를 만드세요.');
+			}
+			throw new Error('페어링 코드가 맞지 않습니다.');
+		}
+		this.pairing = undefined;
+		this.ticket = undefined;
+		const name = String(body['device'] ?? '휴대폰').slice(0, 60) || '휴대폰';
+		// 중계로 들어온 페어링: 코드가 맞아도 PC 화면에서 허용해야 토큰을 준다 (2분 기다림).
+		if (relayed) {
+			// 휴대폰 화면에 뜬 4자리 확인 번호. PC 승인 창에도 보여, 이름을 흉내 낸 다른 기기를 구분하게 한다.
+			const confirm = String(body['confirm'] ?? '').replace(/\D/g, '').slice(0, 4);
+			if (confirm.length !== 4) {
+				this.changed();
+				throw new Error('앱을 최신 버전으로 업데이트한 뒤 다시 스캔하세요.');
+			}
+			this.approval?.decide(undefined);
+			const decision = await new Promise<boolean | undefined | 'timeout'>(resolve => {
+				const timer = setTimeout(() => resolve('timeout'), APPROVAL_MS);
+				this.approval = {
+					id: randomHex(8), device: name, confirm, until: Date.now() + APPROVAL_MS,
+					decide: value => {
+						clearTimeout(timer);
+						resolve(value);
+					},
+				};
+				this.options.log(`NAS 중계로 새 기기 페어링 요청: ${name}`);
+				this.changed();
+			});
+			this.approval = undefined;
+			this.changed();
+			if (decision === 'timeout') {
+				throw new Error('PC에서 2분 안에 허용하지 않아 취소했습니다. PC에서 새 QR을 만들어 다시 하세요.');
+			}
+			if (decision === undefined) {
+				throw new Error('페어링이 취소됐습니다.');
+			}
+			if (!decision) {
+				throw new Error('PC에서 연결을 거부했습니다.');
+			}
+		}
+		const token = randomHex(32);
+		const id = crypto.randomUUID();
+		this.config.devices.push({ id, name, via: relayed ? 'relay' : 'lan', tokenHash: hashToken(token), created: Date.now(), lastSeen: Date.now() });
+		this.save();
+		this.changed();
+		return { token, deviceId: id, computer: this.options.computerName, relay: this.phoneInfo(id) ?? null };
+	}
+
+	// ---- 변화 기다리기 ----
+
+	private wake(all = false): void {
+		for (const waiter of [...this.waiters]) {
+			if (all || waiter.gen !== this.gen || (waiter.sessionId !== undefined && (this.revisions.get(waiter.sessionId) ?? 0) !== waiter.rev)) {
+				waiter.resolve();
+			}
+		}
+	}
+
+	/** 세션 목록(gen)이나 보고 있는 세션의 대화(rev)가 바뀔 때까지, 길어도 25초까지 기다린다. */
+	private wait(gen: number, sessionId: string | undefined, rev: number, response: http.ServerResponse): Promise<void> {
+		if (gen !== this.gen || (sessionId !== undefined && (this.revisions.get(sessionId) ?? 0) !== rev)) {
+			return Promise.resolve();
+		}
+		return new Promise(resolve => {
+			const done = () => {
+				clearTimeout(timer);
+				this.waiters.delete(waiter);
+				resolve();
+			};
+			const waiter: IWaiter = { gen, sessionId, rev, resolve: done };
+			const timer = setTimeout(done, WAIT_MS);
+			this.waiters.add(waiter);
+			response.on('close', done);
+		});
+	}
+
+	// ---- 휴대폰용 자료 ----
+
+	/** PC 에 있는 휴대폰 앱 정보. 파일이나 정보 파일이 없거나, 정보 파일의 크기가 APK 와 다르면(만드는 중) 없다고 본다. */
+	mobileApp(): IMobileAppInfo | undefined {
+		const apk = this.options.mobileApk;
+		if (!apk) {
+			return undefined;
+		}
+		let stat: fs.Stats;
+		let side: fs.Stats;
+		try {
+			stat = fs.statSync(apk);
+			side = fs.statSync(`${apk}.json`);
+		} catch {
+			return undefined;
+		}
+		const key = `${stat.size}:${stat.mtimeMs}:${side.size}:${side.mtimeMs}`;
+		if (this.appCache?.key === key) {
+			return this.appCache.info;
+		}
+		let info: IMobileAppInfo | undefined;
+		try {
+			const meta = JSON.parse(fs.readFileSync(`${apk}.json`, 'utf8')) as { version?: unknown; versionCode?: unknown; size?: unknown };
+			const version = String(meta.version ?? '');
+			const versionCode = Number(meta.versionCode);
+			if (stat.isFile() && /^\d{1,5}(\.\d{1,5}){0,3}$/.test(version) && Number.isInteger(versionCode) && versionCode > 0 && meta.size === stat.size) {
+				info = { version, versionCode, size: stat.size, sha256: crypto.createHash('sha256').update(fs.readFileSync(apk)).digest('hex') };
+			}
+		} catch {
+			info = undefined;
+		}
+		this.appCache = { key, info };
+		return info;
+	}
+
+	/** 휴대폰 앱의 작업 알림이 비교하는 목록. 작업 중 → 대기는 "작업 완료", 대기 0 → 1 이상은 "답 필요", 오류가 되면 "오류"로 알린다. */
+	private async notifySessions(): Promise<object[]> {
+		const snapshot = await this.options.hub.getSnapshot();
+		return snapshot.sessions.filter(session => !session.hidden).map(session => ({
+			id: session.id,
+			name: session.name,
+			status: session.state === 'busy' ? 'working' : 'idle',
+			pending: session.pendingQuestions,
+			// 옛 휴대폰 앱은 이 값을 모른다(무시한다). status 는 옛 앱과 같게 둔다.
+			error: session.state === 'error',
+			last: session.state !== 'busy' && (session.work?.report || session.lastActivity) ? { role: 'assistant', text: session.work?.report || session.lastActivity } : undefined,
+		}));
+	}
+
+	private mobileEntry(sessionId: string, entry: SessionEntry): object {
+		if (entry.type === 'tool') {
+			return { ...entry, input: clip(entry.input), output: clip(entry.output) };
+		}
+		if (entry.type === 'question') {
+			return mobileQuestion(sessionId, entry);
+		}
+		if (entry.type === 'assistant' && entry.text.includes('![')) {
+			// 그림 선택지 같은 이미지 표기에는 PC 경로가 들어 있다. 그림은 질문 카드에서 보이므로 글에서는 이름만 남긴다.
+			return { ...entry, text: withoutImageMarkdown(entry.text) };
+		}
+		if (entry.type === 'user' && entry.attachments?.length) {
+			// 휴대폰에는 PC 의 파일 경로를 보내지 않는다. 이 세션의 첨부 폴더에 있는 파일만 받을 주소를 준다.
+			const dir = join(this.options.attachmentsDir, sessionId).toLowerCase();
+			return {
+				...entry,
+				attachments: entry.attachments.map(attachment => {
+					const inside = !!attachment.path && attachment.path.toLowerCase().startsWith(dir);
+					return { name: attachment.name, mimeType: attachment.mimeType, url: inside ? `/remote/file?session=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(basename(attachment.path!))}` : undefined };
+				}),
+			};
+		}
+		return entry;
+	}
+
+	/** 에이전트 답에 나온 PC 파일을 휴대폰에서 보고 틀 수 있게 받을 주소를 붙인다. 없는 파일은 뺀다. */
+	private async mobileEntryWithFiles(sessionId: string, entry: SessionEntry): Promise<object> {
+		const base = this.mobileEntry(sessionId, entry);
+		if (entry.type !== 'assistant' || entry.streaming || !entry.text) {
+			return base;
+		}
+		const paths = chatFilePaths(entry.text);
+		if (!paths.length) {
+			return base;
+		}
+		const files = (await Promise.all(paths.map(async (path, index) => {
+			const stat = await fs.promises.stat(path).catch(() => undefined);
+			if (!stat?.isFile()) {
+				return undefined;
+			}
+			const mtime = Math.round(stat.mtimeMs);
+			return {
+				name: basename(path), kind: reportFileKind(path), size: stat.size, mtime,
+				url: `/remote/entry-file?session=${encodeURIComponent(sessionId)}&entry=${encodeURIComponent(entry.id)}&i=${index}&v=${mtime.toString(36)}`,
+			};
+		}))).filter(file => !!file);
+		return files.length ? { ...base, files } : base;
+	}
+
+	/** 휴대폰에 보낼 세션 요약. 작업 폴더 같은 PC 경로는 보내지 않는다. */
+	private mobileSession(session: ISessionHubSession, names?: ReadonlyMap<string, string>): object {
+		return {
+			id: session.id, kind: session.kind, name: session.name, groupId: session.groupId, order: session.order, state: session.state,
+			pendingQuestions: session.pendingQuestions, lastActivity: session.lastActivity, lastActivityAt: session.lastActivityAt,
+			issueKey: session.issueKey, errorMessage: session.errorMessage, turnStartedAt: session.turnStartedAt,
+			model: session.model, effort: session.effort, permissionMode: session.permissionMode, autoCompact: session.autoCompact,
+			pendingSettings: session.pendingSettings, contextWindow: session.usage?.contextWindow,
+			contextPercent: session.usage?.contextTokens && session.usage.contextWindow ? Math.round(session.usage.contextTokens / session.usage.contextWindow * 100) : undefined,
+			work: describeWork(session.work),
+			keepAwake: session.keepAwake, baseName: session.baseName, origin: session.origin,
+			helperOf: session.helperOf, helperOfName: session.helperOf ? names?.get(session.helperOf) : undefined, helperTask: session.helperTask,
+			stalled: session.stalled, limitResumeAt: session.limitResumeAt,
+		};
+	}
+
+	/** AI 별 남은 사용량 (휴대폰에 보이는 값만). 못 읽으면 undefined. */
+	private async mobileProviders(): Promise<IMobileProvider[] | undefined> {
+		const hub = this.options.hub;
+		return hub.getProviders ? hub.getProviders().then(list => list.map(mobileProvider)).catch(() => undefined) : undefined;
+	}
+
+	/** 관리 화면 한 장에 필요한 것: 세션별 지금 하는 일, 답을 기다리는 질문, 최근 보고, AI 별 사용량. */
+	private async overview(): Promise<object> {
+		const hub = this.options.hub;
+		// 번호는 자료를 모으기 전에 읽는다. 모으는 사이에 바뀌면 휴대폰이 옛 번호를 들고 바로 다시 받는다.
+		const gen = this.gen;
+		const [snapshot, questions, reports] = await Promise.all([hub.getSnapshot(), hub.getPendingQuestions(), hub.getReports(OVERVIEW_REPORTS)]);
+		const sessions = snapshot.sessions.filter(session => !session.hidden);
+		const names = new Map(snapshot.sessions.map(session => [session.id, session.name]));
+		return {
+			computer: this.options.computerName,
+			version: this.options.version,
+			// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다).
+			pc: await this.pcStatus(),
+			// AI 별 남은 사용량 (관리 화면 머리의 사용량 띠·메뉴). 휴대폰 화면은 이 overview 로 관리 화면을 그린다. 못 읽으면 빼고 보낸다
+			providers: await this.mobileProviders(),
+			started: this.started,
+			gen,
+			groups: snapshot.groups,
+			idleCleanupMs: snapshot.idleCleanupMs,
+			sessions: sessions.map(session => this.mobileSession(session, names)),
+			external: snapshot.bus.externalSessions.map(session => ({
+				id: session.id, name: session.name, kind: session.kind, state: session.state, work: session.work ? { task: session.work.task, steps: session.work.steps, at: session.work.at } : undefined,
+			})),
+			questions: questions.map(question => ({
+				sessionId: question.sessionId,
+				sessionName: question.sessionName,
+				kind: question.kind,
+				entry: mobileQuestion(question.sessionId, question.entry),
+			})),
+			reports: reports.map(mobileReport),
+		};
+	}
+
+	/**
+	 * 일감 하나의 흐름: 사건, PC 흐름 그래프와 같은 배치(줄·칸), 작업마다 걸린 시간과 참여한 에이전트.
+	 * 배치와 시간 계산은 PC 와 같은 코드(common/taskFlow)로 해서 휴대폰과 PC 가 같은 그림을 보인다.
+	 */
+	private async taskFlow(issueKey: string): Promise<object> {
+		const hub = this.options.hub;
+		const gen = this.gen;
+		const [tasks, events, snapshot] = await Promise.all([hub.getTasks(), hub.getTaskEvents(issueKey), hub.getSnapshot()]);
+		const task = tasks.find(candidate => candidate.issueKey === issueKey);
+		if (!task && !events.length) {
+			throw new RequestError(404, '일감을 찾지 못했습니다.');
+		}
+		const sessions = new Map(snapshot.sessions.map(session => [session.id, session]));
+		const layout = layoutTaskFlow(events);
+		const work = measureTaskWork(events, task?.status ?? 'unknown');
+		// 세션 이름: 지금 이름이 있으면 그것, 없으면 기록에 남은 이름.
+		const names = new Map<string, string>();
+		for (const lane of layout.lanes) {
+			const name = sessions.get(lane.id)?.name ?? lane.name;
+			if (name) {
+				names.set(lane.id, name);
+			}
+		}
+		for (const event of events) {
+			for (const id of [event.sessionId, event.fromSessionId, event.toSessionId]) {
+				const name = id && !names.has(id) ? sessions.get(id)?.name ?? (id === event.sessionId ? event.sessionName : undefined) : undefined;
+				if (id && name) {
+					names.set(id, name);
+				}
+			}
+		}
+		return {
+			gen,
+			task: task ? mobileTask(task, sessions) : undefined,
+			events: events.map(mobileTaskEvent),
+			flow: {
+				rows: layout.rows,
+				columns: layout.columns,
+				nodes: layout.nodes.map(node => ({ id: node.event.id, lane: node.lane, row: node.row, column: node.column, actor: node.actor })),
+				edges: layout.edges,
+				lanes: layout.lanes,
+			},
+			work: {
+				units: work.units,
+				stepMs: Object.fromEntries(work.stepMs),
+				effort: work.effort,
+			},
+			names: Object.fromEntries(names),
+		};
+	}
+
+	/** PC 앙상블 업데이트 상태가 바뀌었다(새 버전을 받음·적용 중 등). 휴대폰이 스냅숏을 다시 받게 한다. */
+	pcChanged(): void {
+		this.gen++;
+		this.wake();
+	}
+
+	private pcControl(): IMobilePcControl {
+		if (!this.options.pc) {
+			throw new RequestError(404, '이 PC 앙상블은 휴대폰에서 업데이트할 수 없습니다.');
+		}
+		return this.options.pc;
+	}
+
+	/** 휴대폰에 보일 PC 앙상블 업데이트 상태. 못 읽으면 스냅숏에서는 빼고, 메뉴(required)에서는 오류로 알린다. */
+	private async pcStatus(required = false): Promise<IPcUpdateStatus | undefined> {
+		if (!this.options.pc && !required) {
+			return undefined;
+		}
+		try {
+			return await this.pcControl().getStatus();
+		} catch (error) {
+			if (required) {
+				throw error;
+			}
+			return undefined;
+		}
+	}
+
+	/**
+	 * 휴대폰이 고른 새 세션의 모델·생각 깊이·권한. 그 에이전트가 보여 준 목록(또는 기본값)에 있는 값만 받는다. 빈 값은 기본값.
+	 */
+	private async newSessionSettings(kind: SessionKind, data: Record<string, unknown>): Promise<IDispatchSettings> {
+		const pick = (key: string) => typeof data[key] === 'string' ? (data[key] as string).trim() : '';
+		const model = pick('model');
+		const effort = pick('effort');
+		const permissionMode = pick('permissionMode');
+		if (!model && !effort && !permissionMode) {
+			return {};
+		}
+		const options = await this.options.hub.getProviderOptions(kind);
+		const known = (choices: readonly IChoice[], id: string, fallback: string | undefined) => id === fallback || choices.some(choice => choice.id === id && !choice.disabled);
+		if (model && !known(options.models, model, options.defaultModel)) {
+			throw new RequestError(400, `고를 수 없는 모델입니다: ${model}`);
+		}
+		if (effort && !known(options.efforts, effort, options.defaultEffort)) {
+			throw new RequestError(400, `고를 수 없는 생각 깊이입니다: ${effort}`);
+		}
+		if (permissionMode && !known(options.permissionModes, permissionMode, options.defaultPermissionMode)) {
+			throw new RequestError(400, `고를 수 없는 권한입니다: ${permissionMode}`);
+		}
+		return { model: model || undefined, effort: effort || undefined, permissionMode: permissionMode || undefined };
+	}
+
+	private async api(target: string, data: Record<string, unknown>): Promise<unknown> {
+		const hub = this.options.hub;
+		const text = (key: string) => typeof data[key] === 'string' ? data[key] as string : '';
+		switch (target) {
+			case '/api/snapshot': {
+				const gen = this.gen;
+				const snapshot = await hub.getSnapshot();
+				const names = new Map(snapshot.sessions.map(session => [session.id, session.name]));
+				return {
+					computer: this.options.computerName,
+					version: this.options.version,
+					// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다).
+					pc: await this.pcStatus(),
+					// AI 별 남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 못 읽으면 빼고 보낸다
+					providers: await this.mobileProviders(),
+					gen,
+					groups: snapshot.groups,
+					sessions: snapshot.sessions.filter(session => !session.hidden).map(session => this.mobileSession(session, names)),
+				};
+			}
+			case '/api/pc-update':
+				return this.pcStatus(true);
+			case '/api/pc-update/check':
+				return this.pcControl().check();
+			case '/api/pc-update/apply':
+				return this.pcControl().apply();
+			case '/api/pc-restart':
+				this.pcControl().restart();
+				return { ok: true };
+			case '/api/dispatch-plan':
+				return hub.planDispatch(text('text').slice(0, 20000));
+			case '/api/dispatch':
+				if (!text('text').trim()) {
+					throw new RequestError(400, '보낼 지시가 비어 있습니다.');
+				}
+				// 새 세션 설정은 지시에서 말한 AI(코덱스로 → Codex)의 목록으로 확인한다.
+				return hub.dispatch(text('text').slice(0, 20000), text('sessionId') || undefined, text('sessionId') ? undefined
+					: await this.newSessionSettings(requestedKind(text('text')) === 'codex' ? SessionKind.Codex : SessionKind.Claude, data),
+					phoneAttachments(data['attachments']));
+			case '/api/hurry':
+				await hub.hurry(text('sessionId'));
+				return { ok: true };
+			case '/api/resume-stalled':
+				// 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류)을 모두 깨워 이어서 하게 한다.
+				return hub.resumeStalled();
+			case '/api/delete-session': {
+				// 세션을 지운다. deleteHistory 를 보냈을 때만 대화 기록·첨부 파일까지 지우고, 아니면 PC 에 남긴다.
+				const sessionId = text('sessionId');
+				if (!(await hub.getSnapshot()).sessions.some(session => session.id === sessionId)) {
+					throw new RequestError(404, '세션을 찾지 못했습니다. 이미 지웠을 수 있습니다.');
+				}
+				await hub.deleteSession(sessionId, data['deleteHistory'] === true);
+				return { ok: true };
+			}
+			case '/api/delete-task':
+				if (!text('issueKey').trim()) {
+					throw new RequestError(400, '지울 일감을 고르세요.');
+				}
+				await hub.deleteTask(text('issueKey'));
+				return { ok: true };
+			case '/api/ask-now':
+				if (!text('entryId') && !text('text').trim()) {
+					throw new RequestError(400, '보낼 메시지가 비어 있습니다.');
+				}
+				if (!(await hub.getSnapshot()).sessions.some(session => session.id === text('sessionId'))) {
+					throw new RequestError(404, '세션을 찾지 못했습니다.');
+				}
+				// 답은 대화에 바로 이어서 오므로 기다리지 않는다.
+				// entryId 가 있으면 작업 중에 이미 보낸(아직 읽지 않은) 그 메시지에 바로 답한다.
+				hub.askNow(text('sessionId'), text('text').slice(0, 20000), text('entryId') || undefined).catch(() => { /* 대화에 실패가 남는다 */ });
+				return { ok: true };
+			case '/api/keep-awake':
+				await hub.updateSession(text('sessionId'), { keepAwake: data['on'] === true });
+				return { ok: true };
+			case '/api/idle-cleanup':
+				await hub.setIdleCleanup(Math.max(0, Number(data['ms']) || 0));
+				return { ok: true };
+			case '/api/overview':
+				return this.overview();
+			case '/api/reports':
+				return { reports: (await hub.getReports(Math.min(Math.max(Number(data['limit']) || 100, 1), 300))).map(mobileReport) };
+			case '/api/report': {
+				const report = await hub.getReport(text('id'));
+				if (!report) {
+					throw new RequestError(404, '보고를 찾지 못했습니다. 오래된 보고는 지워집니다.');
+				}
+				return { ...mobileReport(report), body: report.body };
+			}
+			case '/api/broadcast': {
+				const ids = (Array.isArray(data['sessionIds']) ? data['sessionIds'] : []).filter((id): id is string => typeof id === 'string').slice(0, 256);
+				return hub.broadcast(ids, text('text').slice(0, 20000), phoneAttachments(data['attachments']));
+			}
+			case '/api/history': {
+				const sessionId = text('sessionId');
+				// 번호는 기록을 읽기 전에 읽는다. 읽는 사이에 바뀌면 휴대폰이 바로 다시 받는다.
+				const rev = this.revisions.get(sessionId) ?? 0;
+				const entries = await hub.getHistory(sessionId);
+				const limit = Math.min(Math.max(Number(data['limit']) || HISTORY_LIMIT, 20), 1000);
+				return {
+					rev,
+					total: entries.length,
+					entries: await Promise.all(entries.slice(-limit).map(entry => this.mobileEntryWithFiles(sessionId, entry))),
+				};
+			}
+			case '/api/send': {
+				await hub.sendMessage(text('sessionId'), text('text'), phoneAttachments(data['attachments']));
+				return { ok: true };
+			}
+			case '/api/answer':
+				await hub.answerQuestion(text('sessionId'), text('questionId'), text('answer'));
+				return { ok: true };
+			case '/api/interrupt':
+				await hub.interrupt(text('sessionId'), data['thenRead'] === true);
+				return { ok: true };
+			case '/api/tasks': {
+				const gen = this.gen;
+				const [tasks, snapshot] = await Promise.all([hub.getTasks(), hub.getSnapshot()]);
+				const sessions = new Map(snapshot.sessions.map(session => [session.id, session]));
+				return { gen, tasks: tasks.map(task => mobileTask(task, sessions)) };
+			}
+			case '/api/task':
+				return this.taskFlow(text('issueKey'));
+			case '/api/kinds': {
+				const kinds = await Promise.all([SessionKind.Claude, SessionKind.Codex].map(kind => hub.getProviderOptions(kind)));
+				return { kinds: kinds.map(kind => ({ id: kind.kind, label: kind.label, available: kind.available, reason: kind.unavailableReason })) };
+			}
+			case '/api/options': {
+				// 대화 화면의 설정 고르기: 모델·생각 깊이·권한 목록.
+				const kind = [SessionKind.Claude, SessionKind.Codex].find(candidate => candidate === data['kind']);
+				if (!kind) {
+					throw new Error('에이전트 종류가 올바르지 않습니다.');
+				}
+				const options = await hub.getProviderOptions(kind);
+				const choice = (item: IChoice) => ({ id: item.id, label: item.label, description: item.description, disabled: item.disabled });
+				return {
+					kind, models: options.models.map(choice), efforts: options.efforts.map(choice), permissionModes: options.permissionModes.map(choice),
+					modelEfforts: options.modelEfforts, fallbackModel: options.fallbackModel ? choice(options.fallbackModel) : undefined, modelNotice: options.modelNotice,
+					// 새 세션 화면이 처음 보이는 값.
+					defaultModel: options.defaultModel, defaultEffort: options.defaultEffort, defaultPermissionMode: options.defaultPermissionMode,
+				};
+			}
+			case '/api/settings': {
+				// 모델·생각 깊이·권한·자동 압축 바꾸기. 하던 일에 바로 적용되지 못한 것은 pending 으로 알린다.
+				const change: { -readonly [K in keyof IUpdateSessionOptions]: IUpdateSessionOptions[K] } = {};
+				if ('model' in data) {
+					change.model = text('model') || null;
+				}
+				if ('effort' in data) {
+					change.effort = text('effort') || null;
+				}
+				if (text('permissionMode')) {
+					change.permissionMode = text('permissionMode');
+				}
+				if ('autoCompact' in data) {
+					const value = data['autoCompact'];
+					if (value !== null && (typeof value !== 'number' || !Number.isInteger(value) || (value !== 0 && value < 100_000))) {
+						throw new Error('자동 압축 값이 올바르지 않습니다.');
+					}
+					change.autoCompact = value as number | null;
+				}
+				return hub.updateSession(text('sessionId'), change);
+			}
+			case '/api/create': {
+				const kind = [SessionKind.Claude, SessionKind.Codex].find(candidate => candidate === data['kind']);
+				if (!kind) {
+					throw new Error('에이전트 종류가 올바르지 않습니다.');
+				}
+				// 휴대폰에서는 PC 폴더를 고르지 않는다. 세션 전용 폴더에서 시작한다.
+				const session = await hub.createSession({ kind, name: text('name').slice(0, 80) || undefined, ...await this.newSessionSettings(kind, data) });
+				if (text('firstMessage').trim()) {
+					await hub.sendMessage(session.id, text('firstMessage'), []);
+				}
+				return { id: session.id };
+			}
+		}
+		throw new Error(`휴대폰에서는 쓸 수 없는 기능입니다: ${target}`);
+	}
+
+	// ---- 파일 ----
+
+	/**
+	 * 휴대폰 화면 파일. 처음 한 번 읽고 줄여 두었다가 그대로 보낸다(앱 화면 약 260KB → 약 60KB).
+	 * 바뀌지 않았으면(ETag) 다시 보내지 않는다.
+	 */
+	private staticFile(request: http.IncomingMessage, response: http.ServerResponse, path: string): void {
+		const name = path === '/' || path === '/m' || path === '/m/' ? 'index.html' : path.replace(/^\/(m|assets)\//, '');
+		if (!WEB_FILE.test(name)) {
+			throw new RequestError(404, 'Not found');
+		}
+		const file = this.webFile(join(this.options.webRoot, name));
+		const headers: Record<string, string> = {
+			'Cache-Control': 'no-cache',
+			'ETag': file.etag,
+			'Content-Security-Policy': `default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+			'X-Content-Type-Options': 'nosniff',
+			'Referrer-Policy': 'no-referrer',
+		};
+		const extension = extname(name).toLowerCase();
+		if (COMPRESSIBLE.has(extension)) {
+			headers['Vary'] = 'Accept-Encoding';
+		}
+		if (request.headers['if-none-match'] === file.etag) {
+			response.writeHead(304, headers);
+			response.end();
+			return;
+		}
+		const encoding = COMPRESSIBLE.has(extension) && file.raw.length >= COMPRESS_MIN ? this.encodings.get(response) : undefined;
+		let body = file.raw;
+		if (encoding) {
+			body = file.packed.get(encoding) ?? compress(file.raw, encoding, true);
+			file.packed.set(encoding, body);
+			headers['Content-Encoding'] = encoding;
+		}
+		response.writeHead(200, { 'Content-Type': MIME[extension] ?? 'application/octet-stream', 'Content-Length': String(body.length), ...headers });
+		response.end(body);
+	}
+
+	private webFile(path: string): IWebFile {
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(path);
+		} catch {
+			throw new RequestError(404, 'Not found');
+		}
+		if (!stat.isFile()) {
+			throw new RequestError(404, 'Not found');
+		}
+		const known = this.webFiles.get(path);
+		if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs) {
+			return known;
+		}
+		const raw = fs.readFileSync(path);
+		const file: IWebFile = { size: stat.size, mtimeMs: stat.mtimeMs, raw, etag: `"${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 20)}"`, packed: new Map() };
+		this.webFiles.set(path, file);
+		return file;
+	}
+
+	private attachmentFile(response: http.ServerResponse, url: URL): void {
+		const session = url.searchParams.get('session') ?? '';
+		const name = url.searchParams.get('name') ?? '';
+		if (!/^[A-Za-z0-9_-]{1,80}$/.test(session) || !name || name !== basename(name) || name.startsWith('.')) {
+			throw new RequestError(404, 'Not found');
+		}
+		this.sendFile(response, join(this.options.attachmentsDir, session, name), { 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+	}
+
+	/**
+	 * 보고에 딸린 원본 파일을 그대로 보낸다 (복사본을 만들지 않는다). 보고에 적힌 파일만 내주고, 경로를 직접 받지 않는다.
+	 * 영상을 넘겨 보기 위해 일부 구간(Range) 요청을 받는다.
+	 */
+	private async reportFile(request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<void> {
+		const reportId = url.searchParams.get('report') ?? '';
+		const index = Number(url.searchParams.get('i'));
+		if (!/^[\w-]{1,80}$/.test(reportId) || !Number.isInteger(index) || index < 0) {
+			throw new RequestError(404, 'Not found');
+		}
+		const file = (await this.options.hub.getReport(reportId))?.files?.[index];
+		if (!file) {
+			throw new RequestError(404, '보고에 그런 파일이 없습니다.');
+		}
+		return this.sendOriginal(request, response, file.path);
+	}
+
+	/** 에이전트 답에 나온 PC 파일(영상 등)을 원본 그대로 보낸다. 그 답에 적힌 파일만 내준다. */
+	private async entryFile(request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<void> {
+		const sessionId = url.searchParams.get('session') ?? '';
+		const entryId = url.searchParams.get('entry') ?? '';
+		const index = Number(url.searchParams.get('i'));
+		if (!/^[\w-]{1,80}$/.test(sessionId) || !/^[\w-]{1,80}$/.test(entryId) || !Number.isInteger(index) || index < 0) {
+			throw new RequestError(404, 'Not found');
+		}
+		const history = await this.options.hub.getHistory(sessionId).catch(() => [] as SessionEntry[]);
+		const entry = history.find(candidate => candidate.id === entryId);
+		const path = entry?.type === 'assistant' ? chatFilePaths(entry.text)[index] : undefined;
+		if (!path) {
+			throw new RequestError(404, '대화에 그런 파일이 없습니다.');
+		}
+		return this.sendOriginal(request, response, path);
+	}
+
+	/** 질문 선택지에 딸린 이미지(화면 시안 등)를 원본 그대로 보낸다. 그 질문에 적힌 이미지만 내준다. */
+	private async questionImage(request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<void> {
+		const sessionId = url.searchParams.get('session') ?? '';
+		const questionId = url.searchParams.get('q') ?? '';
+		const index = Number(url.searchParams.get('i'));
+		if (!/^[\w-]{1,80}$/.test(sessionId) || !/^[\w-]{1,80}$/.test(questionId) || !Number.isInteger(index) || index < 0) {
+			throw new RequestError(404, 'Not found');
+		}
+		const history = await this.options.hub.getHistory(sessionId).catch(() => [] as SessionEntry[]);
+		const entry = history.find(candidate => candidate.id === questionId);
+		const image = entry?.type === 'question' ? entry.options[index]?.image : undefined;
+		if (!isLocalImage(image)) {
+			throw new RequestError(404, '질문에 그런 이미지가 없습니다.');
+		}
+		return this.sendOriginal(request, response, image);
+	}
+
+	/** PC 의 원본 파일을 보낸다. 넘겨 보기 위해 일부 구간(Range) 요청과 바뀌지 않았는지 묻는 요청(ETag)을 받는다. */
+	private async sendOriginal(request: http.IncomingMessage, response: http.ServerResponse, path: string): Promise<void> {
+		let stat: fs.Stats;
+		try {
+			stat = await fs.promises.stat(path);
+		} catch {
+			throw new RequestError(404, '원본 파일이 없습니다. 옮겨졌거나 지워졌을 수 있습니다.');
+		}
+		if (!stat.isFile()) {
+			throw new RequestError(404, '원본 파일이 없습니다.');
+		}
+		const etag = `"${stat.size.toString(36)}-${Math.round(stat.mtimeMs).toString(36)}"`;
+		const headers: Record<string, string> = {
+			'Content-Type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream',
+			'Accept-Ranges': 'bytes',
+			'ETag': etag,
+			'Cache-Control': 'private, max-age=86400',
+			'X-Content-Type-Options': 'nosniff',
+			// 보고서 HTML·SVG 를 바로 열어도 스크립트는 돌지 않게 한다.
+			'Content-Security-Policy': `sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; media-src 'self'`,
+		};
+		if (request.headers['if-none-match'] === etag) {
+			response.writeHead(304, headers);
+			response.end();
+			return;
+		}
+		const range = /^bytes=(?<first>\d*)-(?<last>\d*)$/.exec(String(request.headers.range ?? '').trim())?.groups;
+		if (range && (range.first || range.last)) {
+			let start: number;
+			let end: number;
+			if (range.first) {
+				start = Number(range.first);
+				end = range.last ? Math.min(Number(range.last), stat.size - 1) : stat.size - 1;
+			} else {
+				start = Math.max(0, stat.size - Number(range.last));
+				end = stat.size - 1;
+			}
+			if (start > end || start >= stat.size) {
+				response.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+				response.end();
+				return;
+			}
+			response.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': String(end - start + 1) });
+			fs.createReadStream(path, { start, end }).on('error', () => response.destroy()).pipe(response);
+			return;
+		}
+		response.writeHead(200, { ...headers, 'Content-Length': String(stat.size) });
+		fs.createReadStream(path).on('error', () => response.destroy()).pipe(response);
+	}
+
+	private sendFile(response: http.ServerResponse, path: string, headers: Record<string, string>): void {
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(path);
+		} catch {
+			throw new RequestError(404, 'Not found');
+		}
+		if (!stat.isFile()) {
+			throw new RequestError(404, 'Not found');
+		}
+		response.writeHead(200, { 'Content-Type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'Content-Length': String(stat.size), ...headers });
+		fs.createReadStream(path).on('error', () => response.destroy()).pipe(response);
+	}
+
+	override dispose(): void {
+		this.stop();
+		super.dispose();
+	}
+}

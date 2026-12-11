@@ -1,0 +1,1162 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { ChildProcess, spawn } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import { Emitter, Event } from '../../../base/common/event.js';
+import { Disposable } from '../../../base/common/lifecycle.js';
+import { basename, delimiter, dirname, join } from '../../../base/common/path.js';
+import { isWindows } from '../../../base/common/platform.js';
+import { IProviderLimits, ISessionAttachment, ISessionUsage, SessionKind } from '../common/sessionHub.js';
+import { isWorkStatusTool, IWorkStep, parseCodexTodos, parseWorkStatus } from '../common/sessionWork.js';
+import { claudeLimits, codexContext, codexLimits, findCodexRollout, readCodexTokenCount } from './providerStatus.js';
+
+// 에이전트 CLI(Claude, Codex)를 자식 프로세스로 돌리고, 출력 스트림을 공통 사건으로 바꾼다.
+
+export type AgentEvent =
+	| { readonly type: 'init'; readonly providerSessionId: string; readonly model?: string; readonly slashCommands?: readonly string[] }
+	| { readonly type: 'turn-start' }
+	| { readonly type: 'text-start'; readonly id: string; readonly thinking: boolean }
+	| { readonly type: 'text-delta'; readonly id: string; readonly delta: string }
+	| { readonly type: 'text-end'; readonly id: string; readonly text: string; readonly thinking: boolean }
+	| { readonly type: 'tool-start'; readonly id: string; readonly name: string; readonly title: string; readonly input?: string; readonly rawInput?: unknown }
+	| { readonly type: 'tool-end'; readonly id: string; readonly output?: string; readonly error: boolean }
+	| { readonly type: 'permission'; readonly id: string; readonly toolName: string; readonly title: string; readonly detail: string; readonly input: unknown }
+	| { readonly type: 'usage'; readonly usage: ISessionUsage }
+	/** 공급자가 알려 준 남은 사용량. */
+	| { readonly type: 'limits'; readonly limits: IProviderLimits }
+	/** 에이전트가 세운 할 일 목록 (Codex 의 계획). */
+	| { readonly type: 'plan'; readonly steps: readonly IWorkStep[] }
+	| { readonly type: 'notice'; readonly level: 'info' | 'warning' | 'error'; readonly text: string }
+	| { readonly type: 'turn-end'; readonly ok: boolean; readonly durationMs: number; readonly text?: string; readonly error?: string }
+	| { readonly type: 'exit'; readonly code: number | null; readonly error?: string };
+
+export interface IAgentProcess {
+	readonly onEvent: Event<AgentEvent>;
+	/** 프로세스가 살아 있는지. 대기 중이어도 true 다. */
+	readonly alive: boolean;
+	readonly pid: number | undefined;
+	/** 사용자 메시지를 보내 한 차례 작업을 시작한다. */
+	send(text: string, attachments: readonly ISessionAttachment[]): void;
+	interrupt(): void;
+	answerPermission(id: string, allow: boolean, updatedInput?: unknown, message?: string): void;
+	/** 돌고 있는 프로세스의 권한 설정을 바로 바꾼다 (되는 에이전트만). 받아들였으면 true. 아니면 다음에 프로세스를 다시 띄울 때 적용된다. */
+	setPermissionMode?(mode: string): Promise<boolean>;
+	/** 돌고 있는 프로세스의 모델을 바로 바꾼다 (되는 에이전트만). undefined 면 기본 모델. 받아들였으면 true. */
+	setModel?(model: string | undefined): Promise<boolean>;
+	/** 돌고 있는 프로세스의 생각 깊이를 바로 바꾼다 (되는 에이전트만). */
+	setEffort?(effort: string | undefined): Promise<boolean>;
+	/** 돌고 있는 프로세스의 자동 압축 설정을 바로 바꾼다 (되는 에이전트만). 0 이면 끔, undefined 면 기본. */
+	setAutoCompact?(window: number | undefined): Promise<boolean>;
+	/** 프로세스를 끝낸다. 대화는 공급자 쪽에 남아 있어 나중에 재개할 수 있다. */
+	stop(): void;
+	dispose(): void;
+}
+
+export interface IAgentProcessOptions {
+	readonly kind: SessionKind;
+	readonly sessionId: string;
+	readonly name: string;
+	readonly cwd: string;
+	readonly model: string | undefined;
+	readonly effort: string | undefined;
+	readonly permissionMode: string;
+	/** 자동 압축 창(토큰). 0 이면 끔, 없으면 CLI 기본. */
+	readonly autoCompact?: number;
+	readonly providerSessionId: string | undefined;
+	/** 모든 에이전트에게 주는 공통 지시 (질문 규약 등). */
+	readonly instructions: string;
+	/** 에이전트에 넘길 추가 환경 변수. */
+	readonly env: Record<string, string>;
+	/** session-chat MCP 서버 실행 정보. 없으면 주입하지 않는다. */
+	readonly busServer: { readonly nodePath: string; readonly script: string; readonly asElectronNode: boolean } | undefined;
+	/** 이 세션 전용 임시 파일 폴더 (MCP 설정, 첨부 이미지). */
+	readonly scratchDir: string;
+}
+
+export type AgentProcessFactory = (options: IAgentProcessOptions) => IAgentProcess;
+
+// ---- 실행 파일 찾기와 환경 ----
+
+const commandCache = new Map<string, Promise<string | undefined>>();
+
+/** PATH 에서 실행 파일을 찾는다. Windows 에서는 .exe, .cmd, .bat 순으로 본다. */
+export function resolveCommand(name: string): Promise<string | undefined> {
+	let pending = commandCache.get(name);
+	if (!pending) {
+		pending = (async () => {
+			const extensions = isWindows ? ['.exe', '.cmd', '.bat', ''] : [''];
+			for (const dir of (process.env['PATH'] ?? '').split(delimiter)) {
+				if (!dir) {
+					continue;
+				}
+				for (const extension of extensions) {
+					const candidate = join(dir, name + extension);
+					try {
+						const stat = await fs.promises.stat(candidate);
+						if (stat.isFile()) {
+							return candidate;
+						}
+					} catch {
+						// 다음 후보를 본다.
+					}
+				}
+			}
+			return undefined;
+		})();
+		commandCache.set(name, pending);
+		pending.then(found => {
+			if (!found) {
+				commandCache.delete(name); // 나중에 설치할 수 있으니 실패는 기억하지 않는다.
+			}
+		});
+	}
+	return pending;
+}
+
+/** 에이전트에게 넘길 환경. 편집기 내부용 변수와 중첩 실행 표시는 뺀다. */
+export function createAgentEnvironment(extra: Record<string, string>): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (/^(ELECTRON_|VSCODE_)/.test(key) || key === 'CLAUDECODE' || key === 'CLAUDE_CODE_ENTRYPOINT' || key === 'CLAUDE_CODE_SSE_PORT' || key === 'NODE_ENV') {
+			continue;
+		}
+		env[key] = value;
+	}
+	return { ...env, ...extra };
+}
+
+/** 실제로 띄울 프로그램과 인수. */
+interface ICliLaunch {
+	readonly file: string;
+	readonly args: readonly string[];
+	/** cmd.exe 를 거친다 (인수를 이미 cmd 에 맞게 감쌌다). */
+	readonly viaCmd: boolean;
+}
+
+const shimCache = new Map<string, Promise<{ readonly node: string; readonly script: string } | undefined>>();
+
+async function isFile(path: string): Promise<boolean> {
+	try {
+		return (await fs.promises.stat(path)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * npm·pnpm 이 만든 .cmd 실행 파일(cmd-shim)이 부르는 JS 파일과 node 를 찾는다.
+ * cmd.exe 는 여러 줄 인수를 넘기지 못하고 % · " · | · < · > 같은 글자를 해석해, 지시문 같은 글을 cmd 로 넘기면 깨진다.
+ * 그래서 shim 을 풀어 node 로 바로 띄운다.
+ */
+function resolveCmdShim(command: string): Promise<{ readonly node: string; readonly script: string } | undefined> {
+	let pending = shimCache.get(command);
+	if (!pending) {
+		pending = (async () => {
+			try {
+				const text = await fs.promises.readFile(command, 'utf8');
+				const target = /"%~?dp0%?\\(?<script>[^"%]+?\.[cm]?js)"\s+%\*/i.exec(text)?.groups?.script;
+				if (!target) {
+					return undefined;
+				}
+				const dir = dirname(command);
+				const script = join(dir, target);
+				if (!await isFile(script)) {
+					return undefined;
+				}
+				const local = join(dir, 'node.exe');
+				const node = await isFile(local) ? local : await resolveCommand('node');
+				return node && /\.exe$/i.test(node) ? { node, script } : undefined;
+			} catch {
+				return undefined;
+			}
+		})();
+		shimCache.set(command, pending);
+		pending.then(found => {
+			if (!found) {
+				shimCache.delete(command); // node 를 나중에 설치할 수 있으니 실패는 기억하지 않는다.
+			}
+		});
+	}
+	return pending;
+}
+
+/** cmd.exe 가 해석하는 글자. 인수 안의 이 글자는 ^ 로 막는다. */
+const CMD_META = /(?<meta>[()\][%!^"`<>&|;, *?])/g;
+
+/**
+ * cmd.exe 에 넘길 인수 하나를 감싼다 (cross-spawn 과 같은 방식).
+ * .cmd 는 %* 로 인수를 한 번 더 펼치므로 막음 글자도 두 번 넣는다.
+ */
+function escapeForCmd(argument: string): string {
+	let value = argument.replace(/(?<slashes>\\*)"/g, '$<slashes>$<slashes>\\"').replace(/(?<slashes>\\*)$/, '$<slashes>$<slashes>');
+	value = `"${value}"`.replace(CMD_META, '^$<meta>');
+	return value.replace(CMD_META, '^$<meta>');
+}
+
+/** 실행 파일과 인수로 띄울 방법을 정한다. Windows 의 .cmd 는 가능하면 풀어서 node 로 바로 띄운다. */
+async function cliLaunch(command: string, args: readonly string[]): Promise<ICliLaunch> {
+	if (!isWindows || !/\.(cmd|bat)$/i.test(command)) {
+		return { file: command, args, viaCmd: false };
+	}
+	const shim = await resolveCmdShim(command);
+	if (shim) {
+		return { file: shim.node, args: [shim.script, ...args], viaCmd: false };
+	}
+	// 풀 수 없는 .cmd 는 cmd.exe 를 거친다. 줄바꿈은 cmd 로 넘길 방법이 없다.
+	if (args.some(arg => /[\r\n]/.test(arg))) {
+		throw new Error(`${basename(command)} 은(는) cmd.exe 로만 띄울 수 있어 여러 줄 인수를 넘길 수 없습니다. 이 도구를 npm 으로 설치하거나 .exe 로 설치하세요.`);
+	}
+	const line = [command.replace(CMD_META, '^$<meta>'), ...args.map(escapeForCmd)].join(' ');
+	return { file: process.env['ComSpec'] || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], viaCmd: true };
+}
+
+function spawnCli(launch: ICliLaunch, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
+	return spawn(launch.file, [...launch.args], { cwd, env, windowsHide: true, windowsVerbatimArguments: launch.viaCmd, stdio: ['pipe', 'pipe', 'pipe'] });
+}
+
+/** CLI 를 한 번 돌려 출력을 받는다 (로그인 확인 같은 짧은 명령용). */
+export async function runCliOnce(command: string, args: readonly string[], timeoutMs: number): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
+	const launch = await cliLaunch(command, args);
+	return new Promise((resolve, reject) => {
+		const child = spawnCli(launch, os.homedir(), createAgentEnvironment({}));
+		let stdout = '';
+		let stderr = '';
+		child.stdout?.setEncoding('utf8');
+		child.stdout?.on('data', (chunk: string) => stdout += chunk);
+		child.stderr?.setEncoding('utf8');
+		child.stderr?.on('data', (chunk: string) => stderr += chunk);
+		child.stdin?.end();
+		const timer = setTimeout(() => {
+			killTree(child);
+			reject(new Error(`${basename(command)} 응답이 없습니다.`));
+		}, timeoutMs);
+		child.on('error', error => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		child.on('close', code => {
+			clearTimeout(timer);
+			resolve({ code, stdout, stderr });
+		});
+	});
+}
+
+function killTree(child: ChildProcess): void {
+	if (child.exitCode !== null || child.pid === undefined) {
+		return;
+	}
+	if (isWindows) {
+		const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+		killer.on('error', () => child.kill());
+	} else {
+		child.kill('SIGTERM');
+	}
+}
+
+function attachLineReader(child: ChildProcess, onLine: (line: string) => void): void {
+	let buffer = '';
+	child.stdout?.setEncoding('utf8');
+	child.stdout?.on('data', (chunk: string) => {
+		buffer += chunk;
+		let index: number;
+		while ((index = buffer.indexOf('\n')) >= 0) {
+			const line = buffer.slice(0, index).trim();
+			buffer = buffer.slice(index + 1);
+			if (line) {
+				onLine(line);
+			}
+		}
+	});
+}
+
+function clip(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max)}\n… (${text.length - max}자 생략)` : text;
+}
+
+function oneLine(text: string, max = 140): string {
+	const flat = text.replace(/\s+/g, ' ').trim();
+	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** 도구 호출을 한 줄로 요약한다. */
+export function describeTool(name: string, input: Json | undefined): string {
+	if (!input) {
+		return name;
+	}
+	if (isWorkStatusTool(name)) {
+		const work = parseWorkStatus(input);
+		return work ? `지금 하는 일: ${work.task}` : '지금 하는 일';
+	}
+	// 경로는 앞이 아니라 뒤(파일 이름)가 보이게 줄인다.
+	const path = input['file_path'] ?? input['notebook_path'];
+	if (typeof path === 'string' && path) {
+		return `${name}: ${path.length > 96 ? `…${path.slice(-95)}` : path}`;
+	}
+	const pick = input['command'] ?? input['file_path'] ?? input['path'] ?? input['pattern'] ?? input['query'] ?? input['url'] ?? input['description'] ?? input['prompt'] ?? input['skill'];
+	return typeof pick === 'string' && pick ? `${name}: ${oneLine(pick)}` : name;
+}
+
+function toolResultText(content: unknown): string {
+	if (typeof content === 'string') {
+		return content;
+	}
+	if (Array.isArray(content)) {
+		return content.map(part => typeof part?.text === 'string' ? part.text : part?.type === 'image' ? '[이미지]' : '').filter(Boolean).join('\n');
+	}
+	return '';
+}
+
+// ---- Claude ----
+
+/**
+ * Claude CLI 를 스트림 입출력 모드로 계속 띄워 둔다.
+ * 한 프로세스가 여러 차례의 대화를 처리하고, 끝내도 --resume 으로 이어 갈 수 있다.
+ */
+/** Claude CLI 의 자동 압축 설정. 0 이면 끔, 숫자면 그 토큰 수를 창으로 보고 압축, undefined 면 CLI 기본. */
+function autoCompactSettings(window: number | undefined): Json {
+	if (window === 0) {
+		return { autoCompactEnabled: false };
+	}
+	return { autoCompactEnabled: true, autoCompactWindow: window ?? null };
+}
+
+export class ClaudeAgentProcess extends Disposable implements IAgentProcess {
+
+	private readonly _onEvent = this._register(new Emitter<AgentEvent>());
+	readonly onEvent = this._onEvent.event;
+
+	private child: ChildProcess | undefined;
+	private starting: Promise<void> | undefined;
+	/** 창별 사용량은 사건마다 일부만 올 수 있어, 앞서 받은 값에 덧붙인다. */
+	private lastLimits: IProviderLimits | undefined;
+	private readonly queue: string[] = [];
+	private exited = false;
+	private stderrTail = '';
+	private controlId = 1;
+	/** 우리가 보낸 제어 요청의 답을 기다리는 곳: 요청 ID → 성공 여부를 받을 함수. */
+	private readonly controlWaiters = new Map<string, (ok: boolean) => void>();
+	/** 스트리밍 중인 글 블록: API 메시지 ID → 블록 ID 목록(순서대로). */
+	private readonly openBlocks = new Map<string, { id: string; thinking: boolean }[]>();
+	private readonly blockByIndex = new Map<number, { id: string; thinking: boolean }>();
+	private readonly permissionInputs = new Map<string, unknown>();
+	private blockCounter = 0;
+
+	constructor(private readonly options: IAgentProcessOptions) {
+		super();
+		// 자동 압축 설정은 첫 메시지보다 먼저 보낸다 (프로세스가 뜨면 줄 선 순서대로 넘어간다).
+		if (options.autoCompact !== undefined) {
+			this.write({ type: 'control_request', request_id: `ctl-${this.controlId++}`, request: { subtype: 'apply_flag_settings', settings: autoCompactSettings(options.autoCompact) } });
+		}
+		this.starting = this.start();
+	}
+
+	get alive(): boolean {
+		return !this.exited;
+	}
+
+	get pid(): number | undefined {
+		return this.child?.pid;
+	}
+
+	private async start(): Promise<void> {
+		const options = this.options;
+		const command = await resolveCommand('claude');
+		if (!command) {
+			this.fail('Claude CLI(claude)를 찾지 못했습니다. 설치하고 로그인한 뒤 다시 시도하세요.');
+			return;
+		}
+		// --allow-dangerously-skip-permissions: 확인 생략을 켜 두지는 않고, 일하는 중에 사용자가 권한 확인 생략으로 바꿀 수 있게만 한다.
+		const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+			'--permission-mode', options.permissionMode, '--allow-dangerously-skip-permissions', '--permission-prompt-tool', 'stdio', '-n', options.name];
+		if (options.model) {
+			args.push('--model', options.model);
+		}
+		if (options.effort) {
+			args.push('--effort', options.effort);
+		}
+		if (options.providerSessionId) {
+			args.push('--resume', options.providerSessionId);
+		}
+		if (options.instructions) {
+			args.push('--append-system-prompt', options.instructions);
+		}
+		const env: Record<string, string> = { ...options.env };
+		if (options.busServer) {
+			const serverEnv: Record<string, string> = {
+				SESSION_CHAT_SESSION_ID: options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId,
+				SESSION_CHAT_SESSION_NAME: options.name,
+				SESSION_CHAT_KIND: 'claude',
+				SESSION_CHAT_STATE_DIR: options.env['SESSION_CHAT_STATE_DIR'] ?? '',
+				// 앙상블이 이름을 관리하는 세션이다. MCP 서버가 시작할 때 받은 이름으로 버스의 이름을 덮어쓰지 않는다.
+				SESSION_CHAT_OWNED: '1',
+			};
+			if (options.busServer.asElectronNode) {
+				serverEnv['ELECTRON_RUN_AS_NODE'] = '1';
+			}
+			const configPath = join(options.scratchDir, 'mcp.json');
+			try {
+				await fs.promises.mkdir(options.scratchDir, { recursive: true });
+				await fs.promises.writeFile(configPath, JSON.stringify({
+					mcpServers: { 'session-chat': { command: options.busServer.nodePath, args: [options.busServer.script], env: serverEnv } },
+				}, undefined, '\t'));
+				args.push('--mcp-config', configPath);
+				// 세션끼리 대화하는 도구는 앙상블이 직접 제공하는 것이라 매번 허용을 묻지 않는다.
+				args.push('--allowedTools', 'mcp__session-chat');
+			} catch {
+				// MCP 설정을 못 써도 대화는 할 수 있다.
+			}
+		}
+		let launch: ICliLaunch;
+		try {
+			launch = await cliLaunch(command, args);
+		} catch (error) {
+			this.fail(`Claude 를 시작하지 못했습니다: ${(error as Error).message}`);
+			return;
+		}
+		if (this._store.isDisposed) {
+			return;
+		}
+
+		let child: ChildProcess;
+		try {
+			child = spawnCli(launch, options.cwd, createAgentEnvironment(env));
+		} catch (error) {
+			this.fail(`Claude 를 시작하지 못했습니다: ${(error as Error).message}`);
+			return;
+		}
+		this.child = child;
+		attachLineReader(child, line => this.onLine(line));
+		child.stderr?.setEncoding('utf8');
+		child.stderr?.on('data', (chunk: string) => { this.stderrTail = (this.stderrTail + chunk).slice(-2000); });
+		child.stdin?.on('error', () => { /* 프로세스가 먼저 끝난 경우 */ });
+		child.on('error', error => this.fail(`Claude 를 시작하지 못했습니다: ${error.message}`));
+		child.on('exit', code => {
+			if (this.exited) {
+				return;
+			}
+			this.exited = true;
+			const error = code && code !== 0 ? oneLine(this.stderrTail, 400) || `종료 코드 ${code}` : undefined;
+			this._onEvent.fire({ type: 'exit', code, error });
+		});
+		for (const line of this.queue.splice(0)) {
+			child.stdin?.write(line);
+		}
+	}
+
+	private fail(message: string): void {
+		if (this.exited) {
+			return;
+		}
+		this.exited = true;
+		this._onEvent.fire({ type: 'exit', code: null, error: message });
+	}
+
+	private write(message: unknown): void {
+		const line = JSON.stringify(message) + '\n';
+		if (this.child?.stdin && !this.exited) {
+			this.child.stdin.write(line);
+		} else if (!this.exited) {
+			this.queue.push(line);
+		}
+	}
+
+	send(text: string, attachments: readonly ISessionAttachment[]): void {
+		const content: Json[] = [];
+		const fileNotes: string[] = [];
+		for (const attachment of attachments) {
+			if (attachment.data && attachment.mimeType.startsWith('image/')) {
+				content.push({ type: 'image', source: { type: 'base64', media_type: attachment.mimeType, data: attachment.data } });
+			} else if (attachment.path) {
+				fileNotes.push(`첨부 파일: ${attachment.path}`);
+			}
+		}
+		content.push({ type: 'text', text: fileNotes.length ? `${text}\n\n${fileNotes.join('\n')}` : text });
+		this.write({ type: 'user', message: { role: 'user', content } });
+	}
+
+	interrupt(): void {
+		this.write({ type: 'control_request', request_id: `interrupt-${this.controlId++}`, request: { subtype: 'interrupt' } });
+	}
+
+	/** 하던 일 중에도 권한 설정을 바꾼다 (stream-json 제어 요청). CLI 가 받지 않으면 다음 시작 때 적용된다. */
+	setPermissionMode(mode: string): Promise<boolean> {
+		return this.control({ subtype: 'set_permission_mode', mode });
+	}
+
+	/** 하던 일 중에도 모델을 바꾼다. 이 차례의 다음 응답부터 새 모델이 답한다. */
+	setModel(model: string | undefined): Promise<boolean> {
+		return this.control(model ? { subtype: 'set_model', model } : { subtype: 'set_model' });
+	}
+
+	/** 하던 일 중에도 생각 깊이를 바꾼다 (설정 덮어쓰기). 다음 응답부터 적용된다. */
+	setEffort(effort: string | undefined): Promise<boolean> {
+		return this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort ?? null } });
+	}
+
+	setAutoCompact(window: number | undefined): Promise<boolean> {
+		return this.control({ subtype: 'apply_flag_settings', settings: autoCompactSettings(window) });
+	}
+
+	/** 제어 요청을 보내고 CLI 의 답(성공·실패)을 기다린다. 5초 안에 답이 없으면 실패로 본다. */
+	private control(request: Json): Promise<boolean> {
+		if (this.exited || !this.child) {
+			return Promise.resolve(false);
+		}
+		const id = `ctl-${this.controlId++}`;
+		return new Promise(resolve => {
+			const timer = setTimeout(() => {
+				this.controlWaiters.delete(id);
+				resolve(false);
+			}, 5000);
+			this.controlWaiters.set(id, ok => {
+				clearTimeout(timer);
+				resolve(ok);
+			});
+			this.write({ type: 'control_request', request_id: id, request });
+		});
+	}
+
+	answerPermission(id: string, allow: boolean, updatedInput?: unknown, message?: string): void {
+		const original = this.permissionInputs.get(id);
+		this.permissionInputs.delete(id);
+		const response = allow
+			? { behavior: 'allow', updatedInput: updatedInput ?? original ?? {} }
+			: { behavior: 'deny', message: message || '사용자가 거부했습니다.' };
+		this.write({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+	}
+
+	stop(): void {
+		if (this.exited) {
+			return;
+		}
+		const child = this.child;
+		if (!child) {
+			this.fail('시작 전에 종료했습니다.');
+			return;
+		}
+		child.stdin?.end();
+		const timer = setTimeout(() => killTree(child), 3000);
+		child.once('exit', () => clearTimeout(timer));
+	}
+
+	private newBlock(messageId: string, index: number, thinking: boolean): string {
+		const block = { id: `b${++this.blockCounter}`, thinking };
+		let list = this.openBlocks.get(messageId);
+		if (!list) {
+			list = [];
+			this.openBlocks.set(messageId, list);
+		}
+		list.push(block);
+		this.blockByIndex.set(index, block);
+		return block.id;
+	}
+
+	private onLine(line: string): void {
+		let message: Json;
+		try {
+			message = JSON.parse(line);
+		} catch {
+			return;
+		}
+		const isSubagent = !!message['parent_tool_use_id'];
+		switch (message['type']) {
+			case 'system':
+				if (message['subtype'] === 'init') {
+					this._onEvent.fire({ type: 'init', providerSessionId: message['session_id'], model: message['model'], slashCommands: message['slash_commands'] });
+				} else if (message['subtype'] === 'status' && message['status'] === 'requesting' && !isSubagent) {
+					this._onEvent.fire({ type: 'turn-start' });
+				}
+				return;
+			case 'stream_event': {
+				if (isSubagent) {
+					return;
+				}
+				const event: Json = message['event'] ?? {};
+				const messageId: string = message['api_message_id'] ?? 'm';
+				if (event['type'] === 'message_start') {
+					this.blockByIndex.clear();
+					const usage = event['message']?.['usage'];
+					if (usage) {
+						this._onEvent.fire({
+							type: 'usage', usage: {
+								inputTokens: usage['input_tokens'] ?? 0,
+								outputTokens: usage['output_tokens'] ?? 0,
+								contextTokens: (usage['input_tokens'] ?? 0) + (usage['cache_creation_input_tokens'] ?? 0) + (usage['cache_read_input_tokens'] ?? 0),
+							}
+						});
+					}
+				} else if (event['type'] === 'content_block_start') {
+					const blockType = event['content_block']?.['type'];
+					if (blockType === 'text' || blockType === 'thinking') {
+						const thinking = blockType === 'thinking';
+						this._onEvent.fire({ type: 'text-start', id: this.newBlock(messageId, event['index'], thinking), thinking });
+					}
+				} else if (event['type'] === 'content_block_delta') {
+					const block = this.blockByIndex.get(event['index']);
+					const delta = event['delta']?.['text'] ?? event['delta']?.['thinking'];
+					if (block && typeof delta === 'string' && delta) {
+						this._onEvent.fire({ type: 'text-delta', id: block.id, delta });
+					}
+				}
+				return;
+			}
+			case 'assistant': {
+				if (isSubagent) {
+					return;
+				}
+				const body: Json = message['message'] ?? {};
+				const open = this.openBlocks.get(body['id']) ?? [];
+				for (const block of (body['content'] ?? []) as Json[]) {
+					if (block['type'] === 'text' || block['type'] === 'thinking') {
+						const thinking = block['type'] === 'thinking';
+						const text: string = (thinking ? block['thinking'] : block['text']) ?? '';
+						const position = open.findIndex(candidate => candidate.thinking === thinking);
+						let id: string;
+						if (position >= 0) {
+							id = open.splice(position, 1)[0].id;
+						} else {
+							id = `b${++this.blockCounter}`;
+							this._onEvent.fire({ type: 'text-start', id, thinking });
+						}
+						this._onEvent.fire({ type: 'text-end', id, text, thinking });
+					} else if (block['type'] === 'tool_use') {
+						let input: string | undefined;
+						try {
+							input = clip(JSON.stringify(block['input'], undefined, 2), 4000);
+						} catch {
+							input = undefined;
+						}
+						this._onEvent.fire({ type: 'tool-start', id: block['id'], name: block['name'], title: describeTool(block['name'], block['input']), input, rawInput: block['input'] });
+					}
+				}
+				if (!open.length) {
+					this.openBlocks.delete(body['id']);
+				}
+				return;
+			}
+			case 'user': {
+				if (isSubagent) {
+					return;
+				}
+				const content = message['message']?.['content'];
+				if (Array.isArray(content)) {
+					for (const block of content as Json[]) {
+						if (block['type'] === 'tool_result') {
+							this._onEvent.fire({ type: 'tool-end', id: block['tool_use_id'], output: clip(toolResultText(block['content']), 6000), error: !!block['is_error'] });
+						}
+					}
+				}
+				return;
+			}
+			case 'control_response': {
+				// 우리가 보낸 제어 요청(권한·모델 바꾸기)의 답.
+				const response: Json = message['response'] ?? {};
+				const waiter = this.controlWaiters.get(response['request_id']);
+				if (waiter) {
+					this.controlWaiters.delete(response['request_id']);
+					waiter(response['subtype'] === 'success');
+				}
+				return;
+			}
+			case 'control_request': {
+				const request: Json = message['request'] ?? {};
+				const requestId: string = message['request_id'];
+				if (request['subtype'] === 'can_use_tool') {
+					this.permissionInputs.set(requestId, request['input']);
+					let detail = '';
+					try {
+						detail = clip(JSON.stringify(request['input'], undefined, 2), 4000);
+					} catch {
+						detail = '';
+					}
+					this._onEvent.fire({ type: 'permission', id: requestId, toolName: request['tool_name'], title: describeTool(request['tool_name'], request['input']), detail, input: request['input'] });
+				} else {
+					this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: '지원하지 않는 요청입니다.' } });
+				}
+				return;
+			}
+			case 'rate_limit_event': {
+				const info: Json = message['rate_limit_info'] ?? {};
+				const limits = claudeLimits(info, this.lastLimits);
+				if (limits) {
+					this.lastLimits = limits;
+					this._onEvent.fire({ type: 'limits', limits });
+				}
+				// allowed_warning 은 한도에 가까워졌다는 뜻일 뿐이라 차례마다 알리지 않는다. 막혔을 때만 알린다.
+				if (info['status'] && info['status'] !== 'allowed' && info['status'] !== 'allowed_warning') {
+					this._onEvent.fire({ type: 'notice', level: 'warning', text: `사용량 한도에 걸렸습니다 (${info['status']}). 한도가 풀린 뒤 다시 보내세요.` });
+				}
+				return;
+			}
+			case 'result': {
+				const usage: Json = message['usage'] ?? {};
+				const models = Object.values((message['modelUsage'] ?? {}) as Record<string, Json>);
+				this._onEvent.fire({
+					type: 'usage', usage: {
+						inputTokens: (usage['input_tokens'] ?? 0) + (usage['cache_creation_input_tokens'] ?? 0) + (usage['cache_read_input_tokens'] ?? 0),
+						outputTokens: usage['output_tokens'] ?? 0,
+						contextWindow: models[0]?.['contextWindow'],
+						costUsd: message['total_cost_usd'],
+					}
+				});
+				const ok = message['subtype'] === 'success' && !message['is_error'];
+				const text = typeof message['result'] === 'string' ? message['result'] : undefined;
+				this._onEvent.fire({ type: 'turn-end', ok, durationMs: message['duration_ms'] ?? 0, text, error: ok ? undefined : (text || String(message['subtype'] ?? '실패')) });
+				return;
+			}
+		}
+	}
+
+	override dispose(): void {
+		if (this.child) {
+			killTree(this.child);
+		}
+		this.exited = true;
+		void this.starting;
+		super.dispose();
+	}
+}
+
+// ---- Codex ----
+
+const CODEX_SANDBOX: Record<string, { sandbox: string; approval: string }> = {
+	'ask': { sandbox: 'workspace-write', approval: 'on-request' },
+	'read-only': { sandbox: 'read-only', approval: 'never' },
+	'workspace-write': { sandbox: 'workspace-write', approval: 'never' },
+	'full-access': { sandbox: 'danger-full-access', approval: 'never' },
+};
+
+function tomlString(value: string): string {
+	// TOML 리터럴 문자열(작은따옴표)은 이스케이프가 없어 Windows 경로를 그대로 담을 수 있다.
+	return `'${value.replace(/['"%!\r\n]/g, ' ')}'`;
+}
+
+/**
+ * Codex CLI 는 한 차례마다 `codex exec --json` 프로세스를 새로 띄운다.
+ * 대화는 스레드 ID 로 이어 간다 (`codex exec resume <id>`).
+ */
+/** Codex 가 영어로 남기는 알림 중 자주 보는 것을 우리말로 바꾼다. */
+export function codexWarningText(text: string): string {
+	const resumed = /recorded with model `([^`]+)` but is resuming with `([^`]+)`/.exec(text);
+	if (resumed) {
+		return `이 대화는 ${resumed[1]} 모델로 시작했는데 지금은 ${resumed[2]} 모델로 이어 갑니다.`;
+	}
+	const unknown = /Model metadata for `([^`]+)` not found/.exec(text);
+	if (unknown) {
+		return `Codex 가 ${unknown[1]} 모델 정보를 찾지 못했습니다. 이 계정에서 쓸 수 없는 모델일 수 있습니다.`;
+	}
+	return text;
+}
+
+export class CodexAgentProcess extends Disposable implements IAgentProcess {
+
+	private readonly _onEvent = this._register(new Emitter<AgentEvent>());
+	readonly onEvent = this._onEvent.event;
+
+	private child: ChildProcess | undefined;
+	private threadId: string | undefined;
+	private turnStartedAt = 0;
+	private turnEnded = true;
+	private lastError: string | undefined;
+	private stderrTail = '';
+	private first = true;
+	private readonly toolIds = new Set<string>();
+
+	constructor(private readonly options: IAgentProcessOptions) {
+		super();
+		this.threadId = options.providerSessionId;
+		this.first = !options.providerSessionId;
+	}
+
+	get alive(): boolean {
+		return !!this.child && this.child.exitCode === null;
+	}
+
+	get pid(): number | undefined {
+		return this.child?.pid;
+	}
+
+	send(text: string, attachments: readonly ISessionAttachment[]): void {
+		void this.run(text, attachments);
+	}
+
+	private async run(text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
+		const options = this.options;
+		this.turnStartedAt = Date.now();
+		this.turnEnded = false;
+		this.lastError = undefined;
+		this.stderrTail = '';
+		const command = await resolveCommand('codex');
+		if (!command) {
+			this.endTurn(false, 'Codex CLI(codex)를 찾지 못했습니다. 설치하고 로그인한 뒤 다시 시도하세요.');
+			this._onEvent.fire({ type: 'exit', code: null });
+			return;
+		}
+		const args = ['exec'];
+		if (this.threadId) {
+			args.push('resume', this.threadId);
+		}
+		args.push('--json', '--skip-git-repo-check');
+		if (options.model) {
+			args.push('-m', options.model);
+		}
+		if (options.effort) {
+			args.push('-c', `model_reasoning_effort=${tomlString(options.effort)}`);
+		}
+		if (options.permissionMode === 'auto-review') {
+			if (!this.threadId) {
+				args.push('--approve-for-me');
+			} else {
+				args.push('-c', `sandbox_mode='workspace-write'`);
+			}
+		} else {
+			const mode = CODEX_SANDBOX[options.permissionMode] ?? CODEX_SANDBOX['ask'];
+			args.push('-c', `sandbox_mode=${tomlString(mode.sandbox)}`, '-c', `approval_policy=${tomlString(mode.approval)}`);
+		}
+		if (options.busServer) {
+			const pairs = [
+				`SESSION_CHAT_SESSION_ID=${tomlString(options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId)}`,
+				`SESSION_CHAT_SESSION_NAME=${tomlString(options.name)}`,
+				`SESSION_CHAT_KIND='codex'`,
+				`SESSION_CHAT_STATE_DIR=${tomlString(options.env['SESSION_CHAT_STATE_DIR'] ?? '')}`,
+				`SESSION_CHAT_OWNED='1'`,
+			];
+			if (options.busServer.asElectronNode) {
+				pairs.push(`ELECTRON_RUN_AS_NODE='1'`);
+			}
+			args.push(
+				'-c', `mcp_servers.session-chat.command=${tomlString(options.busServer.nodePath)}`,
+				'-c', `mcp_servers.session-chat.args=[${tomlString(options.busServer.script)}]`,
+				'-c', `mcp_servers.session-chat.env={${pairs.join(',')}}`,
+			);
+		}
+		for (const attachment of attachments) {
+			if (attachment.path && attachment.mimeType.startsWith('image/')) {
+				args.push('-i', attachment.path);
+			}
+		}
+		args.push('-');
+
+		const fileNotes = attachments.filter(attachment => attachment.path && !attachment.mimeType.startsWith('image/')).map(attachment => `첨부 파일: ${attachment.path}`);
+		let prompt = fileNotes.length ? `${text}\n\n${fileNotes.join('\n')}` : text;
+		if (this.first && options.instructions) {
+			prompt = `${options.instructions}\n\n---\n\n${prompt}`;
+		}
+		let child: ChildProcess;
+		try {
+			const launch = await cliLaunch(command, args);
+			if (this._store.isDisposed) {
+				return;
+			}
+			child = spawnCli(launch, options.cwd, createAgentEnvironment(options.env));
+			this.first = false;
+		} catch (error) {
+			this.endTurn(false, `Codex 를 시작하지 못했습니다: ${(error as Error).message}`);
+			this._onEvent.fire({ type: 'exit', code: null });
+			return;
+		}
+		this.child = child;
+		attachLineReader(child, line => this.onLine(line));
+		child.stderr?.setEncoding('utf8');
+		child.stderr?.on('data', (chunk: string) => { this.stderrTail = (this.stderrTail + chunk).slice(-2000); });
+		child.stdin?.on('error', () => { /* 프로세스가 먼저 끝난 경우 */ });
+		child.on('error', error => {
+			this.endTurn(false, `Codex 를 시작하지 못했습니다: ${error.message}`);
+		});
+		child.on('exit', code => {
+			if (this.child === child) {
+				this.child = undefined;
+			}
+			if (!this.turnEnded) {
+				this.endTurn(code === 0, code === 0 ? undefined : this.lastError ?? (oneLine(this.stderrTail, 400) || `종료 코드 ${code}`));
+			}
+			this._onEvent.fire({ type: 'exit', code });
+		});
+		child.stdin?.end(prompt);
+	}
+
+	private endTurn(ok: boolean, error?: string): void {
+		if (this.turnEnded) {
+			return;
+		}
+		this.turnEnded = true;
+		for (const id of this.toolIds) {
+			this._onEvent.fire({ type: 'tool-end', id, error: !ok });
+		}
+		this.toolIds.clear();
+		this._onEvent.fire({ type: 'turn-end', ok, durationMs: Date.now() - this.turnStartedAt, error });
+	}
+
+	private readableError(raw: unknown): string {
+		const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+		try {
+			const parsed = JSON.parse(text);
+			return parsed?.error?.message ?? parsed?.message ?? text;
+		} catch {
+			return text;
+		}
+	}
+
+	private onLine(line: string): void {
+		let message: Json;
+		try {
+			message = JSON.parse(line);
+		} catch {
+			return;
+		}
+		switch (message['type']) {
+			case 'thread.started':
+				this.threadId = message['thread_id'];
+				this._onEvent.fire({ type: 'init', providerSessionId: message['thread_id'] });
+				return;
+			case 'turn.started':
+				this._onEvent.fire({ type: 'turn-start' });
+				return;
+			case 'item.started':
+			case 'item.updated':
+			case 'item.completed':
+				this.onItem(message['item'] ?? {}, message['type'] === 'item.completed');
+				return;
+			case 'turn.completed': {
+				const usage: Json = message['usage'] ?? {};
+				// turn.completed 의 입력 토큰은 그 차례의 모든 요청을 더한 값이라 컨텍스트가 아니다.
+				// 컨텍스트와 남은 사용량은 Codex 가 남기는 대화 기록의 마지막 token_count 에서 읽는다.
+				const rollout = this.threadId ? findCodexRollout(this.threadId) : undefined;
+				const token = rollout ? readCodexTokenCount(rollout) : undefined;
+				const context = codexContext(token?.info);
+				this._onEvent.fire({ type: 'usage', usage: { inputTokens: usage['input_tokens'] ?? 0, outputTokens: usage['output_tokens'] ?? 0, contextTokens: context?.contextTokens, contextWindow: context?.contextWindow } });
+				const limits = token?.rateLimits ? codexLimits(token.rateLimits, token.at) : undefined;
+				if (limits) {
+					this._onEvent.fire({ type: 'limits', limits });
+				}
+				this.endTurn(true);
+				return;
+			}
+			case 'turn.failed':
+				this.endTurn(false, this.readableError(message['error']?.['message'] ?? message['error']));
+				return;
+			case 'error':
+				this.lastError = this.readableError(message['message']);
+				return;
+		}
+	}
+
+	private onItem(item: Json, completed: boolean): void {
+		const id: string = item['id'] ?? `item-${Date.now()}`;
+		const startTool = (name: string, title: string, input?: string, rawInput?: unknown) => {
+			if (!this.toolIds.has(id)) {
+				this.toolIds.add(id);
+				this._onEvent.fire({ type: 'tool-start', id, name, title, input, rawInput });
+			}
+		};
+		const endTool = (output: string | undefined, error: boolean) => {
+			this.toolIds.delete(id);
+			this._onEvent.fire({ type: 'tool-end', id, output: output ? clip(output, 6000) : undefined, error });
+		};
+		switch (item['type']) {
+			case 'agent_message':
+			case 'reasoning':
+				if (completed && typeof item['text'] === 'string' && item['text']) {
+					const thinking = item['type'] === 'reasoning';
+					this._onEvent.fire({ type: 'text-start', id, thinking });
+					this._onEvent.fire({ type: 'text-end', id, text: item['text'], thinking });
+				}
+				return;
+			case 'command_execution':
+				startTool('명령', `명령: ${oneLine(String(item['command'] ?? ''))}`, item['command']);
+				if (completed) {
+					endTool(item['aggregated_output'], item['status'] === 'failed' || (typeof item['exit_code'] === 'number' && item['exit_code'] !== 0));
+				}
+				return;
+			case 'file_change': {
+				const changes = ((item['changes'] ?? []) as Json[]).map(change => `${change['kind'] ?? '변경'} ${change['path']}`);
+				startTool('파일 변경', `파일 변경: ${oneLine(changes.join(', '))}`, changes.join('\n'));
+				if (completed) {
+					endTool(undefined, item['status'] === 'failed');
+				}
+				return;
+			}
+			case 'mcp_tool_call':
+				startTool(`${item['server']}.${item['tool']}`, describeTool(`${item['server']}.${item['tool']}`, item['arguments']), item['arguments'] ? clip(JSON.stringify(item['arguments'], undefined, 2), 4000) : undefined, item['arguments']);
+				if (completed) {
+					endTool(item['error']?.['message'] ?? toolResultText(item['result']?.['content']), item['status'] === 'failed');
+				}
+				return;
+			case 'web_search':
+				startTool('웹 검색', `웹 검색: ${oneLine(String(item['query'] ?? ''))}`);
+				if (completed) {
+					endTool(undefined, false);
+				}
+				return;
+			case 'todo_list':
+				if (completed) {
+					const lines = ((item['items'] ?? []) as Json[]).map(todo => `${todo['completed'] ? '완료' : '예정'} · ${todo['text']}`);
+					this._onEvent.fire({ type: 'notice', level: 'info', text: `할 일 목록\n${lines.join('\n')}` });
+				}
+				if (Array.isArray(item['items'])) {
+					this._onEvent.fire({ type: 'plan', steps: parseCodexTodos(item['items']) });
+				}
+				return;
+			case 'error':
+				if (completed) {
+					this._onEvent.fire({ type: 'notice', level: 'warning', text: codexWarningText(this.readableError(item['message'])) });
+				}
+				return;
+		}
+	}
+
+	interrupt(): void {
+		if (this.child) {
+			this.lastError = '사용자가 중단했습니다.';
+			killTree(this.child);
+		}
+	}
+
+	answerPermission(): void {
+		// codex exec 는 실행 중 승인 요청을 보내지 않는다.
+	}
+
+	stop(): void {
+		if (this.child) {
+			killTree(this.child);
+		}
+	}
+
+	override dispose(): void {
+		if (this.child) {
+			killTree(this.child);
+		}
+		super.dispose();
+	}
+}
+
+export const createAgentProcess: AgentProcessFactory = options =>
+	options.kind === SessionKind.Codex ? new CodexAgentProcess(options) : new ClaudeAgentProcess(options);
+
+// ---- 즉시 답 ----
+
+/** 즉시 답에 쓰는 빠른 모델. 대화 사본을 다시 읽으므로 빠르고 값싼 모델로 답한다. */
+const QUICK_MODEL = 'haiku';
+/** 즉시 답을 기다리는 가장 긴 시간. */
+const QUICK_TIMEOUT_MS = 90_000;
+/** 즉시 답 끝 줄에 이 표시가 있으면 하던 일에도 전한다. */
+export const QUICK_FORWARD_MARK = '[[하던 일에 전달]]';
+
+export interface IQuickAnswerOptions {
+	readonly kind: SessionKind;
+	readonly cwd: string;
+	readonly model: string | undefined;
+	/** 이 대화를 이어 받은 공급자 세션 ID. Claude 세션이면 그 대화의 사본(포크)으로 답한다. */
+	readonly providerSessionId: string | undefined;
+	/** 대화 사본을 쓸 수 없을 때 넘기는 상황 요약 (지금 하는 일과 최근 대화). */
+	readonly context: string;
+	/** 지금 이 순간의 상태 (실행 중인 도구, 답을 기다리는 질문). 대화 사본에는 아직 결과가 없는 도구 호출만 보이므로 함께 준다. */
+	readonly live: string;
+	/** 이 메시지는 하던 일에도 이미 보냈다 (작업 중에 보내 아직 읽지 않은 메시지에 바로 답할 때). 다시 전하지 않는다. */
+	readonly alreadySent?: boolean;
+	readonly question: string;
+}
+
+/** 즉시 답을 받는다. 글이 오는 대로 onDelta 로 알리고, 끝나면 전체 글을 돌려준다. */
+export type QuickAnswerRunner = (options: IQuickAnswerOptions, onDelta: (delta: string) => void) => Promise<string>;
+
+const QUICK_RULES = [
+	'도구를 쓰지 말고, 지금까지 아는 것만으로 한국어로 짧게(1~4문장) 답하세요. 작업을 이어서 하지 마세요.',
+	`메시지가 하던 일을 바꾸거나 더하라는 지시라면, 무엇을 반영할지 답한 뒤 맨 끝 줄에 ${QUICK_FORWARD_MARK} 라고만 쓰세요. 지시가 아니면 반영 여부는 말하지 마세요.`,
+];
+
+/** 즉시 답 요청 글. 대화 사본으로 답할 때와 요약으로 답할 때 앞머리만 다르다. */
+export function quickPrompt(options: IQuickAnswerOptions, forked: boolean): string {
+	const head = forked
+		? ['[즉시 답 요청] 사용자가 작업 중에 바로 답을 원합니다. 이것은 이 대화의 사본이라, 여기서 한 일은 원래 작업에 남지 않습니다.',
+			'원래 세션은 지금도 작업 중입니다. 이 사본 끝에 결과가 없는 도구 호출은 끊긴 것이 아니라 아직 실행 중이거나 허용을 기다리는 중입니다.']
+		: ['[즉시 답 요청] 아래는 지금 작업 중인 에이전트 세션의 상황입니다. 사용자가 그 세션에 바로 답을 원합니다. 그 세션을 대신해 답하세요.', '', options.context];
+	const live = options.live ? ['', '지금 상태:', options.live] : [];
+	const rules = [
+		...(options.alreadySent
+			? [QUICK_RULES[0], '이 메시지는 원래 세션에도 이미 보냈고, 하던 일이 읽고 반영합니다. 지금 아는 것으로 짧게 답만 하세요.']
+			: QUICK_RULES),
+		// 사본 끝의 결과 없는 도구 호출을 "끊겼다"로 읽지 않게, 질문 바로 앞에서 한 번 더 일러 둔다.
+		...(forked ? ['결과가 아직 없는 도구는 지금 실행 중이거나 허용을 기다리는 중입니다. 끊겼다·기록되지 않았다·다시 실행해야 한다고 말하지 마세요.'] : []),
+	];
+	return [...head, ...live, '', ...rules, '', '사용자 메시지:', options.question].join('\n');
+}
+
+/** Claude CLI 를 한 번 띄워 즉시 답을 받는다. Claude 세션은 그 대화의 사본으로, 그 밖에는 상황 요약으로 답한다. */
+export const runQuickAnswer: QuickAnswerRunner = async (options, onDelta) => {
+	const command = await resolveCommand('claude');
+	if (!command) {
+		throw new Error('Claude CLI(claude)를 찾지 못했습니다.');
+	}
+	const forked = options.kind !== SessionKind.Codex && !!options.providerSessionId;
+	const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+		'--no-session-persistence', '--max-turns', '1', '--tools', '', '--strict-mcp-config'];
+	if (forked) {
+		args.push('--resume', options.providerSessionId!, '--fork-session');
+	}
+	args.push('--model', QUICK_MODEL);
+	const child = spawnCli(await cliLaunch(command, args), options.cwd, createAgentEnvironment({}));
+	return new Promise<string>((resolve, reject) => {
+		let text = '';
+		let streamed = false;
+		let stderr = '';
+		let settled = false;
+		const finish = (error: Error | undefined, value = '') => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			clearTimeout(timer);
+			killTree(child);
+			if (error) {
+				reject(error);
+			} else {
+				resolve(value);
+			}
+		};
+		const timer = setTimeout(() => finish(new Error('즉시 답이 너무 오래 걸려 멈췄습니다.')), QUICK_TIMEOUT_MS);
+		child.stderr?.setEncoding('utf8');
+		child.stderr?.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-1000); });
+		child.on('error', error => finish(new Error(`Claude 를 시작하지 못했습니다: ${error.message}`)));
+		child.on('exit', code => finish(new Error(oneLine(stderr, 300) || `즉시 답 프로세스가 끝났습니다 (종료 코드 ${code}).`)));
+		attachLineReader(child, line => {
+			let message: Json;
+			try {
+				message = JSON.parse(line);
+			} catch {
+				return;
+			}
+			if (message['type'] === 'stream_event' && !message['parent_tool_use_id']) {
+				const event: Json = message['event'] ?? {};
+				const delta = event['type'] === 'content_block_delta' ? event['delta']?.['text'] : undefined;
+				if (typeof delta === 'string' && delta) {
+					streamed = true;
+					text += delta;
+					onDelta(delta);
+				}
+			} else if (message['type'] === 'assistant' && !streamed) {
+				for (const block of (message['message']?.['content'] ?? []) as Json[]) {
+					if (block['type'] === 'text' && typeof block['text'] === 'string') {
+						text += block['text'];
+						onDelta(block['text']);
+					}
+				}
+			} else if (message['type'] === 'result') {
+				const result = typeof message['result'] === 'string' && message['result'] ? message['result'] : text;
+				if (result.trim()) {
+					finish(undefined, result);
+				} else {
+					finish(new Error(message['subtype'] === 'success' ? '답이 비어 있습니다.' : String(message['subtype'] ?? '즉시 답 실패')));
+				}
+			}
+		});
+		child.stdin?.on('error', () => { /* 프로세스가 먼저 끝난 경우 */ });
+		child.stdin?.end(JSON.stringify({ type: 'user', message: { role: 'user', content: quickPrompt(options, forked) } }) + '\n');
+	});
+};

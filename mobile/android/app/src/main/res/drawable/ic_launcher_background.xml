@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- scripts/app-icon.mjs 가 만든다. 고칠 때는 그 파일을 고친다. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0 0 L108 0 L108 108 L0 108 Z" android:fillColor="#2E3A66" />
+    <group android:scaleX="0.14" android:scaleY="0.14" android:translateX="18.16" android:translateY="18.16">
+        <path android:pathData="M182 190 A170 170 0 1 0 522 190 A170 170 0 1 0 182 190 Z" android:fillColor="#5A75C8" android:fillAlpha="0.45" />
+        <path android:pathData="M54 96 A26 26 0 1 0 106 96 A26 26 0 1 0 54 96 Z" android:fillColor="#FFE7A3" />
+        <path android:pathData="M70 88 A24 24 0 1 0 118 88 A24 24 0 1 0 70 88 Z" android:fillColor="#2E3A66" />
+        <path android:pathData="M70 181 Q71.98 188.02 79 190 Q71.98 191.98 70 199 Q68.02 191.98 61 190 Q68.02 188.02 70 181 Z" android:fillColor="#FFFFFF" android:fillAlpha="0.7" />
+        <path android:pathData="M150 53 Q151.54 58.46 157 60 Q151.54 61.54 150 67 Q148.46 61.54 143 60 Q148.46 58.46 150 53 Z" android:fillColor="#FFFFFF" android:fillAlpha="0.6" />
+    </group>
+</vector>

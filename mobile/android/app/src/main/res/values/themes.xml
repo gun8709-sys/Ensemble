@@ -1,0 +1,11 @@
+<resources>
+    <!-- 색은 PC가 내려주는 휴대폰 화면(app.css)과 같다. 어두운 모드 색은 values-night/colors.xml. -->
+    <style name="Theme.Ensemble" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:windowSplashScreenBackground">@color/bg</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
+    </style>
+</resources>

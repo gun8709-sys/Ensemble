@@ -1,0 +1,395 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* 색은 밝은·어두운 테마에서 바뀌는 변수로 두고, 유틸리티(bg-panel 등)는 그 변수를 가리킨다. */
+@theme inline {
+	--color-bg: var(--c-bg);
+	--color-canvas: var(--c-base);
+	--color-panel: var(--c-panel);
+	--color-raised: var(--c-raised);
+	--color-sunken: var(--c-sunken);
+	--color-line: var(--c-line);
+	--color-line-strong: var(--c-line-strong);
+	--color-fg: var(--c-fg);
+	--color-muted: var(--c-muted);
+	--color-faint: var(--c-faint);
+	--color-accent: var(--c-accent);
+	--color-accent-soft: var(--c-accent-soft);
+	--color-ok: var(--c-ok);
+	--color-ok-soft: var(--c-ok-soft);
+	--color-warn: var(--c-warn);
+	--color-warn-soft: var(--c-warn-soft);
+	--color-bad: var(--c-bad);
+	--color-bad-soft: var(--c-bad-soft);
+	--color-claude: var(--c-claude);
+	--color-codex: var(--c-codex);
+	--font-sans: "Pretendard Variable", "Pretendard", "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+	--font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "D2Coding", monospace;
+	--ease-soft: cubic-bezier(0, 0, 0.2, 1);
+	--ease-swift: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 바탕은 반투명으로 두고, 뒤에 깔린 그라데이션 빛(app-backdrop)이 비치게 한다. */
+:root {
+	--c-base: #f3f3f7;
+	--c-bg: rgb(247 247 251 / 0.55);
+	--c-panel: rgb(255 255 255 / 0.72);
+	--c-raised: rgb(255 255 255 / 0.94);
+	--c-sunken: rgb(24 24 40 / 0.05);
+	--c-line: rgb(24 24 40 / 0.09);
+	--c-line-strong: rgb(24 24 40 / 0.16);
+	--c-fg: #18181b;
+	--c-muted: #52525b;
+	--c-faint: #a1a1aa;
+	--c-accent: var(--accent-l);
+	--c-accent-soft: color-mix(in srgb, var(--c-accent) 12%, transparent);
+	--c-ok: #059669;
+	--c-ok-soft: #0596691a;
+	--c-warn: #d97706;
+	--c-warn-soft: #d977061f;
+	--c-bad: #e11d48;
+	--c-bad-soft: #e11d481a;
+	--c-claude: #d97757;
+	--c-codex: #10a37f;
+	--glow: 34%;
+	color-scheme: light;
+}
+
+:root.dark {
+	--c-base: #0a0b0f;
+	--c-bg: rgb(10 11 15 / 0.45);
+	--c-panel: rgb(26 27 34 / 0.62);
+	--c-raised: rgb(30 31 39 / 0.95);
+	--c-sunken: rgb(0 0 0 / 0.26);
+	--c-line: rgb(255 255 255 / 0.08);
+	--c-line-strong: rgb(255 255 255 / 0.14);
+	--c-fg: #ececef;
+	--c-muted: #a1a1aa;
+	--c-faint: #6b6b74;
+	--c-accent: var(--accent-d);
+	--c-accent-soft: color-mix(in srgb, var(--c-accent) 16%, transparent);
+	--c-ok: #34d399;
+	--c-ok-soft: #34d3991f;
+	--c-warn: #fbbf24;
+	--c-warn-soft: #fbbf241f;
+	--c-bad: #fb7185;
+	--c-bad-soft: #fb71851f;
+	--c-claude: #e08a6b;
+	--c-codex: #3ccf9f;
+	--glow: 46%;
+	color-scheme: dark;
+}
+
+/* ---- 그라데이션 테마 ----
+   g1·g2·g3 는 그라데이션의 세 색, accent-l·accent-d 는 밝은·어두운 테마의 강조색.
+   색을 등록해 두어 테마를 바꿀 때 부드럽게 넘어간다. 고르기 견본도 같은 규칙을 쓰도록 :root 에만 걸지 않는다. */
+@property --g1 { syntax: "<color>"; inherits: true; initial-value: #7c5cff; }
+@property --g2 { syntax: "<color>"; inherits: true; initial-value: #4f8cff; }
+@property --g3 { syntax: "<color>"; inherits: true; initial-value: #22c3b5; }
+@property --accent-l { syntax: "<color>"; inherits: true; initial-value: #6d5cf5; }
+@property --accent-d { syntax: "<color>"; inherits: true; initial-value: #9a8cff; }
+
+:root,
+[data-gradient] {
+	--grad: linear-gradient(135deg, var(--g1), var(--g2) 55%, var(--g3));
+	--glow-on: 1;
+	transition: --g1 0.6s ease, --g2 0.6s ease, --g3 0.6s ease, --accent-l 0.6s ease, --accent-d 0.6s ease;
+}
+[data-gradient="aurora"] { --g1: #7c5cff; --g2: #4f8cff; --g3: #22c3b5; --accent-l: #6d5cf5; --accent-d: #9a8cff; }
+[data-gradient="sunset"] { --g1: #ff5e7e; --g2: #ff8a4c; --g3: #ffc145; --accent-l: #e5484d; --accent-d: #ff8a8f; }
+[data-gradient="ocean"] { --g1: #22d3ee; --g2: #3b82f6; --g3: #6366f1; --accent-l: #2563eb; --accent-d: #60a5fa; }
+[data-gradient="forest"] { --g1: #34d399; --g2: #14b8a6; --g3: #a3e635; --accent-l: #0f9f7a; --accent-d: #34d399; }
+[data-gradient="blossom"] { --g1: #f472b6; --g2: #e879f9; --g3: #a78bfa; --accent-l: #db2777; --accent-d: #f472b6; }
+[data-gradient="nebula"] { --g1: #6366f1; --g2: #a855f7; --g3: #ec4899; --accent-l: #7c3aed; --accent-d: #b794ff; }
+[data-gradient="plain"] { --g1: #7468f0; --g2: #7468f0; --g3: #7468f0; --accent-l: #6d5cf5; --accent-d: #8b7dff; --glow-on: 0; }
+
+/* 창 뒤에 깔린 빛. 화면은 이 위에 반투명하게 얹힌다. */
+.app-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 0;
+	pointer-events: none;
+	opacity: var(--glow-on);
+	transition: opacity 0.6s ease;
+	background:
+		radial-gradient(70% 80% at 0% 0%, color-mix(in srgb, var(--g1) var(--glow), transparent), transparent 70%),
+		radial-gradient(60% 70% at 70% -10%, color-mix(in srgb, var(--g2) calc(var(--glow) * 0.75), transparent), transparent 70%),
+		radial-gradient(70% 75% at 100% 100%, color-mix(in srgb, var(--g3) calc(var(--glow) * 0.88), transparent), transparent 72%),
+		radial-gradient(55% 60% at 20% 105%, color-mix(in srgb, var(--g2) calc(var(--glow) * 0.58), transparent), transparent 70%);
+}
+
+/* 강조색 바탕(단추·스위치·표시)은 그라데이션으로 칠한다. */
+.bg-accent {
+	background-image: var(--grad);
+}
+.grad-text {
+	background-image: var(--grad);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+}
+.grad-soft {
+	background-image: linear-gradient(135deg, color-mix(in srgb, var(--g1) 16%, transparent), color-mix(in srgb, var(--g3) 12%, transparent));
+}
+/* 고른 항목의 바탕: 옅은 그라데이션과 은은한 테두리. */
+.grad-pill {
+	background-image: linear-gradient(135deg, color-mix(in srgb, var(--g1) 20%, transparent), color-mix(in srgb, var(--g3) 14%, transparent));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g2) 28%, transparent), 0 4px 14px -6px color-mix(in srgb, var(--g1) 45%, transparent);
+}
+/* 떠 있는 상자(메뉴·풍선·대화상자)는 뒤를 흐리게 비친다. */
+.glass {
+	-webkit-backdrop-filter: blur(18px) saturate(1.5);
+	backdrop-filter: blur(18px) saturate(1.5);
+}
+/* 입력창: 초점이 오면 테두리가 그라데이션으로 빛난다. */
+.grad-focus {
+	position: relative;
+	transition: box-shadow 0.25s ease;
+}
+.grad-focus::before {
+	content: "";
+	position: absolute;
+	inset: -1px;
+	border-radius: inherit;
+	padding: 1.5px;
+	background: var(--grad);
+	-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+	-webkit-mask-composite: xor;
+	mask-composite: exclude;
+	opacity: 0;
+	transition: opacity 0.25s ease;
+	pointer-events: none;
+}
+.grad-focus:focus-within::before {
+	opacity: 1;
+}
+.grad-focus:focus-within {
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--g2) 12%, transparent), 0 10px 32px -10px color-mix(in srgb, var(--g1) 45%, transparent);
+}
+/* 카드에 마우스를 올리면 테마 빛으로 살짝 뜬다. 고른 카드의 테두리 빛(유틸리티)이 이기도록 components 층에 둔다. */
+@layer components {
+	.lift {
+		transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+	}
+	.lift:hover {
+		box-shadow: 0 12px 30px -14px color-mix(in srgb, var(--g1) 50%, transparent);
+	}
+}
+
+::selection {
+	background: color-mix(in srgb, var(--g2) 30%, transparent);
+}
+
+html,
+body,
+#root {
+	height: 100%;
+}
+
+body {
+	margin: 0;
+	background: var(--c-base);
+	color: var(--c-fg);
+	font-family: var(--font-sans);
+	font-size: 13px;
+	line-height: 1.5;
+	-webkit-font-smoothing: antialiased;
+	overflow: hidden;
+	user-select: none;
+}
+
+/* 글은 고를 수 있게 한다. */
+.selectable,
+.selectable * {
+	user-select: text;
+}
+
+/* 창 위쪽 끌어 옮기는 띠. 단추는 끌기에서 뺀다. */
+.drag {
+	-webkit-app-region: drag;
+}
+.no-drag,
+.drag button,
+.drag input,
+.drag a {
+	-webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+	width: 10px;
+	height: 10px;
+}
+::-webkit-scrollbar-thumb {
+	background: color-mix(in srgb, var(--c-faint) 45%, transparent);
+	border-radius: 999px;
+	border: 3px solid transparent;
+	background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+	background-color: color-mix(in srgb, var(--c-faint) 75%, transparent);
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+:focus-visible {
+	outline: 2px solid var(--c-accent);
+	outline-offset: 1px;
+}
+/* 글 입력창은 감싼 상자가 초점을 보인다. */
+textarea:focus-visible {
+	outline: none;
+}
+
+/* 마크다운 본문 */
+.prose-chat {
+	line-height: 1.6;
+	word-break: break-word;
+}
+.prose-chat > :first-child {
+	margin-top: 0;
+}
+.prose-chat > :last-child {
+	margin-bottom: 0;
+}
+.prose-chat p,
+.prose-chat ul,
+.prose-chat ol,
+.prose-chat pre,
+.prose-chat table,
+.prose-chat blockquote {
+	margin: 0.5em 0;
+}
+.prose-chat ul,
+.prose-chat ol {
+	padding-left: 1.4em;
+}
+.prose-chat ul {
+	list-style: disc;
+}
+.prose-chat ol {
+	list-style: decimal;
+}
+.prose-chat h1,
+.prose-chat h2,
+.prose-chat h3,
+.prose-chat h4 {
+	font-weight: 600;
+	margin: 0.9em 0 0.4em;
+	line-height: 1.3;
+}
+.prose-chat h1 {
+	font-size: 1.3em;
+}
+.prose-chat h2 {
+	font-size: 1.15em;
+}
+.prose-chat h3 {
+	font-size: 1.05em;
+}
+.prose-chat code {
+	font-family: var(--font-mono);
+	font-size: 0.92em;
+	background: var(--c-sunken);
+	border-radius: 4px;
+	padding: 0.1em 0.35em;
+}
+.prose-chat pre {
+	background: var(--c-sunken);
+	border: 1px solid var(--c-line);
+	border-radius: 8px;
+	padding: 10px 12px;
+	overflow-x: auto;
+}
+.prose-chat pre code {
+	background: none;
+	padding: 0;
+}
+.prose-chat a {
+	color: var(--c-accent);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.prose-chat blockquote {
+	border-left: 3px solid var(--c-line-strong);
+	padding-left: 10px;
+	color: var(--c-muted);
+}
+.prose-chat table {
+	border-collapse: collapse;
+	display: block;
+	overflow-x: auto;
+}
+.prose-chat th,
+.prose-chat td {
+	border: 1px solid var(--c-line);
+	padding: 4px 8px;
+}
+.prose-chat th {
+	background: var(--c-sunken);
+	font-weight: 600;
+}
+.prose-chat img {
+	max-width: 100%;
+	border-radius: 6px;
+}
+.prose-chat hr {
+	border: 0;
+	border-top: 1px solid var(--c-line);
+	margin: 1em 0;
+}
+
+/* 일하는 중 표시: 테두리를 따라 빛이 돈다. */
+@property --spin {
+	syntax: "<angle>";
+	initial-value: 0deg;
+	inherits: false;
+}
+/* 일하는 카드의 테두리를 도는 테마 빛. 마스크로 테두리 자리만 보인다 (반투명 카드에서도 안쪽은 비지 않는다). */
+.busy-ring {
+	position: relative;
+}
+.busy-ring::before {
+	content: "";
+	position: absolute;
+	inset: -1px;
+	border-radius: inherit;
+	padding: 1.5px;
+	background: conic-gradient(from var(--spin), transparent 0 55%, var(--g1) 70%, var(--g2) 83%, var(--g3) 95%, transparent 100%);
+	-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+	-webkit-mask-composite: xor;
+	mask-composite: exclude;
+	animation: ring-spin 2.4s linear infinite;
+	pointer-events: none;
+}
+/* Tailwind 의 spin(회전)과 이름이 겹치지 않게 따로 둔다. */
+@keyframes ring-spin {
+	to {
+		--spin: 360deg;
+	}
+}
+
+.caret::after {
+	content: "";
+	display: inline-block;
+	width: 7px;
+	height: 1em;
+	margin-left: 2px;
+	vertical-align: -2px;
+	background: var(--grad);
+	border-radius: 1px;
+	animation: blink 1s steps(2, start) infinite;
+}
+@keyframes blink {
+	to {
+		visibility: hidden;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.busy-ring::before,
+	.caret::after {
+		animation: none;
+	}
+}

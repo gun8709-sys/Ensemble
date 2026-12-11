@@ -1,0 +1,196 @@
+// PC 앱 패치를 만들어 NAS 에 올린다. PC 앱은 다시 설치하지 않고 이 패치를 받아 다음 시작 때 새 코드를 쓴다.
+//
+//   node scripts/pc-patch.mjs keygen                  패치 서명 키를 만든다(없을 때만). 공개키는 src/core/.../node/pcPatch.ts 에 넣는다.
+//   node scripts/pc-patch.mjs build [--min-base X]    앱을 빌드해 .build/pc 에 패치를 만든다.
+//       이 개발 폴더에서 돌고 있는 앙상블이 그 패치를 바로 받아, 일하는 세션이 없을 때 끄지 않고 적용한다.
+//   node scripts/pc-patch.mjs publish [--min-base X]  앱을 빌드해 NAS updates/pc 에 올린다.
+//
+// 패치용 빌드는 .build/pc-out 에 한다. 저장소의 out/ 은 건드리지 않는다 (시험 실행이 쓰고, 돌고 있는 앙상블과 섞이지 않게).
+//
+// 패치에 드는 것: out/ (창·엔진·화면), resources/ensemble-mobile (휴대폰 화면), scripts/task-event.mjs.
+// Electron 이나 node_modules 처럼 패치로 바꿀 수 없는 것이 바뀌면 --min-base 로 그 설치 버전(package.json version)을 적는다.
+// 그보다 낮은 설치에서는 이 패치를 쓰지 않는다.
+//
+// pc.json = { manifest: "<JSON 글>", signature: "<16진수 DER>" } (ECDSA P-256 + SHA-256, 휴대폰 화면 패치와 같은 모양)
+// manifest = { kind: 'pc-patch', seq, published, version, minBase, tree, files: { patch: { name, size, sha256 } } }
+// 서명 키: ~/.ensemble/keys/pc-patch.pem. 잃어버리면 이미 설치된 앱은 새 키로 서명한 패치를 받지 않는다.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { home, nasConfig, quote, ssh, upload } from '../mobile/scripts/nas.mjs';
+import { publicKeyText, signManifest, zip } from '../mobile/scripts/patch-bundle.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const keyFile = process.env.ENSEMBLE_PC_PATCH_KEY || path.join(home, 'keys', 'pc-patch.pem');
+
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+
+/** 패치에 넣을 파일 (저장소 기준 상대 경로, '/' 로 잇는다). */
+const PARTS = [
+	{ dir: 'out', deep: true },
+	{ dir: 'resources/ensemble-mobile', deep: false },
+	{ file: 'scripts/task-event.mjs' },
+];
+
+function walk(root, relative, deep, out) {
+	const full = path.join(root, relative);
+	for (const entry of fs.readdirSync(full, { withFileTypes: true })) {
+		const name = `${relative}/${entry.name}`;
+		if (entry.isDirectory()) {
+			if (deep) {
+				walk(root, name, deep, out);
+			}
+		} else if (entry.isFile() && !entry.name.startsWith('.')) {
+			out.push(name);
+		}
+	}
+}
+
+/**
+ * 패치에 넣을 파일 목록 (이름순). outDir 을 주면 out/ 대신 그 폴더의 빌드 결과를 out/ 으로 넣는다.
+ */
+export function patchFiles(root, outDir) {
+	const names = [];
+	for (const part of PARTS) {
+		if (part.file) {
+			if (fs.existsSync(path.join(root, part.file))) {
+				names.push(part.file);
+			}
+		} else if (part.dir === 'out' && outDir) {
+			const built = [];
+			if (fs.existsSync(outDir)) {
+				walk(outDir, '.', part.deep, built);
+			}
+			names.push(...built.map(name => `out/${name.slice(2)}`));
+		} else if (fs.existsSync(path.join(root, part.dir))) {
+			walk(root, part.dir, part.deep, names);
+		}
+	}
+	if (!names.some(name => name === 'out/main/index.js')) {
+		throw new Error(`${outDir ?? `${root}/out`}/main/index.js 가 없습니다. 먼저 빌드하세요.`);
+	}
+	const source = name => outDir && name.startsWith('out/') ? path.join(outDir, ...name.slice(4).split('/')) : path.join(root, ...name.split('/'));
+	return names.sort().map(name => ({ name, bytes: fs.readFileSync(source(name)) }));
+}
+
+/** 파일 전체의 지문. 이름순으로 "경로\0파일해시\n" 을 이은 SHA-256. 앱(pcPatch.ts 의 treeHash)과 같은 식. */
+export function treeHash(files) {
+	return sha256(Buffer.from([...files].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map(file => `${file.name}\0${sha256(file.bytes)}\n`).join(''), 'utf8'));
+}
+
+/** 패치 묶음을 만들고 서명한다. 돌려주는 files 는 NAS 의 updates/pc 에 올릴 파일 (pc.json 은 마지막에 올린다). */
+export function bundlePc({ root, outDir, seq, version, minBase, privateKeyPem }) {
+	const files = patchFiles(root, outDir);
+	const bytes = zip(files);
+	const name = `patch-${seq}.zip`;
+	const manifest = {
+		kind: 'pc-patch',
+		seq,
+		published: new Date(seq).toISOString(),
+		version,
+		minBase,
+		tree: treeHash(files),
+		files: { patch: { name, size: bytes.length, sha256: sha256(bytes) } },
+	};
+	return { manifest, json: signManifest(manifest, privateKeyPem), files: [{ name, bytes }], count: files.length };
+}
+
+/** 패치 서명 키(PEM). 없으면 create 일 때만 만든다. */
+function patchKey(create = false) {
+	if (!fs.existsSync(keyFile)) {
+		if (!create) {
+			throw new Error(`PC 패치 서명 키가 없습니다: ${keyFile} (node scripts/pc-patch.mjs keygen)`);
+		}
+		fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+		const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+		fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+		console.log(`PC 패치 서명 키를 만들었습니다: ${keyFile}`);
+	}
+	return fs.readFileSync(keyFile, 'utf8');
+}
+
+function option(name) {
+	const at = process.argv.indexOf(name);
+	return at > 0 ? process.argv[at + 1] : undefined;
+}
+
+/** 패치용 빌드 폴더. */
+const buildDir = path.join(repoRoot, '.build', 'pc-out');
+
+/** 빌드 번호(seq)를 넣어 앱을 .build/pc-out 에 새로 빌드한다. 앱은 이 번호로 지금 코드와 패치 중 새 것을 고른다. */
+function buildApp(seq) {
+	const cli = path.join(repoRoot, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js');
+	fs.rmSync(buildDir, { recursive: true, force: true });
+	const result = spawnSync(process.execPath, [cli, 'build', '--outDir', buildDir], { cwd: repoRoot, env: { ...process.env, ENSEMBLE_BUILD_SEQ: String(seq) }, stdio: 'inherit' });
+	if (result.status !== 0) {
+		throw new Error('앱 빌드가 실패했습니다.');
+	}
+}
+
+function make() {
+	const privateKeyPem = patchKey();
+	const seq = Date.now();
+	buildApp(seq);
+	const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+	const version = pkg.version;
+	const minBase = option('--min-base') ?? `${version.split('.')[0]}.0.0`;
+	return bundlePc({ root: repoRoot, outDir: buildDir, seq, version, minBase, privateKeyPem });
+}
+
+function publish() {
+	const config = nasConfig();
+	const dir = `${config.updates}/pc`;
+	const { manifest, json, files, count } = make();
+	const previous = ssh(config, `cat ${quote(`${dir}/pc.json`)} 2>/dev/null || true`).trim();
+	let previousName;
+	try {
+		previousName = previous ? JSON.parse(JSON.parse(previous).manifest).files.patch.name : undefined;
+	} catch {
+		previousName = undefined;
+	}
+	ssh(config, `mkdir -p ${quote(dir)} && [ ! -L ${quote(dir)} ] && chmod 700 ${quote(dir)}`);
+	for (const file of files) {
+		upload(config, `${dir}/${file.name}`, file.bytes);
+		console.log(`올림: ${file.name} (${(file.bytes.length / 1024).toFixed(0)} KB, 파일 ${count}개)`);
+	}
+	upload(config, `${dir}/pc.json`, Buffer.from(json));
+	// 파일을 먼저 제자리에 두고, 정보 파일은 마지막에 바꾼다. 바로 전 패치 파일은 받던 PC 를 위해 남긴다.
+	const keep = new Set([...files.map(file => file.name), 'pc.json', previousName].filter(Boolean));
+	const moves = [...files.map(file => file.name), 'pc.json'].map(name => `mv -f ${quote(`${dir}/${name}.part`)} ${quote(`${dir}/${name}`)}`);
+	const prune = `for f in ${quote(dir)}/patch-*.zip; do [ -e "$f" ] || continue; case "$(basename "$f")" in ${[...keep].map(quote).join('|')}) ;; *) rm -f "$f";; esac; done`;
+	ssh(config, `${moves.join(' && ')} && ${prune}`);
+	console.log(`NAS 에 PC 패치를 올렸습니다: ${manifest.version} · 빌드 ${manifest.seq} (설치 ${manifest.minBase} 이상). PC 앱이 다음 확인 때 받습니다.`);
+}
+
+const command = process.argv[2];
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	if (command === 'keygen') {
+		console.log(`앱에 넣을 공개키: ${publicKeyText(patchKey(true))}`);
+	} else if (command === 'build') {
+		const { manifest, json, files, count } = make();
+		const out = path.join(repoRoot, '.build', 'pc');
+		fs.mkdirSync(out, { recursive: true });
+		// 돌고 있는 앙상블이 이 폴더를 지켜본다. 묶음을 먼저 다 쓰고 정보 파일은 마지막에 한 번에 바꾼다.
+		for (const file of files) {
+			fs.writeFileSync(path.join(out, `${file.name}.part`), file.bytes);
+			fs.renameSync(path.join(out, `${file.name}.part`), path.join(out, file.name));
+		}
+		fs.writeFileSync(path.join(out, 'pc.json.part'), json);
+		fs.renameSync(path.join(out, 'pc.json.part'), path.join(out, 'pc.json'));
+		const keep = new Set([...files.map(file => file.name), 'pc.json']);
+		for (const name of fs.readdirSync(out)) {
+			if (!keep.has(name)) {
+				fs.rmSync(path.join(out, name), { recursive: true, force: true });
+			}
+		}
+		console.log(`만들었습니다: ${out} (${manifest.version} · 빌드 ${manifest.seq} · 파일 ${count}개). 이 폴더에서 돌고 있는 앙상블이 받아 일하는 세션이 없을 때 적용합니다.`);
+	} else if (command === 'publish') {
+		publish();
+	} else {
+		console.log('사용: node scripts/pc-patch.mjs keygen | build | publish [--min-base <설치 버전>]');
+		process.exitCode = 1;
+	}
+}

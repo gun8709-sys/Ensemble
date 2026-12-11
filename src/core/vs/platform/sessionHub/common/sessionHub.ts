@@ -1,0 +1,573 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Event } from '../../../base/common/event.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
+import { IReportFile } from './reportFiles.js';
+import { DispatchRoute, IDispatchPlan } from './sessionDispatch.js';
+import { ISessionWork, IWorkStep } from './sessionWork.js';
+
+// 세션 허브: 여러 Claude·Codex 세션을 만들고, 대화하고, 일감에 연결하는 서비스의 공용 계약.
+// 구현은 공유 프로세스(node)에 있어 창을 새로 고쳐도 에이전트 프로세스가 유지된다.
+
+export const ISessionHubService = createDecorator<ISessionHubService>('sessionHubService');
+export const SESSION_HUB_CHANNEL_NAME = 'sessionHub';
+
+/** 앙상블이 동시에 소유할 수 있는 에이전트 프로세스 수. 대기 중인 프로세스도 센다. */
+export const MAX_LIVE_PROCESSES = 256;
+/** 재시작 뒤 복원하는 소유 세션 목록의 상한. */
+export const MAX_ENTRIES = 256;
+
+export enum SessionKind {
+	Claude = 'claude',
+	Codex = 'codex',
+}
+
+/**
+ * busy: 에이전트가 작업 중. awake: 프로세스가 살아서 입력을 기다림.
+ * idle: 저장된 대화만 있고 프로세스는 없음. error: 마지막 실행이 실패함.
+ */
+export type SessionState = 'busy' | 'awake' | 'idle' | 'error';
+
+export interface ISessionUsage {
+	readonly inputTokens: number;
+	readonly outputTokens: number;
+	/** 현재 컨텍스트에 들어 있는 토큰 수. */
+	readonly contextTokens?: number;
+	readonly contextWindow?: number;
+	readonly costUsd?: number;
+}
+
+// ---- AI 계정 상태 (로그인·남은 사용량) ----
+
+/** 사용량 한도 창 하나 (예: 5시간, 1주). */
+export interface IUsageWindow {
+	readonly id: string;
+	/** 화면에 보일 이름 (예: "5시간", "1주 · Opus"). */
+	readonly label: string;
+	/** 쓴 비율 0~100. */
+	readonly usedPercent: number;
+	/** 다시 채워지는 때 (ms). */
+	readonly resetsAt?: number;
+	readonly status?: 'allowed' | 'warning' | 'rejected';
+}
+
+/** AI 하나의 남은 사용량. 공급자가 알려 준 때의 값이다. */
+export interface IProviderLimits {
+	readonly windows: readonly IUsageWindow[];
+	/** 이 값을 받은 때 (ms). */
+	readonly at: number;
+	/** 한도를 넘겨 추가 사용량으로 쓰는 중. */
+	readonly overage?: boolean;
+	/** 남은 크레딧 (Codex). */
+	readonly credits?: string;
+}
+
+/** AI 하나(Claude, Codex)의 설치·로그인·사용량 상태. */
+export interface IProviderStatus {
+	readonly kind: SessionKind;
+	readonly label: string;
+	readonly installed: boolean;
+	/** 모르면 undefined. */
+	readonly loggedIn?: boolean;
+	/** 요금제·로그인 방식 (예: "Max 5x", "ChatGPT"). */
+	readonly plan?: string;
+	/** 로그인할 때 터미널에 칠 명령. */
+	readonly loginCommand: string;
+	/** 로그인 안내 (한 줄씩). */
+	readonly loginSteps: readonly string[];
+	readonly limits?: IProviderLimits;
+	/** 로그인 상태를 마지막으로 확인한 때 (ms). */
+	readonly checkedAt: number;
+}
+
+export interface ISessionHubSession {
+	readonly id: string;
+	readonly kind: SessionKind;
+	readonly name: string;
+	readonly cwd: string;
+	readonly groupId: string | undefined;
+	readonly order: number;
+	readonly model: string | undefined;
+	readonly effort: string | undefined;
+	readonly permissionMode: string;
+	/** 자동 압축: 대화가 이 토큰 수(창)에 가까워지면 앞 대화를 요약한다. 0 이면 끔, 없으면 에이전트 기본. Claude 만. */
+	readonly autoCompact?: number;
+	/** 연결된 Jira 일감 키. */
+	readonly issueKey: string | undefined;
+	/** 공급자 쪽 대화 ID (Claude 세션 ID, Codex 스레드 ID). 재개할 때 쓴다. */
+	readonly providerSessionId: string | undefined;
+	readonly state: SessionState;
+	readonly keepAwake: boolean;
+	readonly hidden: boolean;
+	readonly createdAt: number;
+	readonly lastActivityAt: number;
+	readonly lastActivity: string | undefined;
+	readonly usage: ISessionUsage | undefined;
+	/** 사용자 답을 기다리는 질문·권한 요청 수. */
+	readonly pendingQuestions: number;
+	/** 하던 일 중에 바꿔서 지금 차례가 끝나면 적용될 설정. 없으면 모두 적용된 상태다. */
+	readonly pendingSettings?: readonly SessionSetting[];
+	readonly errorMessage: string | undefined;
+	readonly turnStartedAt: number | undefined;
+	/** 받은 지시, 에이전트가 알린 지금 하는 일, 마지막 보고. 관리창이 쓴다. */
+	readonly work: ISessionWork | undefined;
+	/** 하는 일에 맞춰 이름(별칭)이 바뀌었으면 처음 이름. */
+	readonly baseName?: string;
+	/** 다른 세션이 일을 나눠 맡기려고 받은 도우미 세션이면 그 세션의 ID. */
+	readonly helperOf?: string;
+	/** 도우미가 맡은 일. */
+	readonly helperTask?: string;
+	/** 관리창이 알아서 만든 세션(dispatch)이거나 도우미(helper). 사용자가 만든 세션은 없음. */
+	readonly origin?: 'dispatch' | 'helper';
+	/** 끝나지 않은 일감을 든 채 멈춘 세션 (지난 차례가 사용 한도·오류로 끝나지 못함). "멈춘 일 깨우기" 가 깨운다. */
+	readonly stalled?: boolean;
+	/** 사용 한도에 걸려 멈췄다. 이때(ms) 한도가 풀리면 하던 일을 알아서 이어서 한다. */
+	readonly limitResumeAt?: number;
+}
+
+/** 멈춘 일을 깨운 결과. */
+export interface IResumeStalledResult {
+	/** 깨워서 하던 일을 이어서 하게 한 세션 이름. */
+	readonly resumed: readonly string[];
+	readonly failed: readonly { readonly id: string; readonly name: string; readonly error: string }[];
+}
+
+export interface ISessionHubGroup {
+	readonly id: string;
+	readonly name: string;
+	readonly order: number;
+}
+
+export interface IBusSession {
+	readonly id: string;
+	readonly name: string;
+	readonly kind: string;
+	readonly cwd: string;
+	readonly state: string;
+	readonly online: boolean;
+	readonly owned: boolean;
+	/** 그 세션이 work_status 로 알린 지금 하는 일. */
+	readonly work?: { readonly task: string; readonly steps: readonly IWorkStep[]; readonly at: number };
+}
+
+export interface ISessionHubBusStatus {
+	readonly running: boolean;
+	readonly stateDir: string;
+	readonly error: string | undefined;
+	/** 버스에 등록된 세션 가운데 앙상블이 소유하지 않은 것. */
+	readonly externalSessions: readonly IBusSession[];
+}
+
+export interface ISessionHubSnapshot {
+	readonly sessions: readonly ISessionHubSession[];
+	readonly groups: readonly ISessionHubGroup[];
+	readonly liveProcesses: number;
+	readonly maxLiveProcesses: number;
+	readonly bus: ISessionHubBusStatus;
+	/** 이만큼 쉰 세션은 정리한다 (항상 깨어 있게 한 세션은 빼고). 0 이면 정리하지 않는다. */
+	readonly idleCleanupMs: number;
+}
+
+// ---- 대화 기록 ----
+
+export interface ISessionAttachment {
+	readonly name: string;
+	readonly mimeType: string;
+	/** 이미지 본문 (base64). 파일 첨부는 path 만 쓴다. */
+	readonly data?: string;
+	readonly path?: string;
+}
+
+export interface IQuestionOption {
+	readonly label: string;
+	readonly value: string;
+	readonly description?: string;
+	/** 선택지에 딸린 이미지 (Markdown 이미지 참조의 경로 또는 URL). */
+	readonly image?: string;
+}
+
+interface IEntryBase {
+	readonly id: string;
+	readonly ts: number;
+}
+
+export interface IUserEntry extends IEntryBase {
+	readonly type: 'user';
+	readonly text: string;
+	readonly attachments?: readonly ISessionAttachment[];
+	/** 다른 세션이 버스로 보낸 메시지일 때 보낸 쪽. */
+	readonly from?: { readonly id: string; readonly name: string };
+	/** 관리창에서 여러 세션에 한꺼번에 보낸 지시. */
+	readonly broadcast?: boolean;
+	/** 작업 중인 세션에 즉시 답을 받으려고 보낸 메시지. 하던 일과 따로 바로 답한다. */
+	readonly quick?: boolean;
+	/** 작업 중에 보내 에이전트가 아직 읽고 답하지 않은 메시지. 에이전트가 답하거나 차례가 끝나면 지운다. */
+	readonly waiting?: boolean;
+}
+
+export interface IAssistantEntry extends IEntryBase {
+	readonly type: 'assistant';
+	readonly text: string;
+	readonly streaming?: boolean;
+	/** 즉시 답: 하던 일을 멈추지 않고 이 대화의 사본으로 바로 답한 글. */
+	readonly quick?: boolean;
+	/** 즉시 답에 지시가 들어 있어 하던 일에도 전했는지. */
+	readonly forwarded?: boolean;
+}
+
+export interface IThinkingEntry extends IEntryBase {
+	readonly type: 'thinking';
+	readonly text: string;
+	readonly streaming?: boolean;
+}
+
+export interface IToolEntry extends IEntryBase {
+	readonly type: 'tool';
+	readonly name: string;
+	/** 한 줄 요약 (명령, 파일 경로 등). */
+	readonly title: string;
+	readonly input?: string;
+	readonly output?: string;
+	readonly status: 'running' | 'done' | 'error';
+}
+
+export interface INoticeEntry extends IEntryBase {
+	readonly type: 'notice';
+	readonly level: 'info' | 'warning' | 'error';
+	readonly text: string;
+}
+
+export interface IQuestionEntry extends IEntryBase {
+	readonly type: 'question';
+	/** permission: 도구 실행 허용 요청. question: 에이전트가 사용자에게 묻는 질문. */
+	readonly questionKind: 'permission' | 'question';
+	readonly title: string;
+	readonly detail?: string;
+	readonly options: readonly IQuestionOption[];
+	readonly allowFreeText: boolean;
+	readonly answer?: string;
+	readonly answeredAt?: number;
+}
+
+export interface IResultEntry extends IEntryBase {
+	readonly type: 'result';
+	readonly ok: boolean;
+	readonly durationMs: number;
+	readonly text?: string;
+}
+
+export interface IHandoffEntry extends IEntryBase {
+	readonly type: 'handoff';
+	readonly fromSessionId: string;
+	readonly fromName: string;
+	readonly toSessionId: string;
+	readonly toName: string;
+	readonly text: string;
+}
+
+export type SessionEntry = IUserEntry | IAssistantEntry | IThinkingEntry | IToolEntry | INoticeEntry | IQuestionEntry | IResultEntry | IHandoffEntry;
+
+export interface ISessionEntryEvent {
+	readonly sessionId: string;
+	/** add: 새 항목. update: 같은 ID의 항목을 통째로 바꿈. delta: 스트리밍 글자를 뒤에 붙임. */
+	readonly kind: 'add' | 'update' | 'delta';
+	readonly entry?: SessionEntry;
+	readonly entryId?: string;
+	readonly delta?: string;
+}
+
+// ---- 공급자 옵션 ----
+
+export interface IChoice {
+	readonly id: string;
+	readonly label: string;
+	readonly description?: string;
+	/** 보이지만 지금은 고를 수 없는 항목 (예: CLI 를 올려야 쓰는 모델). */
+	readonly disabled?: boolean;
+}
+
+export interface IProviderOptions {
+	readonly kind: SessionKind;
+	readonly label: string;
+	readonly available: boolean;
+	/** 사용할 수 없을 때의 이유와 해결 방법. */
+	readonly unavailableReason?: string;
+	readonly models: readonly IChoice[];
+	readonly defaultModel: string | undefined;
+	/** 모델을 고르지 않으면 실제로 쓰이는 모델 (알 때만). */
+	readonly fallbackModel?: IChoice;
+	/** 모델 설정에 대해 알릴 것 (예: Codex 설정의 모델을 이 계정에서 쓸 수 없음). */
+	readonly modelNotice?: string;
+	/** 모델마다 받는 생각 깊이. 없는 모델은 efforts 를 모두 받는다고 본다. */
+	readonly modelEfforts?: Readonly<Record<string, readonly string[]>>;
+	readonly efforts: readonly IChoice[];
+	readonly defaultEffort: string | undefined;
+	readonly permissionModes: readonly IChoice[];
+	readonly defaultPermissionMode: string;
+	readonly slashCommands: readonly string[];
+}
+
+export interface ICreateSessionOptions {
+	readonly kind: SessionKind;
+	readonly name?: string;
+	/** 비우면 전용 폴더를 만들어 쓴다. */
+	readonly cwd?: string;
+	readonly groupId?: string;
+	readonly model?: string;
+	readonly effort?: string;
+	readonly permissionMode?: string;
+	readonly issueKey?: string;
+	/** 인계받는 세션. 지정하면 최근 대화와 일감 키를 넘겨받는다. */
+	readonly handoffFrom?: string;
+}
+
+/** 하던 일 중에도 바꿀 수 있는 세션 설정. */
+export type SessionSetting = 'model' | 'effort' | 'permissionMode' | 'autoCompact';
+
+export interface IUpdateSessionResult {
+	/** 바꾼 설정 가운데 지금 차례가 끝나야 적용되는 것. */
+	readonly pending: readonly SessionSetting[];
+}
+
+export interface IUpdateSessionOptions {
+	readonly name?: string;
+	readonly groupId?: string | null;
+	readonly model?: string | null;
+	readonly effort?: string | null;
+	readonly permissionMode?: string;
+	/** 자동 압축 창(토큰). 0 이면 끔, null 이면 에이전트 기본. */
+	readonly autoCompact?: number | null;
+	readonly keepAwake?: boolean;
+	readonly hidden?: boolean;
+	readonly issueKey?: string | null;
+}
+
+export interface ISessionPlacement {
+	readonly id: string;
+	readonly groupId: string | undefined;
+	readonly order: number;
+}
+
+// ---- AI일감 ----
+
+/** 예정, 진행 중, 완료, 보류. 보류는 기록과 맞추려고 값을 'unknown' 으로 둔다 (상태를 정하지 않은 일감도 보류다). */
+export type TaskStatus = 'todo' | 'doing' | 'done' | 'unknown';
+
+/**
+ * 일감의 사건 하나. 사건의 종류와 일감이 생기고 끝나는 규칙은 common/taskFlow.ts 첫머리에 있다.
+ * 갈래(도우미)와 합침은 sessionId·fromSessionId·toSessionId 로 잇는다.
+ */
+export interface ITaskEvent {
+	readonly id: string;
+	readonly ts: number;
+	readonly issueKey: string;
+	/** born, assign, work, step, message, feedback, question, answer, fork, join, handoff, report, commit, push, status, note 등. */
+	readonly kind: string;
+	readonly summary: string;
+	readonly sessionId?: string;
+	readonly sessionName?: string;
+	/** 발신·수신 세션 (세션 사이 메시지·인계). */
+	readonly fromSessionId?: string;
+	readonly toSessionId?: string;
+	readonly repo?: string;
+	readonly worktree?: string;
+	readonly cl?: string;
+	/** 근거: 원문, 출처, 사건 ID 등. */
+	readonly evidence?: string;
+	readonly status?: TaskStatus;
+	/** 인과관계가 확인된 앞선 사건의 ID. */
+	readonly causeId?: string;
+	/** 누가 일으켰나. 없으면 종류로 짐작한다 (taskEventActor). */
+	readonly actor?: TaskActor;
+	/** 이 사건 때의 완성도 (0~100). */
+	readonly progress?: number;
+	/** born: 일감의 목적 (일을 시킨 지시). */
+	readonly purpose?: string;
+	/** born: 어디서 생겼나 (chat, dispatch, helper, manual). */
+	readonly origin?: string;
+	/** commit·push: 버전 관리 도구와 가지. */
+	readonly vcs?: 'git' | 'p4';
+	readonly branch?: string;
+	/** report·question: 이 보고로 끝난 차례에 에이전트가 일한 시간. */
+	readonly durationMs?: number;
+	/** status(완료): 끝날 때까지의 총 작업 시간 (겹친 시간은 한 번만), 에이전트마다 일한 시간의 합, 참여한 에이전트 수. */
+	readonly workMs?: number;
+	readonly agentMs?: number;
+	readonly agentCount?: number;
+}
+
+export type TaskActor = 'user' | 'agent' | 'system';
+
+/** 새로 남길 사건. ID 와 시각은 기록할 때 붙는다. title 은 일감 제목이 없을 때 제목으로 쓴다. */
+export type TaskEventInit = Omit<ITaskEvent, 'id' | 'ts'> & { readonly title?: string };
+
+export interface ITask {
+	readonly issueKey: string;
+	readonly title: string;
+	readonly status: TaskStatus;
+	readonly sessionIds: readonly string[];
+	readonly eventCount: number;
+	readonly lastEvent: ITaskEvent | undefined;
+	readonly updatedAt: number;
+	readonly removedFromBoard: boolean;
+	/** 일감의 목적. */
+	readonly purpose?: string;
+	/** 완성도 (0~100). 단계를 알린 적이 없으면 없다. */
+	readonly progress?: number;
+	/** 첫 사건의 시각. */
+	readonly createdAt: number;
+	/** 끝난 시각 (완료일 때). */
+	readonly closedAt?: number;
+	/** 올린 변경 (커밋 해시·변경 목록 번호), 오래된 것부터. */
+	readonly changes: readonly string[];
+	/** 일감이 생긴 곳: chat(세션 채팅), dispatch(관리창 지시), manual(직접 배정). */
+	readonly origin?: string;
+	/** 누군가 이 일감을 하고 있던 시간 (작업이 겹친 시간은 한 번만). 끝나기 전이면 지금까지. */
+	readonly workMs: number;
+	/** 에이전트마다 일한 시간을 더한 값. */
+	readonly agentMs: number;
+	/** 이 일감에서 일한 에이전트 세션 수 (도우미 포함). */
+	readonly agentCount: number;
+}
+
+// ---- 관리창 ----
+
+/**
+ * 관리창의 보고 흐름에 쌓이는 항목.
+ * done: 작업을 마치고 보고함. failed: 실패하거나 중단됨. question: 답이 필요함. instruction: 관리창에서 지시함.
+ * system: 앙상블이 알아서 한 일 (도우미 세션 발급, 오래 쉰 세션 정리).
+ */
+export interface ISessionReport {
+	readonly id: string;
+	readonly ts: number;
+	readonly kind: 'done' | 'failed' | 'question' | 'instruction' | 'system' | 'answer';
+	/** instruction 이 아니면 보고한 세션. */
+	readonly sessionId?: string;
+	readonly sessionName?: string;
+	readonly text: string;
+	readonly durationMs?: number;
+	/** instruction: 지시를 받은 세션 이름들. */
+	readonly targets?: readonly string[];
+	/** 보고에 딸린 원본 파일(보고서·이미지·영상). 복사하지 않고 경로만 둔다. */
+	readonly files?: readonly IReportFile[];
+	/** text 는 앞부분이고, 전문은 getReport 로 받는다. */
+	readonly long?: boolean;
+	/** instruction: 알아서 맡긴 지시면 받은 세션을 고른 방식과 까닭. chosen 은 사용자가 직접 바꾼 것. */
+	readonly route?: DispatchRoute | 'chosen';
+	readonly reason?: string;
+}
+
+/** 알아서 맡길 때 새 세션을 만들게 되면 쓸 모델·생각 깊이·권한. 이미 있는 세션이 받으면 쓰지 않는다. 비우면 기본값. */
+export interface IDispatchSettings {
+	readonly model?: string;
+	readonly effort?: string;
+	readonly permissionMode?: string;
+}
+
+/** 알아서 맡긴 결과. */
+export interface IDispatchResult extends IDispatchPlan {
+	readonly sessionId: string;
+}
+
+/** 보고 하나의 전문. */
+export interface ISessionReportDetail extends ISessionReport {
+	readonly body: string;
+}
+
+/** 답을 기다리는 질문·권한 요청 하나. */
+export interface IPendingQuestion {
+	readonly sessionId: string;
+	readonly sessionName: string;
+	readonly kind: SessionKind;
+	readonly entry: IQuestionEntry;
+}
+
+export interface IBroadcastResult {
+	/** 지시를 전한 세션 수. */
+	readonly sent: number;
+	/** 전하지 못한 세션과 까닭. */
+	readonly failed: readonly { readonly id: string; readonly name: string; readonly error: string }[];
+}
+
+export interface ISessionHubService {
+	readonly _serviceBrand: undefined;
+
+	readonly onDidChangeSnapshot: Event<ISessionHubSnapshot>;
+	readonly onDidSessionEntry: Event<ISessionEntryEvent>;
+	readonly onDidChangeTasks: Event<void>;
+	readonly onDidAddReport: Event<ISessionReport>;
+
+	getSnapshot(): Promise<ISessionHubSnapshot>;
+	getHistory(sessionId: string): Promise<SessionEntry[]>;
+	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
+	getRecentFolders(): Promise<string[]>;
+
+	createSession(options: ICreateSessionOptions): Promise<ISessionHubSession>;
+	updateSession(sessionId: string, options: IUpdateSessionOptions): Promise<IUpdateSessionResult>;
+	/** 세션을 지운다. 대화 기록은 남겨 둘 수 있다. Jira 이슈는 건드리지 않는다. */
+	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
+	placeSessions(placements: readonly ISessionPlacement[]): Promise<void>;
+
+	createGroup(name: string): Promise<ISessionHubGroup>;
+	renameGroup(groupId: string, name: string): Promise<void>;
+	/** 그룹만 지운다. 안의 세션은 그룹 밖으로 나온다. */
+	deleteGroup(groupId: string): Promise<void>;
+	reorderGroups(groupIds: readonly string[]): Promise<void>;
+
+	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
+	/** 하던 일을 멈춘다. thenRead 면 작업 중에 보낸(아직 읽지 않은) 메시지를 버리지 않고 멈춘 뒤 바로 읽게 한다. */
+	interrupt(sessionId: string, thenRead?: boolean): Promise<void>;
+	wake(sessionId: string): Promise<void>;
+	sleep(sessionId: string): Promise<void>;
+	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;
+	/** 다른 세션에 메시지를 보낸다 (피드백, 세션 사이 대화). */
+	sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string): Promise<void>;
+
+	startBus(): Promise<ISessionHubBusStatus>;
+	stopBus(): Promise<ISessionHubBusStatus>;
+
+	getTasks(): Promise<ITask[]>;
+	getTaskEvents(issueKey: string): Promise<ITaskEvent[]>;
+	recordTaskEvent(event: TaskEventInit): Promise<ITaskEvent>;
+	setTaskStatus(issueKey: string, status: TaskStatus): Promise<void>;
+	removeTaskFromBoard(issueKey: string, removed: boolean): Promise<void>;
+	/** 잘못 만들어진 일감을 지운다. 보드·목록에서 사라지고, 그 일감을 든 세션은 일감에서 풀린다. 지운 번호는 다시 쓰지 않는다. */
+	deleteTask(issueKey: string): Promise<void>;
+	/** 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류로 차례가 끝나지 못함)을 모두 깨워 하던 일을 이어서 하게 한다. */
+	resumeStalled(): Promise<IResumeStalledResult>;
+
+	/** 보고 흐름. 새것부터 limit 개. */
+	/** AI 별 설치·로그인·남은 사용량. */
+	getProviders(): Promise<IProviderStatus[]>;
+	refreshProviders(): Promise<IProviderStatus[]>;
+	readonly onDidChangeProviders: Event<readonly IProviderStatus[]>;
+
+	getReports(limit?: number): Promise<ISessionReport[]>;
+	/** 보고 하나의 전문과 딸린 파일. 없으면 undefined. */
+	getReport(reportId: string): Promise<ISessionReportDetail | undefined>;
+	/** 모든 세션의 답을 기다리는 질문. 오래 기다린 것부터. */
+	getPendingQuestions(): Promise<IPendingQuestion[]>;
+	/**
+	 * 여러 세션에 같은 지시를 보낸다. 쉬는 세션은 깨어나고, 작업 중인 세션은 지금 차례가 끝난 뒤 이어서 받는다.
+	 * 다른 앱의 세션(버스에만 있는 세션)은 받은 편지함으로 전한다.
+	 * attachments 는 sendMessage 와 같은 첨부(이미지 data·파일 path). 다른 앱의 세션에는 저장한 경로를 글 끝에 적어 전한다.
+	 */
+	broadcast(sessionIds: readonly string[], text: string, attachments?: readonly ISessionAttachment[]): Promise<IBroadcastResult>;
+	/** 지시를 누가 받을지 미리 본다 (그 일을 하던 세션 → 남는 세션 → 새 세션). */
+	planDispatch(text: string): Promise<IDispatchPlan>;
+	/** 지시를 알아서 맡긴다. sessionId 를 주면 그 세션에 맡긴다. 새 세션을 만들게 되면 settings 의 모델·생각 깊이·권한으로 만든다. attachments 는 맡긴 세션이 sendMessage 처럼 받는다. */
+	dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments?: readonly ISessionAttachment[]): Promise<IDispatchResult>;
+	/** 쉰 지 이만큼 지난 세션을 정리한다. 0 이면 끈다. */
+	setIdleCleanup(ms: number): Promise<void>;
+	/** 작업 중인 세션에 서두르라고 알린다. 나눌 수 있는 일은 도우미 세션을 받아 나누게 한다. */
+	hurry(sessionId: string): Promise<void>;
+	/**
+	 * 작업 중인 세션에서 바로 답을 받는다. 하던 일은 멈추지 않고, 이 대화의 사본이 지금까지 아는 것으로 답한다.
+	 * 답에 하던 일을 바꾸는 지시가 들어 있으면 하던 일에도 전한다. 쉬는 세션이면 보통 메시지로 보낸다.
+	 * entryId 를 주면 작업 중에 이미 보낸(아직 읽지 않은) 그 메시지에 바로 답한다. 이때 text 는 쓰지 않는다.
+	 */
+	askNow(sessionId: string, text: string, entryId?: string): Promise<void>;
+}

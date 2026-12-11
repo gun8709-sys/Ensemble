@@ -1,0 +1,14 @@
+{
+	"extends": "./tsconfig.node.json",
+	"compilerOptions": {
+		"composite": false,
+		"noEmit": false,
+		"rootDir": "src",
+		"outDir": ".test-out",
+		"module": "ES2022",
+		"sourceMap": true,
+		"declaration": false,
+		"incremental": false
+	},
+	"include": ["src/core/vs/**/*", "src/shared/**/*"]
+}

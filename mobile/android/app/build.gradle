@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+// 버전·서명·화면 패치 공개키는 mobile/scripts/build-android.mjs 가 넘긴다 (버전은 mobile/android/version.json).
+def p = { String k, String d -> project.hasProperty(k) ? project.property(k).toString() : d }
+
+android {
+    namespace 'com.aicompany.mobile'
+    compileSdk 35
+    defaultConfig {
+        // 옛 앱(AICompany 앙상블 0.8.x)과 같은 앱 ID·같은 서명 키라, 그 위에 덮어 설치되고 페어링 정보가 그대로 남는다.
+        applicationId 'com.AIensemble.mobile'
+        minSdk 29
+        targetSdk 35
+        versionCode p('ensembleVersionCode', '1').toInteger()
+        versionName p('ensembleVersion', '0.0.0')
+        // 화면 패치 서명을 확인하는 공개키 (P-256, SPKI DER 의 base64). 비어 있으면 패치를 받지 않는다.
+        buildConfigField 'String', 'PATCH_KEY', '"' + p('ensemblePatchKey', '') + '"'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (project.hasProperty('ensembleKeystore')) {
+                storeFile file(p('ensembleKeystore', ''))
+                storePassword p('ensembleKeyPassword', '')
+                keyAlias 'ensemble'
+                keyPassword p('ensembleKeyPassword', '')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (project.hasProperty('ensembleKeystore')) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+}
