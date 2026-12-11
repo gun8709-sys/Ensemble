@@ -245,7 +245,7 @@ async function deleteTask(task: ITask): Promise<void> {
 		return;
 	}
 	if (await attempt(hub.deleteTask(task.issueKey).then(() => true), '일감을 지우지 못했습니다')) {
-		navigate({ name: 'tasks' });
+		navigate({ name: 'tasks' }, { replace: true });
 		toast(`${task.issueKey} 일감을 지웠습니다`, 'ok');
 	}
 }

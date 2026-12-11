@@ -1,7 +1,7 @@
 // 앱 틀: 왼쪽 그림 단추 줄, 가운데 화면, 알림 띠와 대화상자.
 
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { CheckCircle2, Inbox, Info, KanbanSquare, LayoutGrid, MessagesSquare, Settings, TriangleAlert, Unplug } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, Inbox, Info, KanbanSquare, LayoutGrid, MessagesSquare, Settings, TriangleAlert, Unplug } from 'lucide-react';
 import { useEffect } from 'react';
 import { Tip } from './components/Floating';
 import { PromptHost } from './components/Prompt';
@@ -9,7 +9,7 @@ import { EASE } from './components/ui';
 import { LoginGuideDialog } from './components/Usage';
 import { connected, native } from './lib/engine';
 import { cx, oneLine } from './lib/format';
-import { navigate, Route, useRoute } from './lib/nav';
+import { goBack, goForward, navigate, Route, useNavTargets, useRoute } from './lib/nav';
 import { onReport, useStore } from './lib/store';
 import { ChatView } from './views/Chat';
 import { CommandCenter } from './views/CommandCenter';
@@ -42,6 +42,94 @@ function RailButton({ item, active, badge, dot }: { item: typeof RAIL[number]; a
 	);
 }
 
+/** 단추 풍선에 보일 화면 이름. */
+function routeLabel(route: Route, sessionName: (id: string) => string | undefined): string {
+	switch (route.name) {
+		case 'center': return '관리창';
+		case 'chat': return route.sessionId ? `대화 · ${sessionName(route.sessionId) ?? '세션'}` : '대화';
+		case 'tasks': return route.issueKey ? `AI일감 · ${route.issueKey}` : 'AI일감';
+		case 'reports': return '보고';
+		case 'settings': return '설정';
+	}
+}
+
+const IS_MAC = /Mac/i.test(navigator.platform);
+
+/** 뒤로·앞으로 단추. 풍선에 갈 곳과 단축키를 보인다. */
+function HistoryButtons() {
+	const sessions = useStore(state => state.snapshot?.sessions);
+	useStore(state => state.tasks);
+	const { back, forward } = useNavTargets();
+	const name = (id: string) => sessions?.find(session => session.id === id)?.name;
+	const items = [
+		{ icon: ChevronLeft, target: back, go: goBack, label: '뒤로', key: IS_MAC ? '⌘[' : 'Alt+←' },
+		{ icon: ChevronRight, target: forward, go: goForward, label: '앞으로', key: IS_MAC ? '⌘]' : 'Alt+→' },
+	];
+	return (
+		<div className="no-drag mb-1 flex gap-0.5">
+			{items.map(item => (
+				<Tip key={item.label} label={item.target ? `${item.label} · ${routeLabel(item.target, name)} (${item.key})` : `${item.label} · 갈 곳 없음`} placement="right">
+					<button
+						type="button"
+						onClick={() => item.go()}
+						disabled={!item.target}
+						className="flex h-7 w-6 items-center justify-center rounded-lg text-faint transition-colors duration-150 hover:bg-sunken hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+					>
+						<item.icon size={16} strokeWidth={2} />
+					</button>
+				</Tip>
+			))}
+		</div>
+	);
+}
+
+/** 대화상자가 떠 있으면 그 뒤 화면을 바꾸지 않는다. */
+function dialogOpen(): boolean {
+	return !!document.querySelector('[role="dialog"]');
+}
+
+/** Alt+←/→(맥은 ⌘[ ⌘]), 키보드의 뒤로·앞으로 키, 마우스 4·5번(뒤로·앞으로) 단추. */
+function useHistoryKeys(): void {
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.isComposing || dialogOpen()) {
+				return;
+			}
+			let go: (() => boolean) | undefined;
+			if (event.key === 'BrowserBack') {
+				go = goBack;
+			} else if (event.key === 'BrowserForward') {
+				go = goForward;
+			} else if (IS_MAC ? (event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey) : (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey)) {
+				const backKey = IS_MAC ? '[' : 'ArrowLeft';
+				const forwardKey = IS_MAC ? ']' : 'ArrowRight';
+				go = event.key === backKey ? goBack : event.key === forwardKey ? goForward : undefined;
+			}
+			if (go) {
+				event.preventDefault();
+				go();
+			}
+		};
+		const onMouse = (event: MouseEvent) => {
+			if (event.button !== 3 && event.button !== 4) {
+				return;
+			}
+			event.preventDefault();
+			if (event.type === 'mouseup' && !dialogOpen()) {
+				(event.button === 3 ? goBack : goForward)();
+			}
+		};
+		window.addEventListener('keydown', onKey);
+		window.addEventListener('mousedown', onMouse, true);
+		window.addEventListener('mouseup', onMouse, true);
+		return () => {
+			window.removeEventListener('keydown', onKey);
+			window.removeEventListener('mousedown', onMouse, true);
+			window.removeEventListener('mouseup', onMouse, true);
+		};
+	}, []);
+}
+
 function Rail({ route }: { route: Route }) {
 	const questions = useStore(state => state.questions.filter(question => question.entry.answer === undefined).length);
 	const busy = useStore(state => state.snapshot?.sessions.filter(session => session.state === 'busy').length ?? 0);
@@ -61,6 +149,7 @@ function Rail({ route }: { route: Route }) {
 					/>
 				</div>
 			</Tip>
+			<HistoryButtons />
 			{RAIL.map(item => <RailButton key={item.name} item={item} active={route.name === item.name} badge={item.name === 'center' ? questions : undefined} />)}
 			<div className="flex-1" />
 			<RailButton item={{ name: 'settings', icon: Settings, label: updateReady ? '설정 · 새 버전 준비됨' : '설정' }} active={route.name === 'settings'} dot={updateReady} />
@@ -120,6 +209,7 @@ function Screen({ route }: { route: Route }) {
 export function App() {
 	const route = useRoute();
 	useDesktopNotifications();
+	useHistoryKeys();
 
 	if (!connected) {
 		return (

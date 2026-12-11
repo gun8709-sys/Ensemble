@@ -453,7 +453,7 @@ export function ChatView({ sessionId }: { sessionId: string | undefined }) {
 
 	useEffect(() => {
 		if (ready && sessionId && !sessions.some(item => item.id === sessionId)) {
-			navigate({ name: 'chat' });
+			navigate({ name: 'chat' }, { replace: true });
 		}
 	}, [ready, sessionId, sessions]);
 
