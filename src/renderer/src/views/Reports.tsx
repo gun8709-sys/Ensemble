@@ -66,12 +66,22 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 			setBody(detail?.body ?? report.text);
 		}
 	};
+	// 길어서 접히는 보고만 펼치기·접기를 한다.
+	const foldable = Boolean(report.long || report.text.length > 260);
+	// 글을 끌어 고르는 중에 누른 것은 펼치기·접기로 보지 않는다(복사하려고 고른 글이 풀리지 않게).
+	const selecting = () => Boolean(window.getSelection()?.toString());
 	return (
-		<motion.div layout="position" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.24, ease: EASE }} className="group rounded-xl border border-transparent px-2.5 py-2 transition-colors hover:border-line hover:bg-panel">
-			<div className="flex items-center gap-1.5 text-[11.5px]">
+		<motion.div layout="position" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.24, ease: EASE }} className={cx('group rounded-xl border px-3 py-2.5 transition-colors', open ? 'border-accent/40 bg-panel' : 'border-line bg-panel/50 hover:bg-panel')}>
+			{/* 제목 줄: 길게 접히는 보고는 눌러 펼치고 접는다. 대화는 오른쪽 화살표로 연다. */}
+			<div
+				className={cx('flex items-center gap-1.5 text-[11.5px]', foldable && 'cursor-pointer')}
+				onClick={foldable ? () => { if (!selecting()) { void toggle(); } } : undefined}
+			>
 				<Icon size={13} className={cx('shrink-0', kind.color)} />
 				{report.sessionName ? (
-					<button type="button" onClick={() => report.sessionId && openChat(report.sessionId)} className="truncate font-semibold text-fg hover:text-accent">{report.sessionName}</button>
+					foldable
+						? <span className="truncate font-semibold text-fg">{report.sessionName}</span>
+						: <button type="button" onClick={() => report.sessionId && openChat(report.sessionId)} className="truncate font-semibold text-fg hover:text-accent">{report.sessionName}</button>
 				) : (
 					<span className="font-semibold">{kind.label}</span>
 				)}
@@ -80,15 +90,28 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 				<span className="flex-1" />
 				{report.durationMs ? <span className="text-faint tabular-nums">{formatDuration(report.durationMs)}</span> : null}
 				<Tip label={formatClock(report.ts)}><span className="shrink-0 text-faint">{formatAgo(report.ts)}</span></Tip>
+				{foldable && (
+					<Tip label={open ? '접기' : '전체 보기'}>
+						<button type="button" onClick={event => { event.stopPropagation(); void toggle(); }} className="text-faint hover:text-fg" aria-label={open ? '접기' : '전체 보기'}>
+							<ChevronDown size={13} className={cx('transition-transform', open && 'rotate-180')} />
+						</button>
+					</Tip>
+				)}
 				{report.sessionId && (
-					<button type="button" onClick={() => openChat(report.sessionId!)} className="text-faint opacity-0 transition-opacity hover:text-fg group-hover:opacity-100" aria-label="대화 열기"><ArrowUpRight size={13} /></button>
+					<Tip label="대화 열기">
+						<button type="button" onClick={event => { event.stopPropagation(); openChat(report.sessionId!); }} className={cx('text-faint transition-opacity hover:text-fg', foldable ? 'opacity-60 group-hover:opacity-100' : 'opacity-0 group-hover:opacity-100')} aria-label="대화 열기"><ArrowUpRight size={13} /></button>
+					</Tip>
 				)}
 			</div>
-			<div className={cx('mt-1 cursor-pointer text-[12.5px]', !open && (dense ? 'line-clamp-3' : 'line-clamp-6'))} onClick={() => void toggle()}>
+			{/* 본문: 접혀 있을 때만 눌러 펼친다. 펼친 뒤에는 눌러도 접히지 않아 글을 골라 복사할 수 있다. */}
+			<div
+				className={cx('mt-1 text-[12.5px]', open ? 'selectable cursor-text' : foldable && 'cursor-pointer', !open && (dense ? 'line-clamp-3' : 'line-clamp-6'))}
+				onClick={foldable && !open ? () => { if (!selecting()) { void toggle(); } } : undefined}
+			>
 				<Markdown text={open && body !== undefined ? body : report.text} />
 			</div>
-			{(report.long || (report.text.length > 260)) && (
-				<button type="button" onClick={() => void toggle()} className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] text-faint hover:text-fg">
+			{foldable && (
+				<button type="button" onClick={() => void toggle()} className="mt-1 inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-faint hover:bg-sunken hover:text-fg">
 					<ChevronDown size={12} className={cx('transition-transform', open && 'rotate-180')} />{open ? '접기' : '전체 보기'}
 				</button>
 			)}
@@ -116,7 +139,7 @@ export function ReportFeed({ dense }: { dense?: boolean }) {
 					{ value: 'instruction', label: <Megaphone size={13} />, tip: '지시·앙상블' },
 				]} />
 			</div>
-			<div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
+			<div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
 				<AnimatePresence initial={false}>
 					{shown.map(report => <ReportItem key={report.id} report={report} dense={dense} />)}
 				</AnimatePresence>
