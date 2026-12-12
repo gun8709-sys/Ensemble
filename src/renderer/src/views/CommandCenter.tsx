@@ -144,7 +144,7 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 				clear();
 				clearAttachments();
 				clearSelection();
-				toast(result.failed.length ? `${result.sent}곳에 전함, ${result.failed.length}곳 실패: ${result.failed.map(item => item.name).join(', ')}` : `${result.sent}개 세션에 지시했습니다`, result.failed.length ? 'error' : 'ok');
+				toast(result.failed.length ? `${result.sent}곳에 전함, ${result.failed.length}곳 실패 — ${result.failed.map(item => `${item.name}: ${item.error}`).join(' / ')}` : `${result.sent}개 세션에 지시했습니다`, result.failed.length ? 'error' : 'ok');
 			}
 		} else {
 			const result = await attempt(hub.dispatch(value, chosen, chosen ? undefined : kindSettings, attachments), '맡기지 못했습니다');
@@ -161,7 +161,8 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 	const pickItems = [
 		{ icon: Sparkles, label: '알아서 고르기', onSelect: () => setChosen(undefined) },
 		'divider' as const,
-		...sessions.filter(session => !session.hidden).slice(0, 30).map(session => ({ label: session.name, onSelect: () => setChosen(session.id) })),
+		// 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않는다 (엔진도 막는다)
+		...sessions.filter(session => !session.hidden && !session.reviewer).slice(0, 30).map(session => ({ label: session.name, onSelect: () => setChosen(session.id) })),
 	];
 
 	return (
@@ -239,7 +240,14 @@ export function CommandCenter() {
 	// 묶음마다 아래 여백(mb-5 = 20px)이 있다. 카드 사이 간격 gap-3 = 12px.
 	const grid = useFillGrid(scroller, sections.map(section => section.sessions.length), 12, sections.length * 20);
 
-	const toggle = (id: string) => setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
+	const toggle = (id: string) => {
+		// 고르기는 일괄 지시용이다. 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않으니 고르지 못하게 한다 (풀기는 된다)
+		if (!selected.includes(id) && sessions.find(session => session.id === id)?.reviewer) {
+			toast('리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다', 'error');
+			return;
+		}
+		setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
+	};
 
 	return (
 		<div className="flex h-full min-w-0">

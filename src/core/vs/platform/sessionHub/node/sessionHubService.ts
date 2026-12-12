@@ -1704,6 +1704,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				`리뷰를 받아야 하는 작업: ${reviewer.scope}`,
 				'다른 세션들은 세션 버스 공지로 이 사실을 알고, 그 작업을 하면 session_send 로 이 세션에 리뷰를 요청합니다.',
 				'요청이 오면 역할대로 검토하고 요청한 세션에 session_send 로 결과를 답하세요 (리뷰 결과는 짧게 쓰기의 예외). 지적을 고친 뒤 다시 요청이 오면 재검토합니다.',
+				'리뷰 말고 다른 일은 맡지 않습니다. 다른 세션이 리뷰 요청이 아닌 일(코드 고치기·조사·빌드·파일 정리 등)을 맡기거나 나눠 하자고 하면 그 일은 하지 말고, 리뷰어라 리뷰만 한다고 짧게 답하세요. 사용자가 이 대화에 직접 쓴 지시는 따릅니다.',
 				'요청이 없을 때는 기다립니다. 이 세션은 늘 깨어 있고, 오래 쉬어도 정리되지 않습니다.',
 			);
 		}
@@ -2581,7 +2582,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 	/**
 	 * 리뷰어로 지정하거나(역할·대상 작업을 고치거나) 푼다.
-	 * 지정한 세션은 늘 깨어 있고(keepAwake), 하는 일에 맞춰 이름이 바뀌지 않으며, 오래 쉬어도 정리되지 않고, 지시 배정·도우미 대상에서 빠진다.
+	 * 지정한 세션은 늘 깨어 있고(keepAwake), 하는 일에 맞춰 이름이 바뀌지 않으며, 오래 쉬어도 정리되지 않고, 지시 배정(직접 골라 맡기기·일괄 지시 포함)·도우미 대상에서 빠진다.
 	 * 역할은 그 세션의 시스템 지시에 고정되고(instructions), 지정·바뀜·해제는 그 세션에 메시지로 알린다.
 	 * 다른 세션들은 세션 버스 공지 reviewer:<id> 로 안다 (지정·바뀜·해제 때 메시지, 새로 시작하는 세션은 session-chat MCP 의 시작 안내문).
 	 */
@@ -2636,7 +2637,8 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			`리뷰를 받아야 하는 작업: ${scope}`,
 			'세션 버스에 공지로 걸려 다른 세션들이 압니다. 그 작업을 한 세션은 끝났다고 보고하거나 커밋하기 전에 session_send 로 이 세션에 리뷰를 요청합니다.',
 			'요청이 오면 역할대로 검토하고, 요청한 세션에 session_send 로 결과를 답하세요. 지적을 고친 뒤 다시 요청이 오면 재검토합니다.',
-			'이 세션은 늘 깨어 있고 오래 쉬어도 정리되지 않으며, 지시 배정·도우미 대상에서 빠집니다. 이 안내에는 한 줄로만 답하고 요청을 기다리세요.',
+			'이 세션은 늘 깨어 있고 오래 쉬어도 정리되지 않으며, 관리창의 지시 배정·도우미 대상에서 빠집니다.',
+			'리뷰 말고 다른 일은 맡지 않습니다. 다른 세션이 리뷰가 아닌 일을 맡기려 하면 하지 말고 리뷰어라 리뷰만 한다고 답하세요. 이 안내에는 한 줄로만 답하고 요청을 기다리세요.',
 		].join('\n'));
 	}
 
@@ -2661,6 +2663,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				`이 작업을 했으면 끝났다고 보고하거나 커밋하기 전에 session_send 로 이 리뷰어(to="${record.id}")에게 리뷰를 요청하세요.`,
 				'요청에는 ① 작업 폴더 절대 경로(git 이면 브랜치·기준 커밋, 아니면 고친 파일 목록) ② 바꾼 내용과 의도 한두 줄 ③ 특히 봐 줬으면 하는 부분을 적습니다.',
 				'리뷰 결과는 같은 버스로 답장이 옵니다. 지적을 고친 뒤 다시 요청하면 재검토합니다.',
+				'리뷰어에게는 리뷰 요청만 보냅니다. 코드 고치기·조사·빌드 같은 다른 일을 맡기거나 도우미로 쓰지 마세요.',
 				`리뷰어의 역할: ${reviewer.role}`,
 			].join('\n'),
 		};
@@ -3019,6 +3022,11 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		for (const id of ids) {
 			const runtime = this.runtimes.get(id);
 			if (runtime) {
+				const refusal = this.reviewerRefusal(runtime);
+				if (refusal) {
+					failed.push({ id, name: runtime.record.name, error: refusal });
+					continue;
+				}
 				try {
 					await this.submit(runtime, body, attachments, { broadcast: true });
 					targets.push(runtime.record.name);
@@ -3048,6 +3056,16 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	}
 
 	// ---- 알아서 맡기기 ----
+
+	/**
+	 * 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않는다 (관리창·휴대폰에서 직접 골라 맡기기·일괄 지시도). 맡길 수 없으면 그 까닭.
+	 * 사용자가 리뷰어의 대화에 직접 쓰는 말과 다른 세션의 리뷰 요청은 막지 않는다.
+	 */
+	private reviewerRefusal(runtime: IRuntime): string | undefined {
+		return runtime.record.reviewer
+			? `"${runtime.record.name}" 세션은 리뷰어라 리뷰 말고 다른 일은 맡길 수 없습니다. 다른 세션을 고르거나, 리뷰어 지정을 푼 뒤 맡기세요.`
+			: undefined;
+	}
 
 	private dispatchCandidates(): IDispatchCandidate[] {
 		// 리뷰어는 지시 배정·오래 쉰 세션 정리 대상이 아니다 (사용자가 정한 역할만 한다)
@@ -3094,6 +3112,10 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		let runtime: IRuntime;
 		if (sessionId) {
 			runtime = this.runtime(sessionId);
+			const refusal = this.reviewerRefusal(runtime);
+			if (refusal) {
+				throw new Error(refusal);
+			}
 			plan = { route: 'continue', sessionId, sessionName: runtime.record.name, reason: '직접 고른 세션' };
 		} else {
 			plan = planDispatch(body, this.dispatchCandidates());

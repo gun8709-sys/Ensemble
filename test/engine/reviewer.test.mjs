@@ -67,9 +67,30 @@ describe('리뷰어 지정', () => {
 	test('리뷰어는 오래 쉬어도 정리되지 않고, 지시 배정·도우미 대상이 아니다', async () => {
 		const reviewer = (await hub.core.getSnapshot()).sessions.find(session => session.reviewer);
 		const plain = await hub.core.createSession({ kind: 'claude', name: '보통 세션' });
-		// 지시를 리뷰어 이름으로 써도 알아서 배정하지 않는다 (직접 고르면 보낼 수 있다)
+		// 지시를 리뷰어 이름으로 써도 알아서 배정하지 않는다
 		const plan = await hub.core.planDispatch('코드 리뷰어 세션에 로그인 화면 고쳐 줘');
 		assert.notEqual(plan.sessionId, reviewer.id, '알아서 고르는 지시는 리뷰어에게 가지 않는다');
+
+		// 직접 골라 맡기거나 일괄 지시에 넣어도 리뷰 말고 다른 일은 맡기지 않는다
+		const agent = hub.agentFor(reviewer.id);
+		const sentBefore = agent?.sent.length ?? 0;
+		const entriesBefore = (await hub.core.getHistory(reviewer.id)).length;
+		await assert.rejects(hub.core.dispatch('로그인 화면 고쳐 줘', reviewer.id), /리뷰어라 리뷰 말고 다른 일은 맡길 수 없습니다/);
+		const result = await hub.core.broadcast([reviewer.id, plain.id], '모두 하던 일 정리해 줘');
+		assert.equal(result.sent, 1, '보통 세션에는 간다');
+		assert.deepEqual(result.failed.map(item => item.id), [reviewer.id]);
+		assert.match(result.failed[0].error, /리뷰어라 리뷰 말고 다른 일은 맡길 수 없습니다/);
+		await delay(50);
+		assert.equal(agent?.sent.length ?? 0, sentBefore, '리뷰어에게는 아무것도 가지 않는다');
+		assert.equal((await hub.core.getHistory(reviewer.id)).length, entriesBefore, '리뷰어 대화에 지시가 남지 않는다');
+		const plainAgent = await until(() => hub.agentFor(plain.id), '보통 세션 프로세스');
+		await until(() => plainAgent.sent.length > 0, '보통 세션이 일괄 지시를 받음');
+		await plainAgent.reply('정리했습니다.');
+		await untilSettled(hub.core, plain.id);
+
+		// 리뷰어 자신은 리뷰 말고 다른 일을 받지 말라는 지시를, 다른 세션들은 리뷰어에게 다른 일을 맡기지 말라는 공지를 받는다
+		assert.match(agent.options.instructions, /리뷰 말고 다른 일은 맡지 않습니다/);
+		assert.match(hub.core['reviewerNotice'](hub.core['runtimes'].get(reviewer.id).record).text, /리뷰어에게는 리뷰 요청만 보냅니다/);
 
 		await hub.core.setIdleCleanup(60 * 60 * 1000);
 		const removed = await hub.core.cleanupIdleSessions(Date.now() + 365 * 24 * 60 * 60 * 1000);

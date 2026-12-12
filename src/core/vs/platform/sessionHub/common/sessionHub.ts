@@ -126,7 +126,7 @@ export interface ISessionHubSession {
 	readonly stalled?: boolean;
 	/** 사용 한도에 걸려 멈췄다. 이때(ms) 한도가 풀리면 하던 일을 알아서 이어서 한다. */
 	readonly limitResumeAt?: number;
-	/** 사용자가 리뷰어로 지정한 세션이면 그 역할. 늘 깨어 있고, 오래 쉬어도 정리되지 않으며, 지시 배정·도우미 대상이 아니다. */
+	/** 사용자가 리뷰어로 지정한 세션이면 그 역할. 늘 깨어 있고, 오래 쉬어도 정리되지 않으며, 지시 배정(직접 골라 맡기기·일괄 지시 포함)·도우미 대상이 아니다. */
 	readonly reviewer?: ISessionReviewer;
 }
 

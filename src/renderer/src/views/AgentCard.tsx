@@ -163,7 +163,7 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 			)}
 		>
 			<div className="flex items-center gap-1.5">
-				<Tip label={selected ? '선택 풀기' : '여러 세션에 한꺼번에 지시하려면 고르기 (Ctrl+클릭)'}>
+				<Tip label={selected ? '선택 풀기' : session.reviewer ? '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없음' : '여러 세션에 한꺼번에 지시하려면 고르기 (Ctrl+클릭)'}>
 					<button
 						type="button"
 						onClick={event => {
