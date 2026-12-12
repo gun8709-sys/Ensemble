@@ -7,6 +7,8 @@
 // 든 세션이 있으면 그 세션에, 모두 떠났으면 마지막으로 일한 세션을 일감으로 되돌려 보낸다. 그 세션이 다른 일을 하는 중이면 거절한다.
 
 import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
@@ -55,12 +57,25 @@ describe('일감 완료까지 하기', () => {
 		assert.equal(history.at(-1).broadcast, true, '열린 질문의 답으로 보지 않게 관리창 지시로 남는다');
 		const events = await hub.core.getTaskEvents(key);
 		assert.ok(events.some(event => event.kind === 'message' && event.actor === 'user' && event.summary.startsWith(`[${key} 완료 요청]`)), '일감 흐름에 사용자 지시로 남는다');
+		// 알림을 못 보고 다시 눌러도 하는 중에는 거듭 보내지 않는다
+		const sentCount = agent.sent.length;
+		await assert.rejects(hub.core.finishTask(key), /완료 요청을 이미 보냈습니다/);
+		assert.equal(agent.sent.length, sentCount);
 		await agent.reply('커밋까지 마쳤습니다.');
 		await untilSettled(hub.core, session.id);
 
 		await hub.core.setTaskStatus(key, 'done');
 		await assert.rejects(hub.core.finishTask(key), /이미 완료되었습니다/);
 		await assert.rejects(hub.core.finishTask('AI-999'), /일감을 찾지 못했습니다/);
+	});
+
+	test('에이전트가 기록 스크립트로 방금 완료로 남긴 일감은 감시 알림을 기다리지 않고 거절한다 (다시 열지 않는다)', async () => {
+		const { session, key } = await stalledTask('스크립트 완료', '검색 결과 정렬 고쳐줘');
+		// 다른 프로세스가 덧붙인 것처럼 파일에 바로 쓴다
+		const line = JSON.stringify({ id: `script-${Date.now()}`, ts: Date.now(), issueKey: key, kind: 'status', summary: '완료', sessionId: session.id, status: 'done' });
+		appendFileSync(join(hub.dir, 'tasks', 'events.jsonl'), line + '\n');
+		await assert.rejects(hub.core.finishTask(key), /이미 완료되었습니다/);
+		assert.equal((await taskOf(key)).status, 'done', '완료 요청이 일감을 다시 열지 않는다');
 	});
 
 	test('모두 떠난 일감은 마지막 세션을 되돌려 보내고, 그 세션이 다른 일을 하는 중이면 거절한다', async () => {

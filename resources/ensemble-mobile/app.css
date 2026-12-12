@@ -2038,8 +2038,10 @@ textarea {
 	font-size: 13.5px;
 }
 
+/* 알림: 넓은 화면의 일감 흐름 카드(z-index 1)·판(20)·그림 보기(60) 위에 뜬다. 이름표(100)보다는 아래. */
 .toast {
 	position: fixed;
+	z-index: 80;
 	right: 16px;
 	bottom: calc(84px + env(safe-area-inset-bottom));
 	left: 16px;

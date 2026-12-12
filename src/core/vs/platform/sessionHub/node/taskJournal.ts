@@ -174,6 +174,14 @@ export class TaskJournal extends Disposable {
 		this._onDidChange.fire();
 	}
 
+	/**
+	 * 다른 프로세스(에이전트의 기록 스크립트)가 덧붙인 사건을 지금 읽는다. 감시 알림은 조금 늦게 오므로,
+	 * 방금 남긴 완료를 보고 판단해야 할 때 (끝난 일감에 지시를 보내 다시 열지 않게) 먼저 부른다. 바뀐 것이 없으면 아무것도 하지 않는다.
+	 */
+	syncFromDisk(): void {
+		this.onFileChanged();
+	}
+
 	/** 사건을 남긴다. 돌아오면 이미 디스크에 닿아 있다. */
 	async append(event: Omit<ITaskEvent, 'id' | 'ts'> & { readonly title?: string }): Promise<ITaskEvent> {
 		await this.ensureLoaded();

@@ -188,6 +188,8 @@ interface IRuntime {
 	compactReported?: boolean;
 	/** 요약 뒤 처음 잰 컨텍스트 토큰. 요약이 커서 금방 다시 넘는 것을 되풀이해 압축하지 않게 본다. */
 	compactPostTokens?: number;
+	/** 마지막으로 보낸 «완료까지 하기» (일감·때). 그 세션이 하는 중이거나 막 보냈으면 같은 요청을 거듭 보내지 않는다. */
+	finishRequest?: { readonly key: string; readonly at: number };
 	/** 에이전트가 알려 준 실제 모델 (모델을 고르지 않은 세션이 무엇으로 도는지). 도우미 모델의 상한을 정할 때 쓴다. */
 	liveModel?: string;
 	/** 도우미로 띄운 때. 막 뜬 에이전트는 자원을 아직 덜 써서, 잠깐은 자원을 쓰는 셈으로 친다. */
@@ -303,6 +305,8 @@ const MAX_TURN_RESUMES = 2;
 const MAX_LIMIT_RESUMES = 3;
 /** 한도가 풀리는 때를 모르면 멈춘 때에서 이만큼 뒤에 이어서 해 본다. */
 const LIMIT_UNKNOWN_WAIT_MS = 60 * 60 * 1000;
+/** «완료까지 하기» 를 보낸 뒤 이 시간 안에는 같은 세션에 같은 일감의 요청을 다시 보내지 않는다 (차례가 시작되기 전에 거듭 누름). */
+const FINISH_REQUEST_REPEAT_MS = 60 * 1000;
 
 /** 저장하는 보고. 전문(body)은 앞부분보다 길 때만 둔다. */
 interface IStoredReport extends ISessionReport {
@@ -2939,6 +2943,8 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	async finishTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }> {
 		await this.ready;
 		await this.journal.ensureLoaded();
+		// 에이전트가 기록 스크립트로 방금 완료로 남긴 것을 감시 알림보다 먼저 읽는다 (끝난 일감에 요청을 보내 다시 여는 것을 막는다)
+		this.journal.syncFromDisk();
 		const key = issueKey.trim();
 		const status = key ? this.journal.statusOf(key) : undefined;
 		if (status === undefined) {
@@ -2971,6 +2977,11 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				throw new Error(`이 일감을 하던 "${runtime.record.name}" 세션이 지금 다른 일${other ? `(${other})` : ''}을 하고 있어 맡기지 않았습니다. 그 일이 끝난 뒤 다시 누르세요.`);
 			}
 		}
+		// 같은 세션에 같은 일감의 완료 요청을 거듭 보내지 않는다 (알림을 못 보고 다시 누른 때). 그 세션이 하는 중이면 끝나기를 기다린다
+		const sent = runtime.finishRequest;
+		if (sent?.key === key && (runtime.state === 'busy' || Date.now() - sent.at < FINISH_REQUEST_REPEAT_MS)) {
+			throw new Error(`"${runtime.record.name}" 세션에 ${key} 완료 요청을 이미 보냈습니다. 그 세션이 끝내고 보고하기를 기다리세요.`);
+		}
 		const title = task?.title ? ` 「${oneLine(task.title, 80)}」` : '';
 		const progress = task?.progress !== undefined ? ` 지금 ${task.progress}% 에서 멈춰 있습니다.` : '';
 		const text = [
@@ -2984,6 +2995,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			this.adoptMentionedTask(runtime, text);
 		}
 		await this.submit(runtime, text, [], { broadcast: true });
+		runtime.finishRequest = { key, at: Date.now() };
 		this.addReport({ kind: 'instruction', text: `${key} 완료까지 하기${title}`, targets: [runtime.record.name] });
 		return { sessionId: runtime.record.id, sessionName: runtime.record.name };
 	}
