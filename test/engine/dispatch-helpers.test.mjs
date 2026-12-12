@@ -784,3 +784,129 @@ describe('남은 사용량 따라 고르기 설정 (세션 허브)', () => {
 		await again.close();
 	});
 });
+
+describe('작업 폴더: 기본 폴더와 주제별 폴더', () => {
+
+	test('주제 낱말·설정 다듬기·고르기 (긴 낱말 먼저, 대소문자 무시)', () => {
+		assert.deepEqual(dispatch.topicWords(' 모바일, 휴대폰 ,,\nAndroid '), ['모바일', '휴대폰', 'Android']);
+		assert.deepEqual(dispatch.normalizeFolderSettings({ defaultFolder: '  ', rules: [{ topic: 'a,,b', folder: ' C:\\x ' }, { topic: '', folder: 'C:\\y' }, { topic: 'z', folder: '' }] }), { rules: [{ topic: 'a, b', folder: 'C:\\x' }] });
+		const rules = [{ topic: '모바일', folder: 'C:\\m' }, { topic: '모바일 앱, android', folder: 'C:\\app' }, { topic: '보고서', folder: 'C:\\r' }];
+		assert.deepEqual(dispatch.topicFolder('모바일 앱 화면 고쳐줘', rules), { rule: rules[1], word: '모바일 앱' });
+		assert.equal(dispatch.topicFolder('ANDROID 빌드', rules).rule.folder, 'C:\\app');
+		assert.equal(dispatch.topicFolder('모바일 첨부', rules).rule.folder, 'C:\\m');
+		assert.equal(dispatch.topicFolder('설정 화면', rules), undefined);
+		// 영어·숫자 낱말은 다른 낱말 속에 든 것은 치지 않는다. 한글은 조사가 붙어도 맞는다.
+		const short = [{ topic: 'ui, app', folder: 'C:\\ui' }, { topic: '모바일', folder: 'C:\\m' }];
+		assert.equal(dispatch.topicFolder('build 오류 고쳐줘', short), undefined);
+		assert.equal(dispatch.topicFolder('happy path 시험 추가', short), undefined);
+		assert.equal(dispatch.topicFolder('UI 다듬기', short).word, 'ui');
+		assert.equal(dispatch.topicFolder('app/설정 화면, build-ui 고쳐', short).word, 'app');
+		assert.equal(dispatch.topicFolder('모바일에서 고쳐', short).word, '모바일');
+		assert.equal(dispatch.sameFolder('C:\\Work\\A\\', 'c:/work/a'), true);
+		assert.equal(dispatch.sameFolder('C:\\Work\\A', 'C:\\Work\\AB'), false);
+	});
+
+	test('주제 폴더가 있으면 그 폴더의 남는 세션을 먼저 고른다', () => {
+		const here = candidate('a', '세션 1', { state: 'awake', cwd: 'C:\\other' });
+		const there = candidate('b', '세션 2', { state: 'idle', cwd: 'C:\\mobile' });
+		assert.equal(dispatch.planDispatch('배포 점검', [here, there]).sessionId, 'a');
+		assert.equal(dispatch.planDispatch('배포 점검', [here, there], undefined, 'c:/mobile/').sessionId, 'b');
+	});
+
+	test('Claude 대화를 새 폴더 쪽에 복사해 --resume 으로 이어 가게 한다', async () => {
+		const { mkdtemp, readFile } = await import('node:fs/promises');
+		const { tmpdir } = await import('node:os');
+		const folders = await import(compiled('vs/platform/sessionHub/node/agentFolders.js'));
+		const config = await mkdtemp(join(tmpdir(), 'ensemble-claude-projects-'));
+		try {
+			assert.equal(folders.claudeProjectName('C:\\WorkHub\\ensemble'), 'C--WorkHub-ensemble');
+			// 200자가 넘으면 Claude Code 처럼 잘라 내고 경로의 32비트 해시(36진수)를 붙인다.
+			const long = `C:\\${'a'.repeat(250)}`;
+			let hash = 0;
+			for (const ch of long) {
+				hash = (hash << 5) - hash + ch.charCodeAt(0) | 0;
+			}
+			const name = folders.claudeProjectName(long);
+			assert.equal(name, `C--${'a'.repeat(197)}-${Math.abs(hash).toString(36)}`);
+			assert.equal(folders.claudeProjectName(`C:\\${'a'.repeat(197)}`).length, 200, '200자까지는 그대로');
+			await mkdir(join(config, 'projects', 'C--old'), { recursive: true });
+			await writeFile(join(config, 'projects', 'C--old', 'abc-123.jsonl'), '{"x":1}\n');
+			assert.equal(await folders.carryClaudeConversation('abc-123', 'C:\\new place', config), true);
+			assert.equal(await readFile(join(config, 'projects', 'C--new-place', 'abc-123.jsonl'), 'utf8'), '{"x":1}\n');
+			assert.equal(await folders.carryClaudeConversation('abc-123', 'C:\\new place', config), true, '이미 있으면 그대로');
+			assert.equal(await folders.carryClaudeConversation('없는-대화', 'C:\\new place', config), false);
+			assert.equal(await folders.carryClaudeConversation('../x', 'C:\\new place', config), false, '이상한 ID 는 쓰지 않는다');
+		} finally {
+			await removeDir(config);
+		}
+	});
+
+	let dir;
+	before(async () => {
+		const { mkdtemp } = await import('node:fs/promises');
+		dir = await mkdtemp(join((await import('node:os')).tmpdir(), 'ensemble-folders-'));
+	});
+	after(() => removeDir(dir));
+
+	test('기본 폴더·주제 폴더로 새 세션을 만들고, 다른 폴더의 쉬는 세션이 받으면 작업 폴더를 옮긴다', async () => {
+		const base = join(dir, 'base');
+		const mobileDir = join(dir, 'mobile');
+		const other = join(dir, 'other');
+		for (const folder of [base, mobileDir, other]) {
+			await mkdir(folder, { recursive: true });
+		}
+		const hub = await openHub(dir);
+		try {
+		await assert.rejects(hub.core.setFolderSettings({ defaultFolder: join(dir, '없는 폴더'), rules: [] }), /찾지 못했습니다/);
+		await hub.core.setFolderSettings({ defaultFolder: base, rules: [{ topic: '모바일, 휴대폰', folder: mobileDir }] });
+		assert.deepEqual((await hub.core.getSnapshot()).folderSettings, { defaultFolder: base, rules: [{ topic: '모바일, 휴대폰', folder: mobileDir }] });
+		const find = async id => (await hub.core.getSnapshot()).sessions.find(session => session.id === id);
+
+		// 주제가 없으면 기본 폴더로 새로 만든다.
+		const plain = await hub.core.dispatch('배포 스크립트 점검해 줘');
+		assert.deepEqual([plain.route, (await find(plain.sessionId)).cwd], ['new', base]);
+		await hub.agentFor(plain.sessionId).reply('끝');
+		await untilSettled(hub.core, plain.sessionId);
+
+		// 주제 낱말이 나오면: 쉬는 세션이 다른 폴더에 있으면 그 세션의 작업 폴더를 옮겨 맡긴다.
+		const preview = await hub.core.planDispatch('휴대폰 첨부 화면 고쳐줘');
+		assert.equal(preview.sessionId, plain.sessionId);
+		assert.match(preview.reason, /폴더를 mobile 로 옮김 \(주제 "휴대폰"\)/);
+		const moved = await hub.core.dispatch('휴대폰 첨부 화면 고쳐줘');
+		assert.equal(moved.sessionId, plain.sessionId);
+		assert.match(moved.settingsNote, /작업 폴더를 mobile 로 옮김/);
+		assert.equal((await find(moved.sessionId)).cwd, mobileDir);
+		assert.equal(hub.agentFor(moved.sessionId).options.cwd, mobileDir, '새 폴더로 띄운다');
+		assert.ok((await hub.core.getHistory(moved.sessionId)).some(entry => entry.type === 'notice' && entry.text.includes(`→ ${mobileDir}`)), '대화에 폴더를 옮긴 것을 남긴다');
+
+		// 하던 일 중인 세션은 이름으로 콕 집어도 폴더를 옮기지 않는다.
+		const busyName = (await find(moved.sessionId)).name;
+		await hub.core.setFolderSettings({ defaultFolder: base, rules: [{ topic: '모바일, 휴대폰', folder: mobileDir }, { topic: '정리 작업', folder: other }] });
+		const queued = await hub.core.dispatch(`"${busyName}" 세션은 정리 작업도 해줘`);
+		assert.equal(queued.sessionId, moved.sessionId);
+		assert.match(queued.settingsNote, /하던 일이 있어 작업 폴더는 그대로/);
+		assert.equal((await find(moved.sessionId)).cwd, mobileDir);
+
+		// 쉬고 있어도 이름(하던 일)으로 골라졌으면 일감 한가운데서 다른 폴더로 옮기지 않는다.
+		await hub.agentFor(moved.sessionId).reply('끝');
+		await untilSettled(hub.core, moved.sessionId);
+		await hub.agentFor(moved.sessionId).reply('끝');
+		await untilSettled(hub.core, moved.sessionId);
+		const named = await hub.core.dispatch(`"${busyName}" 세션은 정리 작업도 마저 해줘`);
+		assert.equal(named.sessionId, moved.sessionId);
+		assert.equal(named.route, 'continue');
+		assert.match(named.settingsNote, /하던 일이 있어 작업 폴더는 그대로/);
+		assert.equal((await find(moved.sessionId)).cwd, mobileDir);
+
+		// 예전 규칙의 폴더가 지워져도 다른 규칙은 고칠 수 있다.
+		await removeDir(other);
+		await hub.core.setFolderSettings({ defaultFolder: base, rules: [{ topic: '모바일, 휴대폰, 폰', folder: mobileDir }, { topic: '정리 작업', folder: other }] });
+		} finally {
+			await hub.close();
+		}
+
+		const again = await openHub(dir);
+		assert.equal((await again.core.getSnapshot()).folderSettings.defaultFolder, base, '다시 켜도 남는다');
+		await again.close();
+	});
+});

@@ -50,6 +50,7 @@ export function NewSessionDialog() {
 		return () => listeners.delete(listener);
 	}, () => openState);
 	const groups = useStore(app => app.snapshot?.groups);
+	const defaultFolder = useStore(app => app.snapshot?.folderSettings?.defaultFolder);
 	const [kind, setKind] = useState<SessionKind>(SessionKind.Claude);
 	const [name, setName] = useState('');
 	const [cwd, setCwd] = useState('');
@@ -67,7 +68,10 @@ export function NewSessionDialog() {
 			return;
 		}
 		setGroupId(state.groupId ?? '');
+		// 설정의 기본 폴더가 있으면 그것으로 시작한다 (비우면 세션 전용 폴더).
+		setCwd(current => current || defaultFolder || '');
 		void hub.getRecentFolders().then(setRecent, () => setRecent([]));
+		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [state]);
 
 	useEffect(() => {

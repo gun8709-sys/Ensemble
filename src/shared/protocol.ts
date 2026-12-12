@@ -13,7 +13,7 @@ export const HUB_METHODS = [
 	'getTasks', 'getTaskEvents', 'recordTaskEvent', 'setTaskStatus', 'removeTaskFromBoard', 'deleteTask', 'finishTask', 'resumeStalled',
 	'getProviders', 'refreshProviders',
 	'getReports', 'getReport', 'getPendingQuestions',
-	'broadcast', 'planDispatch', 'dispatch', 'setIdleCleanup', 'setUsageRouting', 'hurry', 'askNow',
+	'broadcast', 'planDispatch', 'dispatch', 'setIdleCleanup', 'setUsageRouting', 'setFolderSettings', 'hurry', 'askNow',
 ] as const;
 
 /** 휴대폰 연결 관리. PC 창에서만 부를 수 있다. */

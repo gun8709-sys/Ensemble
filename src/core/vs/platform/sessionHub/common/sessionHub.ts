@@ -6,7 +6,7 @@
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IReportFile } from './reportFiles.js';
-import { DispatchRoute, IDispatchPlan, IUsageRouting } from './sessionDispatch.js';
+import { DispatchRoute, IDispatchPlan, IFolderSettings, IUsageRouting } from './sessionDispatch.js';
 import { ISessionWork, IWorkStep } from './sessionWork.js';
 
 // 세션 허브: 여러 Claude·Codex 세션을 만들고, 대화하고, 일감에 연결하는 서비스의 공용 계약.
@@ -196,6 +196,8 @@ export interface ISessionHubSnapshot {
 	readonly idleCleanupMs: number;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
 	readonly usageRouting: IUsageRouting;
+	/** 앙상블이 만드는 에이전트의 기본 폴더와 주제별 작업 폴더. */
+	readonly folderSettings: IFolderSettings;
 }
 
 // ---- 대화 기록 ----
@@ -597,6 +599,8 @@ export interface ISessionHubService {
 	setIdleCleanup(ms: number): Promise<void>;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정을 바꾼다 (준 것만). */
 	setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
+	/** 기본 폴더와 주제별 작업 폴더를 바꾼다 (통째로). 없는 폴더면 오류. */
+	setFolderSettings(value: IFolderSettings): Promise<IFolderSettings>;
 	/** 작업 중인 세션에 서두르라고 알린다. 나눌 수 있는 일은 도우미 세션을 받아 나누게 한다. */
 	hurry(sessionId: string): Promise<void>;
 	/**

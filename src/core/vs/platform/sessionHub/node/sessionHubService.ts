@@ -15,7 +15,9 @@ import {
 	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, pickIdleHelpers, planDispatch, withoutKindRequest,
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
+	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
 } from '../common/sessionDispatch.js';
+import { carryClaudeConversation } from './agentFolders.js';
 import {
 	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
@@ -130,6 +132,7 @@ interface IStoredState {
 	recentFolders: string[];
 	idleCleanupMs?: number;
 	usageRouting?: Partial<IUsageRouting>;
+	folderSettings?: Partial<IFolderSettings>;
 	/** 이 앙상블이 세션 버스에 건 리뷰어 공지의 세션 ID (내렸다고 확인할 때까지). 버스가 끊긴 동안 지운 리뷰어의 공지를 다시 붙을 때 내린다. */
 	reviewerNotices?: string[];
 }
@@ -406,6 +409,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
 	private usageRouting: IUsageRouting = DEFAULT_USAGE_ROUTING;
+	private folderSettings: IFolderSettings = { rules: [] };
 	private cleanupTimer: ReturnType<typeof setInterval> | undefined;
 	private helperPump: ReturnType<typeof setInterval> | undefined;
 	private lastResources: { readonly at: number; readonly sample: IResourceSample } | undefined;
@@ -474,6 +478,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				this.idleCleanupMs = stored.idleCleanupMs;
 			}
 			this.usageRouting = normalizeUsageRouting(stored.usageRouting);
+			this.folderSettings = normalizeFolderSettings(stored.folderSettings);
 			this.reviewerNotices = new Set((Array.isArray(stored.reviewerNotices) ? stored.reviewerNotices : []).filter(id => typeof id === 'string'));
 			const sessions = (Array.isArray(stored.sessions) ? stored.sessions : [])
 				.filter(session => session && typeof session.id === 'string')
@@ -648,6 +653,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
 			usageRouting: this.usageRouting,
+			folderSettings: this.folderSettings,
 			reviewerNotices: this.reviewerNotices.size ? [...this.reviewerNotices] : undefined,
 		};
 		try {
@@ -832,6 +838,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			bus: this.busStatus(),
 			idleCleanupMs: this.idleCleanupMs,
 			usageRouting: this.usageRouting,
+			folderSettings: this.folderSettings,
 		};
 	}
 
@@ -3254,7 +3261,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		return [...this.runtimes.values()].filter(runtime => !runtime.record.reviewer).map(runtime => {
 			const record = runtime.record;
 			return {
-				id: record.id, name: record.name, kind: record.kind, baseName: record.baseName, issueKey: record.issueKey, state: runtime.state,
+				id: record.id, name: record.name, kind: record.kind, baseName: record.baseName, issueKey: record.issueKey, cwd: record.cwd, state: runtime.state,
 				taskDone: !!record.issueKey && this.journal.statusOf(record.issueKey) === 'done',
 				pendingQuestions: runtime.pendingPermissions.size + runtime.pendingQuestions.size + runtime.queued.length,
 				keepAwake: record.keepAwake, hidden: record.hidden, contextTokens: record.usage?.contextTokens, lastActivityAt: record.lastActivityAt, work: record.work,
@@ -3282,8 +3289,75 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		return this.usageRouting;
 	}
 
-	/** 알아서 만드는 새 세션의 작업 폴더: 가장 최근에 고른 폴더. 없으면 세션 전용 폴더. */
+	async setFolderSettings(value: IFolderSettings): Promise<IFolderSettings> {
+		await this.ready;
+		const next = normalizeFolderSettings(value);
+		// 새로 적거나 바꾼 폴더만 본다. 예전에 둔 폴더가 지워졌다고 다른 규칙을 고치지 못하면 안 된다 (없는 폴더 규칙은 맡길 때 건너뛴다).
+		const before = [this.folderSettings.defaultFolder, ...this.folderSettings.rules.map(rule => rule.folder)];
+		for (const folder of [next.defaultFolder, ...next.rules.map(rule => rule.folder)]) {
+			if (folder && !before.some(old => sameFolder(old, folder)) && !(await fs.promises.stat(folder).catch(() => undefined))?.isDirectory()) {
+				throw new Error(`작업 폴더를 찾지 못했습니다: ${folder}`);
+			}
+		}
+		this.folderSettings = next;
+		this.changed(true, true);
+		return this.folderSettings;
+	}
+
+	/** 지시에 나온 주제의 작업 폴더 (설정의 주제별 폴더). 폴더가 없어졌으면 없음. */
+	private async topicFolderFor(text: string): Promise<{ readonly folder: string; readonly word: string } | undefined> {
+		const match = topicFolder(text, this.folderSettings.rules);
+		const exists = match ? (await fs.promises.stat(match.rule.folder).catch(() => undefined))?.isDirectory() : false;
+		return match && exists ? { folder: match.rule.folder, word: match.word } : undefined;
+	}
+
+	/**
+	 * 세션의 작업 폴더를 옮긴다 (관리창에서 다른 주제의 일을 받을 때). 쉬는 세션만: 떠 있는 프로세스는 끄고 다음 차례에 새 폴더로 띄운다.
+	 * Claude 대화는 새 폴더 쪽에 복사해 이어 가고, 못 하면 새 대화로 시작한다. 돌려주는 것은 알림에 붙일 한 줄.
+	 */
+	private async moveSessionFolder(runtime: IRuntime, folder: string, word: string): Promise<string> {
+		const record = runtime.record;
+		const from = record.cwd;
+		let fresh = false;
+		if (record.kind === SessionKind.Claude && record.providerSessionId && !await carryClaudeConversation(record.providerSessionId, folder)) {
+			record.providerSessionId = undefined;
+			fresh = true;
+		}
+		record.cwd = folder;
+		if (runtime.process) {
+			this.replaceProcess(runtime);
+		}
+		this.syncBusSession(runtime);
+		this.changed(true, true);
+		await this.notice(runtime, 'info', `작업 폴더를 옮겼습니다: ${from} → ${folder} (주제 "${word}")${fresh ? '. 이전 대화를 이어 가지 못해 새 대화로 시작합니다.' : ''}`);
+		return `작업 폴더를 ${basename(folder)} 로 옮김 (주제 "${word}")${fresh ? ', 새 대화로 시작' : ''}`;
+	}
+
+	/**
+	 * 주제 폴더로 옮겨도 되는 세션인지. 하던 일·답 기다림이 있거나, 하던 일로 골라졌으면(일감 한가운데서 다른 저장소로 가면 안 된다) 옮기지 않는다.
+	 * 남는 세션을 데려온 경우(idle)는 옮기고, 직접 고른 세션은 끝나지 않은 일감에 묶여 있지 않을 때만 옮긴다.
+	 */
+	private canMoveFolder(runtime: IRuntime, route: DispatchRoute | 'chosen'): boolean {
+		if (runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size) {
+			return false;
+		}
+		if (route === 'idle') {
+			return true;
+		}
+		if (route !== 'chosen') {
+			return false;
+		}
+		const key = runtime.record.issueKey;
+		const status = key ? this.journal.statusOf(key) : undefined;
+		return status !== 'todo' && status !== 'doing';
+	}
+
+	/** 알아서 만드는 새 세션의 작업 폴더: 설정의 기본 폴더, 없으면 가장 최근에 고른 폴더. 둘 다 없으면 세션 전용 폴더. */
 	private async defaultFolder(): Promise<string | undefined> {
+		const preset = this.folderSettings.defaultFolder;
+		if (preset && (await fs.promises.stat(preset).catch(() => undefined))?.isDirectory()) {
+			return preset;
+		}
 		for (const folder of this.recentFolders) {
 			const stat = await fs.promises.stat(folder).catch(() => undefined);
 			if (stat?.isDirectory()) {
@@ -3295,15 +3369,21 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 	async planDispatch(text: string): Promise<IDispatchPlan> {
 		await this.ready;
-		const plan = planDispatch(text.trim(), this.dispatchCandidates(), this.usagePreference());
+		const topic = await this.topicFolderFor(text);
+		const plan = planDispatch(text.trim(), this.dispatchCandidates(), this.usagePreference(), topic?.folder);
 		// 지시 글에 적은 설정을 미리 보인다 (받을 세션의 AI 가 받는 값만).
 		const kind = plan.sessionId ? this.runtimes.get(plan.sessionId)?.record.kind : plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 		const options = kind ? await this.getProviderOptions(kind) : undefined;
 		const settings = options ? describeSettings(options, requestedSettings(text, options)) : '';
 		const reason = settings ? `${plan.reason} · ${settings}` : plan.reason;
 		if (plan.route === 'new') {
-			const folder = await this.defaultFolder();
-			return { ...plan, reason: `${reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}` };
+			const folder = topic?.folder ?? await this.defaultFolder();
+			return { ...plan, reason: `${reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}${topic ? ` (주제 "${topic.word}")` : ''}` };
+		}
+		const target = plan.sessionId ? this.runtimes.get(plan.sessionId) : undefined;
+		if (topic && target && !sameFolder(target.record.cwd, topic.folder)) {
+			await this.journal.ensureLoaded();
+			return { ...plan, reason: this.canMoveFolder(target, plan.route) ? `${reason} · 폴더를 ${basename(topic.folder)} 로 옮김 (주제 "${topic.word}")` : `${reason} · 하던 일이 있어 폴더는 그대로` };
 		}
 		return { ...plan, reason };
 	}
@@ -3320,6 +3400,9 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		let created = false;
 		/** 지시 글에 적은 설정으로 만들거나 바꾼 것. 맡긴 뒤 알림에 보여, 잘못 읽었으면 바로 알아채게 한다. */
 		let settingsNote: string | undefined;
+		/** 지시에 나온 주제의 작업 폴더 (설정의 주제별 폴더). */
+		const topic = await this.topicFolderFor(body);
+		let folderNote: string | undefined;
 		if (sessionId) {
 			runtime = this.runtime(sessionId);
 			const refusal = this.reviewerRefusal(runtime);
@@ -3328,7 +3411,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			}
 			plan = { route: 'continue', sessionId, sessionName: runtime.record.name, reason: '직접 고른 세션' };
 		} else {
-			plan = planDispatch(body, this.dispatchCandidates(), this.usagePreference());
+			plan = planDispatch(body, this.dispatchCandidates(), this.usagePreference(), topic?.folder);
 			if (plan.sessionId && this.runtimes.has(plan.sessionId)) {
 				runtime = this.runtime(plan.sessionId);
 			} else {
@@ -3339,8 +3422,11 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				const written = requestedSettings(body, kindOptions);
 				const fitted = await this.settingsFor(kind, { ...settings, ...written });
 				settingsNote = describeSettings(kindOptions, written) || undefined;
+				if (topic) {
+					folderNote = `작업 폴더 ${basename(topic.folder)} (주제 "${topic.word}")`;
+				}
 				runtime = await this.createOwned({
-					kind, cwd: await this.defaultFolder(),
+					kind, cwd: topic?.folder ?? await this.defaultFolder(),
 					model: fitted.model, effort: fitted.effort, permissionMode: fitted.permissionMode,
 				}, { rememberFolder: false, origin: 'dispatch' });
 				plan = { ...plan, route: 'new' };
@@ -3354,7 +3440,15 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (!created) {
 			// 이미 있던 세션에 맡겨도 지시 글에 적은 설정은 그 세션에 적용한다 (하던 일 중이면 되는 것은 바로, 나머지는 차례가 끝난 뒤).
 			settingsNote = await this.applyRequestedSettings(runtime, body);
+			// 남는 세션을 데려왔으면 주제 폴더로 옮긴다. 하던 일이 있는 세션은 그대로 두고 알리기만 한다.
+			if (topic && !sameFolder(runtime.record.cwd, topic.folder)) {
+				await this.journal.ensureLoaded();
+				folderNote = this.canMoveFolder(runtime, sessionId ? 'chosen' : plan.route)
+					? await this.moveSessionFolder(runtime, topic.folder, topic.word)
+					: `하던 일이 있어 작업 폴더는 그대로 (주제 "${topic.word}" 폴더: ${basename(topic.folder)})`;
+			}
 		}
+		settingsNote = [settingsNote, folderNote].filter(Boolean).join(' · ') || undefined;
 		await this.journal.ensureLoaded();
 		// 일감 키를 말했으면 그 일감을 따른다. 끝난 일감·끝낸 도우미 일에 묶인 세션은 submit 이 풀어 새 일감으로 한다.
 		this.adoptMentionedTask(runtime, body);

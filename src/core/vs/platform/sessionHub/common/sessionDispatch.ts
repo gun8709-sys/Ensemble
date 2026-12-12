@@ -30,6 +30,8 @@ export interface IDispatchCandidate {
 	readonly kind?: string;
 	readonly baseName?: string;
 	readonly issueKey?: string;
+	/** 작업 폴더. */
+	readonly cwd?: string;
 	/** 맡은 일감이 끝났다. 끝난 일감의 세션은 남는 세션으로 쓸 수 있다. */
 	readonly taskDone?: boolean;
 	readonly state: 'busy' | 'awake' | 'idle' | 'error';
@@ -334,8 +336,79 @@ export function usagePreference(usages: readonly IKindUsage[], routing: IUsageRo
 	return { avoid: [] };
 }
 
-/** 지시를 받을 세션을 정한다. usage 를 주면 AI 를 말하지 않은 지시를 남은 사용량에 따라 나눈다. */
-export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference): IDispatchPlan {
+// ---- 작업 폴더 ----
+//
+// 설정에서 앙상블이 만드는 에이전트의 기본 폴더와, 주제(낱말)별 작업 폴더를 정한다.
+// 관리창 지시에 주제 낱말이 나오면 그 폴더에서 일하게 한다: 새 세션은 그 폴더로 만들고, 남는 세션은 그 폴더의 세션을 먼저 고르며,
+// 다른 폴더의 세션이 받으면 그 세션의 작업 폴더를 옮긴다. 주제가 없으면 새 세션은 기본 폴더(없으면 최근 폴더·세션 전용 폴더)로 만든다.
+
+/** 주제별 작업 폴더 하나. topic 은 쉼표로 나눈 낱말 (하나라도 지시에 나오면 맞음). */
+export interface IFolderRule {
+	readonly topic: string;
+	readonly folder: string;
+}
+
+export interface IFolderSettings {
+	/** 앙상블이 만드는 에이전트의 기본 작업 폴더. 없으면 최근 폴더, 그것도 없으면 세션 전용 폴더. */
+	readonly defaultFolder?: string;
+	readonly rules: readonly IFolderRule[];
+}
+
+export const MAX_FOLDER_RULES = 50;
+
+/** 주제 낱말 목록 (쉼표·줄바꿈으로 나눔, 앞뒤 빈칸 없이, 빈 것 빼고). */
+export function topicWords(topic: string): string[] {
+	return [...new Set(topic.split(/[,，\n]/).map(word => word.trim()).filter(Boolean))];
+}
+
+/** 설정 값을 다듬는다: 빈 주제·빈 폴더 규칙은 버리고, 낱말은 쉼표로 다시 잇는다. */
+export function normalizeFolderSettings(value: Partial<IFolderSettings> | undefined): IFolderSettings {
+	const text = (input: unknown, max: number) => typeof input === 'string' ? input.trim().slice(0, max) : '';
+	const defaultFolder = text(value?.defaultFolder, 1000);
+	const rules = (Array.isArray(value?.rules) ? value.rules : [])
+		.map(rule => ({ topic: topicWords(text(rule?.topic, 500)).join(', '), folder: text(rule?.folder, 1000) }))
+		.filter(rule => rule.topic && rule.folder)
+		.slice(0, MAX_FOLDER_RULES);
+	return defaultFolder ? { defaultFolder, rules } : { rules };
+}
+
+/** 지시에 맞는 주제 폴더. 여럿이 맞으면 더 긴 낱말이 맞은 것, 같으면 앞의 규칙. */
+export function topicFolder(text: string, rules: readonly IFolderRule[]): { readonly rule: IFolderRule; readonly word: string } | undefined {
+	const lower = text.toLowerCase();
+	let best: { rule: IFolderRule; word: string } | undefined;
+	for (const rule of rules) {
+		for (const word of topicWords(rule.topic)) {
+			if (topicWordIn(lower, word.toLowerCase()) && (!best || word.length > best.word.length)) {
+				best = { rule, word };
+			}
+		}
+	}
+	return best;
+}
+
+/** 영어·숫자 낱말은 다른 낱말 속에 든 것은 치지 않는다 ("ui" 가 "build" 에 맞지 않게). 한글은 조사가 붙으니 포함이면 맞다. */
+function topicWordIn(lower: string, word: string): boolean {
+	if (!/^[a-z0-9]+$/.test(word)) {
+		return lower.includes(word);
+	}
+	for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + 1)) {
+		const before = lower[at - 1] ?? '';
+		const after = lower[at + word.length] ?? '';
+		if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** 폴더 경로를 견줄 꼴 (대소문자·구분자·끝 구분자 무시). */
+export function sameFolder(a: string | undefined, b: string | undefined): boolean {
+	const key = (path: string) => path.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+	return !!a && !!b && key(a) === key(b);
+}
+
+/** 지시를 받을 세션을 정한다. usage 를 주면 AI 를 말하지 않은 지시를 남은 사용량에 따라 나눈다. folder 를 주면 그 폴더의 남는 세션을 먼저 고른다. */
+export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference, folder?: string): IDispatchPlan {
 	const visible = candidates.filter(candidate => !candidate.hidden);
 	const lower = text.toLowerCase();
 	// 맡길 AI 를 말했으면, 콕 집은 세션이 아닌 한 그 AI 의 세션만 고른다.
@@ -346,6 +419,7 @@ export function planDispatch(text: string, candidates: readonly IDispatchCandida
 	const prefer = !asked ? usage?.prefer : undefined;
 	const fits = (candidate: IDispatchCandidate) => (!asked || kindOf(candidate) === asked) && !avoid.includes(kindOf(candidate));
 	const preferred = (candidate: IDispatchCandidate) => prefer && kindOf(candidate) === prefer ? 0 : 1;
+	const inFolder = (candidate: IDispatchCandidate) => folder && !sameFolder(candidate.cwd, folder) ? 1 : 0;
 	const because = (reason: string, kind: DispatchKind) => usage?.note && kind === prefer ? `${reason} · ${usage.note}` : reason;
 
 	// 지시에 일감 키가 나오면 그 일감을 맡은 세션.
@@ -375,7 +449,7 @@ export function planDispatch(text: string, candidates: readonly IDispatchCandida
 	// 남는 세션. 아직 끝나지 않은 일감에 묶인 세션은 그 일감 몫이라 쓰지 않는다.
 	const order = { awake: 0, idle: 1, error: 2, busy: 3 };
 	const free = visible.filter(candidate => fits(candidate) && candidate.state !== 'busy' && candidate.pendingQuestions === 0 && (!candidate.issueKey || candidate.taskDone))
-		.sort((a, b) => preferred(a) - preferred(b) || order[a.state] - order[b.state] || (a.contextTokens ?? 0) - (b.contextTokens ?? 0) || a.lastActivityAt - b.lastActivityAt);
+		.sort((a, b) => preferred(a) - preferred(b) || inFolder(a) - inFolder(b) || order[a.state] - order[b.state] || (a.contextTokens ?? 0) - (b.contextTokens ?? 0) || a.lastActivityAt - b.lastActivityAt);
 	// 먼저 고를 AI 의 남는 세션이 없으면, 다른 AI 의 남는 세션보다 먼저 고를 AI 로 새 세션을 만든다.
 	if (free.length && (!prefer || kindOf(free[0]) === prefer)) {
 		const chosen = free[0];
