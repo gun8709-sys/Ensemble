@@ -24,6 +24,7 @@ import {
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
 import { layoutTaskFlow, measureTaskWork } from '../common/taskFlow.js';
+import { taskReportId, taskReports } from '../common/taskReport.js';
 import { describeWork } from '../common/sessionWork.js';
 import type { IPcUpdateStatus } from '../common/pcUpdate.js';
 import { writeFileDurable } from './durableFiles.js';
@@ -169,6 +170,8 @@ const WAIT_MS = 25 * 1000;
 const HISTORY_LIMIT = 150;
 /** 관리 화면에 함께 내려주는 최근 보고 수. */
 const OVERVIEW_REPORTS = 30;
+/** 일감의 보고 사건을 보고 흐름의 보고와 이을 때 찾아보는 보고 수 (앙상블이 남기는 최대). */
+const TASK_REPORT_LOOKUP = 300;
 const CLIP = 4000;
 
 const MIME: Record<string, string> = {
@@ -193,10 +196,14 @@ function mobileReport(report: ISessionReport): object {
 	};
 }
 
-/** 휴대폰에 보내는 일감 사건. 작업 폴더(PC 경로)는 보내지 않고, 긴 근거는 줄인다. */
-function mobileTaskEvent(event: ITaskEvent): object {
+/**
+ * 휴대폰에 보내는 일감 사건. 작업 폴더(PC 경로)는 보내지 않고, 긴 근거는 줄인다.
+ * 보고 사건의 근거는 보고 ID 라 근거로 보이지 않고, 보고 흐름에 남아 있는 보고면 reportId 로 그 보고 화면을 열게 한다.
+ */
+function mobileTaskEvent(event: ITaskEvent, reportId: string | undefined): object {
 	const { worktree: _worktree, evidence, ...rest } = event;
-	return { ...rest, evidence: evidence ? clip(evidence) : undefined };
+	const shownEvidence = evidence && !taskReportId(event) ? clip(evidence) : undefined;
+	return { ...rest, evidence: shownEvidence, reportId };
 }
 
 /** 휴대폰 일감 보드의 카드 하나. 담당 세션은 이름과 상태를 붙여 준다. */
@@ -1191,7 +1198,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	private async taskFlow(issueKey: string): Promise<object> {
 		const hub = this.options.hub;
 		const gen = this.gen;
-		const [tasks, events, snapshot] = await Promise.all([hub.getTasks(), hub.getTaskEvents(issueKey), hub.getSnapshot()]);
+		const [tasks, events, snapshot, reports] = await Promise.all([hub.getTasks(), hub.getTaskEvents(issueKey), hub.getSnapshot(), hub.getReports(TASK_REPORT_LOOKUP)]);
 		const task = tasks.find(candidate => candidate.issueKey === issueKey);
 		if (!task && !events.length) {
 			throw new RequestError(404, '일감을 찾지 못했습니다.');
@@ -1199,6 +1206,10 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		const sessions = new Map(snapshot.sessions.map(session => [session.id, session]));
 		const layout = layoutTaskFlow(events);
 		const work = measureTaskWork(events, task?.status ?? 'unknown');
+		// 보고서: 보고 사건마다 이어진 보고, 그리고 끝난 일감이면 마지막 보고 (새것부터 고른다).
+		const reported = taskReports(events, reports);
+		const reportIds = new Map(reported.flatMap(item => item.report ? [[item.event.id, item.report.id] as const] : []));
+		const latest = task?.status === 'done' ? reported.find(item => item.report)?.report : undefined;
 		// 세션 이름: 지금 이름이 있으면 그것, 없으면 기록에 남은 이름.
 		const names = new Map<string, string>();
 		for (const lane of layout.lanes) {
@@ -1218,7 +1229,8 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		return {
 			gen,
 			task: task ? mobileTask(task, sessions) : undefined,
-			events: events.map(mobileTaskEvent),
+			events: events.map(event => mobileTaskEvent(event, reportIds.get(event.id))),
+			report: latest ? { id: latest.id, sessionName: latest.sessionName, ts: latest.ts, files: latest.files?.length ?? 0 } : undefined,
 			flow: {
 				rows: layout.rows,
 				columns: layout.columns,

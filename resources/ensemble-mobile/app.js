@@ -4947,7 +4947,7 @@
 
 		// 끝 카드: 끝났으면 언제, 얼마나 걸렸고 무엇을 올렸는지. 아직이면 지금 완성도.
 		const trunk = nodes.filter(node => node.column === 0).pop() || nodes[nodes.length - 1];
-		const end = endCard(task, data.events);
+		const end = endCard(task, data.events, data.report);
 		end.style.gridRow = String(data.flow.rows + 1);
 		end.style.gridColumn = String(trunk.column + 2);
 		end.style.setProperty('--col', String(trunk.column));
@@ -5066,6 +5066,9 @@
 		if ((event.kind === 'commit' || event.kind === 'push') && event.cl) {
 			card.appendChild(changeRow(event, [event.vcs === 'p4' ? 'Perforce' : 'git', event.branch, event.repo].filter(Boolean).join(' · ')));
 		}
+		if (event.reportId) {
+			card.appendChild(reportLink(event.reportId, '보고서 열기'));
+		}
 		if (typeof event.progress === 'number' && (event.kind === 'work' || event.kind === 'step' || event.kind === 'report')) {
 			card.appendChild(progressBar(event.progress, false));
 		}
@@ -5147,7 +5150,18 @@
 		}
 	}
 
-	function endCard(task, events) {
+	/** 보고서 단추: 그 보고 화면(전문, 딸린 보고서·이미지·영상)으로 간다. 카드의 펼치기는 하지 않는다. */
+	function reportLink(id, text) {
+		const link = button('tf-report', null, domEvent => {
+			domEvent.stopPropagation();
+			location.hash = '#/r/' + encodeURIComponent(id);
+		});
+		link.appendChild(svgIcon('file'));
+		link.appendChild(el('span', null, text));
+		return link;
+	}
+
+	function endCard(task, events, report) {
 		const done = !!task && task.status === 'done';
 		const card = el('div', 'tf-card end' + (done ? '' : ' open'));
 		const head = el('div', 'tf-head');
@@ -5166,6 +5180,11 @@
 			const totals = el('div', 'tf-effort total');
 			taskTotals(totals, task, 'tf-effort-chip');
 			card.appendChild(totals);
+		}
+		if (done && report) {
+			const link = reportLink(report.id, '보고서' + (report.files ? ' · 파일 ' + report.files + '개' : ''));
+			tip(link, (report.sessionName ? report.sessionName + '의 ' : '') + '마지막 보고 · ' + clockText(report.ts));
+			card.appendChild(link);
 		}
 		if (done) {
 			const changes = events.filter(event => (event.kind === 'commit' || event.kind === 'push') && event.cl);

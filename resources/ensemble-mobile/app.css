@@ -4271,6 +4271,35 @@ a.agent-main:active {
 	color: var(--busy);
 }
 
+/* 보고서 단추: 보고 카드와 끝 카드에서 그 보고 화면을 연다. */
+.tf-report {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	min-height: 30px;
+	margin-top: 8px;
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--surface);
+	color: var(--accent);
+	font-size: 12.5px;
+	font-weight: 600;
+}
+
+.tf-report svg {
+	flex: none;
+	width: 15px;
+	height: 15px;
+}
+
+.tf-report span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .tf-end-list {
 	display: flex;
 	flex-direction: column;

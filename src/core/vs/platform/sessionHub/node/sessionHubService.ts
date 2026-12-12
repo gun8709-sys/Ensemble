@@ -967,8 +967,9 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	/**
 	 * 차례를 마친 보고를 그 차례에 일한 시간과 함께 일감에 남긴다. 앙상블이 지은 일감(AI-번호)은 에이전트가 알린 단계를
 	 * 모두 끝냈으면 여기서 끝나고, 완료 사건에 총 작업 시간과 참여한 에이전트 수가 남는다. 도우미의 보고는 맡긴 세션의 일감을 끝내지 않는다.
+	 * 보고 사건의 근거(evidence)에는 보고 흐름의 보고 ID 를 남겨, 일감 화면이 그 보고(전문·딸린 파일)를 보고서로 연다 (common/taskReport).
 	 */
-	private noteReport(runtime: IRuntime, text: string, durationMs: number | undefined): void {
+	private noteReport(runtime: IRuntime, text: string, durationMs: number | undefined, reportId: string): void {
 		const record = runtime.record;
 		const work = record.work;
 		const steps = work && (work.taskAt ?? -1) >= (work.instructionAt ?? 0) ? work.steps : undefined;
@@ -981,7 +982,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		record.idleFinishedKey = undefined;
 		void this.recordTask(runtime, title, issueKey => [
 			...(reopen ? [{ ...this.taskEventBase(runtime, issueKey), kind: 'status' as const, summary: '끝난 것으로 본 뒤 일이 이어져 다시 엶', status: 'doing' as const, actor: 'system' as const }] : []),
-			{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: oneLine(text), progress, actor: 'agent', durationMs },
+			{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: oneLine(text), progress, actor: 'agent', durationMs, evidence: reportId },
 		], false);
 		if (finishing) {
 			// 보고가 남은 뒤에 세어야 이 차례의 시간까지 들어간다.
@@ -1985,7 +1986,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				const report = this.addReport({ ...reporter, kind: 'done', ...this.textReport(finalText, files) });
 				this.setWork(runtime, { report: excerpt(finalText, 600), reportAt: Date.now(), reportOk: true, reportId: report.id });
 				// 일감이 막 생기는 중일 수 있으니 차례에 넣고, 그때 일감이 없으면 건너뛴다.
-				this.noteReport(runtime, finalText, turnMs);
+				this.noteReport(runtime, finalText, turnMs, report.id);
 			}
 		} else if (ok) {
 			const text = '보고 글 없이 차례를 마쳤습니다.';

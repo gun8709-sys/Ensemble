@@ -2,12 +2,13 @@
 
 import { AnimatePresence, motion } from 'motion/react';
 import {
-	Archive, ArrowRightLeft, Bot, CheckCircle2, CircleDashed, CircleDot, Clock, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare, MessageSquareReply,
-	PauseCircle, Send, Trash2, Undo2, User, Users, X,
+	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCircle2, ChevronDown, CircleDashed, CircleDot, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
+	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
+import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
 import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor } from '@core/taskFlow';
+import { taskReports } from '@core/taskReport';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { Markdown } from '../components/Markdown';
@@ -17,6 +18,7 @@ import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
 import { navigate, openChat } from '../lib/nav';
 import { attempt, toast, useStore } from '../lib/store';
+import { ReportItem } from './Reports';
 
 const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
 	{ status: 'todo', label: '예정', icon: CircleDashed, tone: 'text-muted' },
@@ -238,6 +240,69 @@ function Feedback({ task }: { task: ITask }) {
 	);
 }
 
+/** 관리창이 받아 두는 보고는 최근 것뿐이라, 거기서 못 찾은 옛 보고는 앙상블이 남긴 보고(최대 300개)에서 한 번 더 찾는다. */
+const REPORT_LOOKUP_LIMIT = 300;
+
+/**
+ * 끝난 일감의 보고서: 에이전트가 마지막에 남긴 보고(눌러서 전문, 딸린 보고서·이미지·영상 파일)를 보이고,
+ * 앞선 보고는 접어 둔다. 보고가 오래되어 보고 흐름에서 밀려났으면 한 줄 요약과 대화 열기만 남는다.
+ */
+function TaskReports({ events }: { events: readonly ITaskEvent[] }) {
+	const stored = useStore(state => state.reports);
+	const [older, setOlder] = useState<readonly ISessionReport[] | undefined>();
+	const [showOlder, setShowOlder] = useState(false);
+	const items = useMemo(() => taskReports(events, older ? [...stored, ...older] : stored), [events, stored, older]);
+	const missing = items.some(item => !item.report);
+	useEffect(() => {
+		if (missing && !older) {
+			void hub.getReports(REPORT_LOOKUP_LIMIT).then(setOlder, () => setOlder([]));
+		}
+	}, [missing, older]);
+	if (!items.length) {
+		return null;
+	}
+	const [latest, ...rest] = items;
+	return (
+		<div>
+			<div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold"><FileText size={13} className="text-ok" />보고서</div>
+			<TaskReportEntry {...latest} />
+			{rest.length > 0 && (
+				<div className="mt-1.5">
+					<button type="button" onClick={() => setShowOlder(!showOlder)} className="inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-faint hover:bg-sunken hover:text-fg">
+						<ChevronDown size={12} className={cx('transition-transform', showOlder && 'rotate-180')} />{showOlder ? '앞선 보고 접기' : `앞선 보고 ${rest.length}개`}
+					</button>
+					{showOlder && <div className="mt-1.5 space-y-2">{rest.map(item => <TaskReportEntry key={item.event.id} {...item} />)}</div>}
+				</div>
+			)}
+		</div>
+	);
+}
+
+function TaskReportEntry({ event, report }: { event: ITaskEvent; report: ISessionReport | undefined }) {
+	const sessions = useStore(state => state.snapshot?.sessions);
+	if (report) {
+		return <ReportItem report={report} />;
+	}
+	const live = !!event.sessionId && !!sessions?.some(session => session.id === event.sessionId);
+	return (
+		<div className="rounded-xl border border-line bg-panel/50 px-3 py-2.5 text-[12.5px]">
+			<div className="flex items-center gap-1.5 text-[11.5px]">
+				<CheckCircle2 size={13} className="shrink-0 text-ok" />
+				<span className="truncate font-semibold">{event.sessionName ?? '보고'}</span>
+				<span className="flex-1" />
+				<Tip label={formatClock(event.ts)}><span className="shrink-0 text-faint">{formatAgo(event.ts)}</span></Tip>
+				{live && (
+					<Tip label="대화 열기">
+						<button type="button" onClick={() => openChat(event.sessionId!)} className="text-faint hover:text-fg" aria-label="대화 열기"><ArrowUpRight size={13} /></button>
+					</Tip>
+				)}
+			</div>
+			<div className="mt-1">{event.summary}</div>
+			<div className="mt-1 text-[11px] text-faint">오래된 보고라 전문이 보고 흐름에 남아 있지 않습니다.{live ? ' 대화에서 볼 수 있습니다.' : ''}</div>
+		</div>
+	);
+}
+
 /** 잘못 만들어진 일감을 지운다. 그 일감을 든 세션은 일감에서 풀린다. */
 async function deleteTask(task: ITask): Promise<void> {
 	const holders = task.sessionIds.length ? `\n이 일감을 든 세션 ${task.sessionIds.length}개는 일감에서 풀립니다 (세션은 남습니다).` : '';
@@ -284,6 +349,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					/>
 					<IconButton icon={Trash2} label="일감 지우기 (잘못 만들어진 일감)" tone="danger" onClick={() => void deleteTask(task)} />
 				</div>
+				{task.status === 'done' && events && <TaskReports events={events} />}
 				<div className="flex flex-wrap gap-1">
 					{task.sessionIds.map(id => {
 						const session = sessions?.find(item => item.id === id);
