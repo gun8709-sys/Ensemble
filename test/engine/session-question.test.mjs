@@ -196,6 +196,72 @@ describe('질문 카드와 답변', () => {
 		await untilSettled(core, session.id);
 	});
 
+	test('컨텍스트가 자동 압축 기준을 넘었는데 CLI 가 압축하지 않으면 차례가 끝날 때 앙상블이 /compact 를 보낸다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '압축 보강' });
+		await core.updateSession(session.id, { autoCompact: 400000 });
+		await core.sendMessage(session.id, '긴 일을 해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const sentTexts = () => agent.sent.map(item => item.text);
+		// 기준 아래: 보내지 않는다
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 300000 } });
+		await agent.reply('반쯤 했습니다.');
+		await untilSettled(core, session.id);
+		assert.equal(sentTexts().includes('/compact'), false);
+		// 기준을 넘긴 채 차례가 끝나면 압축을 보낸다 (한 번만)
+		await core.sendMessage(session.id, '이어서', []);
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 450000 } });
+		await agent.reply('더 했습니다.');
+		await until(() => sentTexts().filter(text => text === '/compact').length === 1, '/compact 를 보냄');
+		const notice = (await core.getHistory(session.id)).findLast(entry => entry.type === 'notice');
+		assert.match(notice.text, /450k 토큰으로 자동 압축 기준\(400k\)을 넘어 앞 대화를 요약합니다/);
+		const reportsBefore = (await core.getReports(100)).length;
+		const lastReport = (await core.getSnapshot()).sessions.find(item => item.id === session.id).work?.report;
+		// 압축 차례: 요약 중 잰 큰 숫자·끝난 차례로 다시 보내지 않고, 보고·카드의 마지막 보고로 남기지 않는다
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 460000 } });
+		agent.emit({ type: 'compacted', trigger: 'manual', preTokens: 460000 });
+		await agent.reply('');
+		await untilSettled(core, session.id);
+		assert.equal(sentTexts().filter(text => text === '/compact').length, 1);
+		assert.equal((await core.getReports(100)).length, reportsBefore, '압축 차례는 보고로 남지 않는다');
+		assert.equal((await core.getSnapshot()).sessions.find(item => item.id === session.id).work?.report, lastReport);
+		assert.equal((await core.getHistory(session.id)).findLast(entry => entry.type === 'notice').text, '앞 대화 요약을 마쳤습니다.');
+		// 요약 뒤 크기가 기준에 가까우면(350k) 기준의 절반만큼 더 자랄 때까지 다시 압축하지 않는다
+		await core.sendMessage(session.id, '다음', []);
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 350000 } });
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 520000 } });
+		await agent.reply('했습니다.');
+		await untilSettled(core, session.id);
+		assert.equal(sentTexts().filter(text => text === '/compact').length, 1, '요약 직후 크기 350k + 200k 전에는 되풀이하지 않는다');
+		// 일하는 중에 넘긴 것은 바로 보내지 않고(상태가 어긋나지 않게) 차례가 끝날 때 보낸다
+		await core.sendMessage(session.id, '또', []);
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 700000 } });
+		assert.equal(sentTexts().filter(text => text === '/compact').length, 1, '일하는 중에는 보내지 않는다');
+		await agent.reply('했습니다.');
+		await until(() => sentTexts().filter(text => text === '/compact').length === 2, '차례 끝에 두 번째 /compact');
+		agent.emit({ type: 'compacted', trigger: 'manual' });
+		await agent.reply('');
+		await untilSettled(core, session.id);
+		// CLI 가 요약 뒤 크기(post_tokens)를 알려 주면 그 숫자로 컨텍스트를 바로 고친다
+		await core.sendMessage(session.id, '하나 더', []);
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 100000 } });
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 800000 } });
+		await agent.reply('했습니다.');
+		await until(() => sentTexts().filter(text => text === '/compact').length === 3, '세 번째 /compact');
+		agent.emit({ type: 'compacted', trigger: 'manual', preTokens: 800000, postTokens: 90000 });
+		await agent.reply('');
+		await untilSettled(core, session.id);
+		assert.equal((await core.getSnapshot()).sessions.find(item => item.id === session.id).usage.contextTokens, 90000);
+		// CLI 가 스스로 요약했으면(compact_boundary) 요약 전 숫자로 다시 압축하지 않는다
+		await core.sendMessage(session.id, '마지막', []);
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 120000 } });
+		agent.emit({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1, contextTokens: 900000 } });
+		agent.emit({ type: 'compacted', trigger: 'auto', preTokens: 900000 });
+		await agent.reply('끝냈습니다.');
+		await untilSettled(core, session.id);
+		assert.equal(sentTexts().filter(text => text === '/compact').length, 3, 'CLI 가 요약한 직후에는 보내지 않는다');
+	});
+
 	test('CLI 가 받지 않은 설정은 남은 설정으로 보이고, 차례가 끝나면 새 설정으로 다시 띄운다', async () => {
 		const { core } = hub;
 		const session = await core.createSession({ kind: 'claude', name: '나중 적용' });

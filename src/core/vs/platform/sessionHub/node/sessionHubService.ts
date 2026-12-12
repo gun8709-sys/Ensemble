@@ -166,6 +166,18 @@ interface IRuntime {
 	/** 이번 차례에 에이전트가 Write 도구로 만든 파일. 보고서·이미지·영상이면 보고에 붙인다. */
 	readonly turnFiles: Set<string>;
 	restartWhenIdle: boolean;
+	/** 앙상블이 자동 압축(/compact)을 보낸 때. 압축 차례가 끝나면 지운다 (30분이 지나도 남아 있으면 다시 보낼 수 있다). */
+	compactSentAt?: number;
+	/** 지금 차례가 앙상블이 보낸 압축이다. 보고·일감·도우미 결과로 남기지 않는다. */
+	compacting?: boolean;
+	/** 일하는 중에 기준을 한참 넘겼다. 차례가 끝나면 압축한다 (일하는 중에 보내면 상태가 어긋난다). */
+	compactPending?: boolean;
+	/** 요약이 끝났다. 다음에 잰 컨텍스트 토큰이 요약 뒤 크기다. */
+	compactAwaitPost?: boolean;
+	/** 이번 압축 차례에서 CLI 가 요약 뒤 크기(post_tokens)를 알려 주었다. */
+	compactReported?: boolean;
+	/** 요약 뒤 처음 잰 컨텍스트 토큰. 요약이 커서 금방 다시 넘는 것을 되풀이해 압축하지 않게 본다. */
+	compactPostTokens?: number;
 	/** 에이전트가 알려 준 실제 모델 (모델을 고르지 않은 세션이 무엇으로 도는지). 도우미 모델의 상한을 정할 때 쓴다. */
 	liveModel?: string;
 	/** 도우미로 띄운 때. 막 뜬 에이전트는 자원을 아직 덜 써서, 잠깐은 자원을 쓰는 셈으로 친다. */
@@ -1889,6 +1901,33 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 					costUsd: event.usage.costUsd ?? record.usage?.costUsd,
 				};
 				this.changed();
+				if (runtime.compacting && runtime.compactReported && record.usage) {
+					// 요약 뒤 크기를 이미 받았다. 요약 요청 자체의 usage(요약 전 크기)로 화면 숫자를 되돌리지 않는다
+					record.usage = { ...record.usage, contextTokens: runtime.compactPostTokens ?? record.usage.contextTokens };
+				} else if (runtime.compactAwaitPost && event.usage.contextTokens !== undefined) {
+					// 요약 뒤 처음 잰 크기
+					runtime.compactAwaitPost = false;
+					runtime.compactPostTokens = event.usage.contextTokens;
+				} else if (runtime.state === 'busy' && !runtime.compacting && record.autoCompact && (event.usage.contextTokens ?? 0) >= record.autoCompact * 1.25) {
+					// 일하는 중에 기준을 한참(25%) 넘겼으면 CLI 가 스스로 압축하지 않는 것이다. 차례가 끝나면 압축한다
+					runtime.compactPending = true;
+				}
+				return;
+			case 'compacted':
+				// CLI 가 스스로(또는 보낸 /compact 로) 앞 대화를 요약했다. 앙상블이 보낸 압축이면 차례가 끝날 때 마무리한다
+				runtime.compactPending = false;
+				if (event.postTokens !== undefined) {
+					// CLI 가 요약 뒤 크기를 알려 주면 그것을 쓴다 (다음 잰 크기를 기다리지 않는다)
+					runtime.compactPostTokens = event.postTokens;
+					runtime.compactAwaitPost = false;
+					runtime.compactReported = true;
+					if (record.usage) {
+						record.usage = { ...record.usage, contextTokens: event.postTokens };
+						this.changed();
+					}
+				} else if (!runtime.compacting) {
+					runtime.compactAwaitPost = true;
+				}
 				return;
 			case 'limits': {
 				this.providers.reportLimits(record.kind, event.limits);
@@ -2013,7 +2052,22 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		// 일감에 남길 이 차례의 시간. 에이전트가 알려 주지 않았으면 바빠진 때부터 잰다.
 		const turnMs = durationMs > 0 ? durationMs : runtime.turnStartedAt ? Date.now() - runtime.turnStartedAt : undefined;
 		const files = await this.collectReportFiles(runtime, finalText);
-		if (ok && finalText) {
+		// 앙상블이 보낸 압축 차례: 보고·카드의 마지막 보고·일감·도우미 결과로 남기지 않고 알림만 남긴다
+		const compactTurn = !!runtime.compacting;
+		if (compactTurn) {
+			runtime.compacting = false;
+			runtime.compactSentAt = undefined;
+			runtime.compactPending = false;
+			if (ok && !runtime.compactReported) {
+				runtime.compactAwaitPost = true;
+			}
+			runtime.compactReported = false;
+			if (!ok && !limited) {
+				// 요약이 안 됐다고 하던 일이 멈춘 것은 아니다 ("멈춘 일" 로 보이지 않게)
+				record.turnFailed = undefined;
+			}
+			await this.notice(runtime, ok ? 'info' : 'warning', ok ? '앞 대화 요약을 마쳤습니다.' : `앞 대화를 요약하지 못했습니다: ${oneLine(error || '알 수 없는 오류', 160)}`);
+		} else if (ok && finalText) {
 			const question = parseAgentQuestion(finalText);
 			if (question) {
 				const id = this.newEntryId();
@@ -2058,7 +2112,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 		// 도우미는 결과를 일을 맡긴 세션에 전한다. 사용자에게 물은 것은 답을 받은 뒤의 결과를 전한다.
 		// 사용 한도로 멈췄으면 아직 끝난 것이 아니다. 한도가 풀려 이어서 끝낸 뒤에 전한다.
-		if (record.helperOf && !limited && !(ok && finalText && parseAgentQuestion(finalText))) {
+		if (record.helperOf && !compactTurn && !limited && !(ok && finalText && parseAgentQuestion(finalText))) {
 			const requester = this.runtimes.get(record.helperOf);
 			record.helperDone = true;
 			if (requester) {
@@ -2084,9 +2138,62 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (runtime.restartWhenIdle) {
 			this.replaceProcess(runtime);
 		}
+		// 차례가 끝났는데 컨텍스트가 자동 압축 기준을 넘어 있으면 지금 압축한다 (CLI 가 미뤄 두는 경우가 많다)
+		if (ok && !compactTurn && !limited && !runtime.queued.length && await this.maybeAutoCompact(runtime).catch(error => (this.options.log(`자동 압축 실패: ${error}`), false))) {
+			return;
+		}
 		if (drain) {
 			await this.deliverNextQueued(runtime);
 		}
+	}
+
+	/**
+	 * 고른 자동 압축 기준(record.autoCompact)을 컨텍스트가 넘었으면 앙상블이 /compact 를 보낸다.
+	 * Claude CLI 는 기준을 받아도 상황(직전 요약 크기·실행 방식)에 따라 압축을 미뤄, 세션이 창 끝까지 커지는 일이 잦았다.
+	 * 차례가 끝났을 때만 부른다 (일하는 중에 넘긴 것은 compactPending 으로 적어 두었다가 여기서 보낸다). 보냈으면 true.
+	 */
+	private async maybeAutoCompact(runtime: IRuntime): Promise<boolean> {
+		const record = runtime.record;
+		const limit = record.autoCompact;
+		const tokens = record.usage?.contextTokens;
+		if (record.kind !== SessionKind.Claude || !limit || tokens === undefined || !runtime.process?.alive || record.hidden) {
+			return false;
+		}
+		const now = Date.now();
+		// 보낸 압축이 아직 끝나지 않았다 (30분이 지나도 끝 소식이 없으면 다시 보낼 수 있게 푼다)
+		if (runtime.compactSentAt !== undefined && now - runtime.compactSentAt < 30 * 60_000) {
+			return false;
+		}
+		runtime.compactSentAt = undefined;
+		// CLI 가 방금 스스로 요약했다. 지금 숫자는 요약 전 크기라 다음 잰 크기를 기다린다
+		if (runtime.compactAwaitPost) {
+			runtime.compactPending = false;
+			return false;
+		}
+		if (!runtime.compactPending && tokens < limit) {
+			return false;
+		}
+		runtime.compactPending = false;
+		// 요약 자체가 커서 금방 다시 넘었으면, 요약 뒤 크기에서 기준의 절반만큼 더 자란 뒤에야 다시 압축한다 (압축만 되풀이하지 않게)
+		if (runtime.compactPostTokens !== undefined && tokens < runtime.compactPostTokens + limit / 2) {
+			return false;
+		}
+		if (runtime.pendingPermissions.size > 0 || runtime.pendingQuestions.size > 0) {
+			return false;
+		}
+		runtime.compactSentAt = now;
+		runtime.compacting = true;
+		try {
+			await this.deliver(runtime, '/compact', []);
+		} catch (error) {
+			// 보내지 못했으면 다음 진짜 차례를 압축 차례로 잘못 보지 않게 되돌린다
+			runtime.compacting = false;
+			runtime.compactSentAt = undefined;
+			throw error;
+		}
+		await this.notice(runtime, 'info', `대화가 ${Math.round(tokens / 1000)}k 토큰으로 자동 압축 기준(${Math.round(limit / 1000)}k)을 넘어 앞 대화를 요약합니다.`);
+		this.changed();
+		return true;
 	}
 
 	/** 줄 서 있던 다음 메시지를 넘긴다. 없으면 쉬게 한다. */
@@ -2248,6 +2355,11 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		record.limitStop = undefined;
 		record.limitResumes = undefined;
 		record.turnFailed = undefined;
+		// 압축을 보냈다고 적었는데 차례가 시작도 안 했으면(쉬는 중) 이 메시지의 차례를 압축 차례로 보지 않게 지운다
+		if (runtime.compacting && runtime.state !== 'busy') {
+			runtime.compacting = false;
+			runtime.compactSentAt = undefined;
+		}
 		if (record.kind === SessionKind.Codex) {
 			// 이 계정에서 쓸 수 있는 모델을 알아야 맞는 모델로 보낸다. 처음 한 번만 기다린다.
 			await this.codexModels.ensure();

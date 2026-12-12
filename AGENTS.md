@@ -60,7 +60,9 @@ pnpm try --stop         # 시험 앙상블만 끈다 (실제 앙상블은 건드
 
 이 폴더는 git 저장소이고 수정 내역을 https://github.com/gun8709-sys/Ensemble 의 `main` 에 올리면서 작업합니다 (사용자 지시, 묻지 않고 올림).
 
-- 일 하나를 끝내면(`pnpm typecheck`·`pnpm test` 통과, 리뷰 반영 뒤) **자기가 고친 파일만** `git add <파일>` 해서 한국어 메시지로 커밋하고 `git pull --rebase` 뒤 `git push` 합니다.
+- 일 하나를 끝내면(`pnpm typecheck`·`pnpm test` 통과, 리뷰 반영 뒤) **자기가 고친 파일만** 한국어 메시지로 커밋하고 `git pull --rebase` 뒤 `git push` 합니다.
+- index(스테이징)는 모든 세션이 같이 씁니다. 커밋은 반드시 경로를 지정해 `git commit --only -m "<메시지>" -- <내 파일들>` 로 합니다 (새 파일은 먼저 `git add <그 파일>`). 경로 없는 `git commit` 은 남이 올려 둔 스테이징까지 실어 가므로 쓰지 않습니다.
+- 한 파일에 남의 미커밋 변경이 섞여 있으면 자기 덩어리만 패치로 만들어 `git apply --cached` 로 올린 뒤 그 경로만 커밋하고, 끝나면 그 세션에 알립니다.
 - 여러 세션이 같은 폴더를 함께 고칩니다. `git add -A`·`git add .` 를 쓰지 말고, 남의 고치던 파일을 함께 커밋하지 않습니다. `git reset --hard`·`git checkout -- <파일>`·`git stash` 처럼 작업 트리를 되돌리는 명령도 쓰지 않습니다.
 - 강제 푸시(`--force`)와 기록 고쳐 쓰기는 하지 않습니다.
 - 올리기 전에 비밀값·개인 경로(사용자 이름이 든 `C:\Users\...`)가 들어가지 않았는지 봅니다 (아래 약속).

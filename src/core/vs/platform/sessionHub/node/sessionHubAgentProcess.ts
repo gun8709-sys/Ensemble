@@ -26,6 +26,8 @@ export type AgentEvent =
 	| { readonly type: 'tool-end'; readonly id: string; readonly output?: string; readonly error: boolean }
 	| { readonly type: 'permission'; readonly id: string; readonly toolName: string; readonly title: string; readonly detail: string; readonly input: unknown }
 	| { readonly type: 'usage'; readonly usage: ISessionUsage }
+	/** 앞 대화를 요약했다 (Claude 의 compact_boundary). preTokens·postTokens: 요약 전·뒤 컨텍스트 토큰. */
+	| { readonly type: 'compacted'; readonly trigger?: string; readonly preTokens?: number; readonly postTokens?: number }
 	/** 공급자가 알려 준 남은 사용량. */
 	| { readonly type: 'limits'; readonly limits: IProviderLimits }
 	/** 에이전트가 세운 할 일 목록 (Codex 의 계획). */
@@ -571,6 +573,9 @@ export class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 					this._onEvent.fire({ type: 'init', providerSessionId: message['session_id'], model: message['model'], slashCommands: message['slash_commands'] });
 				} else if (message['subtype'] === 'status' && message['status'] === 'requesting' && !isSubagent) {
 					this._onEvent.fire({ type: 'turn-start' });
+				} else if (message['subtype'] === 'compact_boundary' && !isSubagent) {
+					const metadata = message['compact_metadata'] ?? {};
+					this._onEvent.fire({ type: 'compacted', trigger: typeof metadata['trigger'] === 'string' ? metadata['trigger'] : undefined, preTokens: typeof metadata['pre_tokens'] === 'number' ? metadata['pre_tokens'] : undefined, postTokens: typeof metadata['post_tokens'] === 'number' ? metadata['post_tokens'] : undefined });
 				}
 				return;
 			case 'stream_event': {
