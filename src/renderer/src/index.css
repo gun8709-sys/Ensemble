@@ -51,7 +51,7 @@
 	--c-bad: #e11d48;
 	--c-bad-soft: #e11d481a;
 	--c-claude: #d97757;
-	--c-codex: #10a37f;
+	--c-codex: #0d0d0d;
 	--glow: 34%;
 	color-scheme: light;
 }
@@ -76,7 +76,7 @@
 	--c-bad: #fb7185;
 	--c-bad-soft: #fb71851f;
 	--c-claude: #e08a6b;
-	--c-codex: #3ccf9f;
+	--c-codex: #f4f4f5;
 	--glow: 46%;
 	color-scheme: dark;
 }
