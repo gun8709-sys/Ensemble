@@ -5071,6 +5071,50 @@ a.agent-main:active {
 	font-size: 14px;
 }
 
+/* 메뉴의 받아 둔 파일: 몇 개·얼마인지와 파일 관리 화면으로 가는 단추 */
+.saved-open {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	min-height: 36px;
+	margin-top: 8px;
+	padding: 0 8px 0 14px;
+	font-size: 14px;
+}
+
+.saved-open svg {
+	width: 18px;
+	height: 18px;
+}
+
+/* 파일 관리 화면 (#/files) */
+.files-page {
+	padding: 4px 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+.files-head {
+	align-items: flex-start;
+	padding: 10px 0 8px;
+}
+
+.files-head .muted {
+	flex: 1;
+	margin: 0;
+	font-size: 13px;
+}
+
+.files-head .saved-clear {
+	flex: none;
+}
+
+.saved-more {
+	display: block;
+	width: 100%;
+	min-height: 40px;
+	margin: 4px 0 0;
+	font-size: 14px;
+}
+
 /* ---- AI 별 남은 사용량 (관리 화면 위 띠·메뉴의 «AI 사용량») ---- */
 .usage-strip {
 	display: flex;

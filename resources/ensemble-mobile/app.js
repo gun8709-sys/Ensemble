@@ -4112,8 +4112,6 @@
 	const FILE_DB = 'ensemble-files';
 	/** 이 크기 이하의 이미지는 보일 때 알아서 받는다. */
 	const AUTO_IMAGE_BYTES = 8 * 1024 * 1024;
-	/** 메뉴의 받아 둔 파일 목록에 보이는 최대 개수 (새것부터). */
-	const SAVED_LIST_MAX = 150;
 	/** 이 크기 이하의 글 문서(md·txt·html)는 열 때 알아서 받는다. */
 	const AUTO_TEXT_BYTES = 2 * 1024 * 1024;
 	/** 휴대폰에 남겨 두는 보고 전문 수. */
@@ -5558,6 +5556,9 @@
 		if (hash === '#/new' || hash === '#/menu') {
 			return hash;
 		}
+		if (hash === '#/files') {
+			return '#/menu'; // 받아 둔 파일은 메뉴 안의 화면
+		}
 		return '#/';
 	}
 
@@ -5823,6 +5824,134 @@
 		return hour === 0 ? '밤 12시' : hour < 6 ? '새벽 ' + hour + '시' : hour < 12 ? '아침 ' + hour + '시' : hour === 12 ? '낮 12시' : hour < 18 ? '오후 ' + (hour - 12) + '시' : hour < 21 ? '저녁 ' + (hour - 12) + '시' : '밤 ' + (hour - 12) + '시';
 	}
 
+	// ---- 받아 둔 파일 (메뉴 › 받아 둔 파일 › 파일 관리) ----
+
+	/** 파일 관리 화면의 종류 거르기. */
+	const SAVED_FILTERS = [['all', '전체'], ['image', '이미지'], ['video', '영상'], ['other', '문서·소리']];
+	/** 한 번에 그리는 줄 수. 더 있으면 "더 보기" 로 늘린다 (파일이 수백 개여도 화면이 무겁지 않게). */
+	const SAVED_PAGE = 60;
+
+	function savedMatches(entry, filter) {
+		return filter === 'all' || (filter === 'other' ? entry.kind !== 'image' && entry.kind !== 'video' : entry.kind === filter);
+	}
+
+	/** "104개 · 83.9MB" */
+	function savedSummary() {
+		let total = 0;
+		saved.files.forEach(entry => { total += entry.size; });
+		return saved.files.size + '개 · ' + fileSize(total);
+	}
+
+	/** 받아 둔 파일 한 줄: 작은 그림(누르면 크게 보기·틀기), 이름·종류·크기·받은 때, 지우기. */
+	function savedRow(key, entry, redraw) {
+		const row = el('div', 'saved-row');
+		const viewable = entry.kind === 'image' || entry.kind === 'video';
+		const thumb = el(viewable ? 'button' : 'span', 'saved-thumb ' + (entry.kind || 'document'));
+		if (entry.kind === 'image') {
+			const image = el('img');
+			image.alt = '';
+			image.loading = 'lazy';
+			image.src = entry.url;
+			thumb.appendChild(image);
+		} else {
+			thumb.textContent = entry.kind === 'video' ? '▶' : entry.kind === 'audio' ? '♪' : (extensionOf(entry.name).toUpperCase().slice(0, 4) || '문서');
+		}
+		if (viewable) {
+			thumb.type = 'button';
+			tip(thumb, entry.name + (entry.kind === 'video' ? ' 틀기' : ' 크게 보기'));
+			thumb.addEventListener('click', () => mediaViewer([{ kind: entry.kind, src: entry.url, label: entry.name }], 0));
+		}
+		row.appendChild(thumb);
+		const text = el('div', 'saved-text');
+		text.appendChild(el('div', 'saved-name', entry.name));
+		text.appendChild(el('div', 'saved-meta', (FILE_KIND_LABEL[entry.kind] || '파일') + ' · ' + fileSize(entry.size) + (entry.savedAt ? ' · ' + ago(entry.savedAt) : '')));
+		row.appendChild(text);
+		row.appendChild(iconButton('trash', entry.name + ' 휴대폰에서 지우기', async () => {
+			await forgetFiles([key], true);
+			toast('"' + entry.name + '" 을(를) 휴대폰에서 지웠습니다.');
+			redraw();
+		}, 'saved-forget'));
+		return row;
+	}
+
+	/** 파일 관리 화면: 받아 둔 파일을 종류별로 거르고, 하나씩·종류째·모두 지운다. 새로 받은 것부터. */
+	function renderFiles() {
+		root.textContent = '';
+		const bar = header('받아 둔 파일', '', { back: '#/menu' });
+		root.appendChild(bar);
+		root.appendChild(offlineBanner());
+		const filters = el('div', 'stats filters');
+		filters.setAttribute('role', 'toolbar');
+		filters.setAttribute('aria-label', '파일 종류로 거르기');
+		const page = el('main', 'list files-page');
+		root.appendChild(filters);
+		root.appendChild(page);
+		let shown = SAVED_PAGE;
+		const draw = () => {
+			const sub = bar.querySelector('.bar-sub') || bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
+			sub.textContent = saved.files.size ? savedSummary() : '';
+			const all = [...saved.files.entries()].sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0));
+			let filter = state.savedFilter || 'all';
+			if (filter !== 'all' && !all.some(([, entry]) => savedMatches(entry, filter))) {
+				filter = state.savedFilter = 'all'; // 그 종류를 다 지웠으면 전체로
+			}
+			filters.textContent = '';
+			filters.hidden = !all.length;
+			for (const [id, label] of SAVED_FILTERS) {
+				const count = all.filter(([, entry]) => savedMatches(entry, id)).length;
+				if (id !== 'all' && !count) {
+					continue;
+				}
+				const chip = button('stat small' + (filter === id ? ' on' : ''), label + ' ' + count, () => {
+					state.savedFilter = id;
+					shown = SAVED_PAGE;
+					page.scrollTop = 0;
+					draw();
+				});
+				chip.setAttribute('aria-pressed', String(filter === id));
+				filters.appendChild(chip);
+			}
+			// 지운 뒤 다시 그려도 보던 자리에 머문다.
+			const scroll = page.scrollTop;
+			page.textContent = '';
+			const rows = all.filter(([, entry]) => savedMatches(entry, filter));
+			const head = el('div', 'saved-head files-head');
+			head.appendChild(el('p', 'muted', all.length
+				? '다시 볼 때 PC에서 받지 않고 바로 보입니다. 지워도 PC의 원본은 남습니다.'
+				: '아직 받아 둔 파일이 없습니다. 보고나 대화의 이미지·영상·문서를 열면 휴대폰에 남겨 둡니다.'));
+			if (filter === 'all' ? (saved.files.size || saved.reports.size) : rows.length) {
+				const kindLabel = (SAVED_FILTERS.find(item => item[0] === filter) || [])[1];
+				head.appendChild(button('secondary saved-clear', filter === 'all' ? '모두 지우기' : kindLabel + ' 모두 지우기', async () => {
+					if (filter === 'all') {
+						if (await ask('받아 둔 파일을 모두 지울까요?', '휴대폰에 받아 둔 파일 ' + saved.files.size + '개를 지웁니다. PC의 원본은 그대로 남고, 다시 볼 때 PC에서 새로 받습니다.', '모두 지우기')) {
+							await clearSaved();
+							toast('받아 둔 파일을 모두 지웠습니다.');
+							draw();
+						}
+					} else if (await ask(kindLabel + ' ' + rows.length + '개를 지울까요?', '휴대폰에 받아 둔 ' + kindLabel + ' 파일을 지웁니다. PC의 원본은 그대로 남고, 다시 볼 때 PC에서 새로 받습니다.', '지우기')) {
+						await forgetFiles(rows.map(([key]) => key), true);
+						toast(kindLabel + ' ' + rows.length + '개를 휴대폰에서 지웠습니다.');
+						draw();
+					}
+				}));
+			}
+			page.appendChild(head);
+			if (rows.length) {
+				const list = el('div', 'saved-list');
+				rows.slice(0, shown).forEach(([key, entry]) => list.appendChild(savedRow(key, entry, draw)));
+				page.appendChild(list);
+				if (rows.length > shown) {
+					page.appendChild(button('secondary saved-more', '더 보기 (' + (rows.length - shown) + '개 남음)', () => {
+						shown += SAVED_PAGE;
+						draw();
+					}));
+				}
+			}
+			page.scrollTop = scroll;
+		};
+		draw();
+	}
+
 	function renderMenu() {
 		root.textContent = '';
 		root.appendChild(header('메뉴', '', { back: '#/' }));
@@ -5914,69 +6043,20 @@
 		}
 		page.appendChild(cleanup);
 
+		// 받아 둔 파일: 메뉴에는 몇 개·얼마인지만 두고, 목록과 지우기는 따로 된 파일 관리 화면(#/files)에서 한다.
+		// (목록을 메뉴에 다 펼치면 파일이 많을 때 아래 설정까지 한참 내려야 한다)
 		const files = el('section', 'panel saved-files');
+		files.appendChild(el('h3', null, '받아 둔 파일'));
+		files.appendChild(el('p', 'muted', saved.files.size
+			? savedSummary() + ' · 다시 볼 때 PC에서 받지 않고 바로 보입니다.'
+			: '아직 받아 둔 파일이 없습니다. 보고나 대화의 이미지·영상·문서를 열면 휴대폰에 남겨 둡니다.'));
+		if (saved.files.size || saved.reports.size) {
+			const manageFiles = button('secondary saved-open', '', () => { location.hash = '#/files'; });
+			manageFiles.appendChild(el('span', null, '파일 관리'));
+			manageFiles.appendChild(svgIcon('chevron'));
+			files.appendChild(manageFiles);
+		}
 		page.appendChild(files);
-		/** 받아 둔 파일 목록. 새로 받은 것부터 보이고, 하나씩 또는 모두 지운다. */
-		const drawSavedFiles = () => {
-			files.textContent = '';
-			// 제목 줄에 모두 지우기를 둔다. 목록이 길어도 바로 보인다.
-			const head = el('div', 'saved-head');
-			head.appendChild(el('h3', null, '받아 둔 파일'));
-			if (saved.files.size || saved.reports.size) {
-				head.appendChild(button('secondary saved-clear', '모두 지우기', async () => {
-					if (await ask('받아 둔 파일을 모두 지울까요?', '휴대폰에 받아 둔 파일 ' + saved.files.size + '개를 지웁니다. PC의 원본은 그대로 남고, 다시 볼 때 PC에서 새로 받습니다.', '모두 지우기')) {
-						await clearSaved();
-						toast('받아 둔 파일을 모두 지웠습니다.');
-						drawSavedFiles();
-					}
-				}));
-			}
-			files.appendChild(head);
-			let total = 0;
-			saved.files.forEach(entry => { total += entry.size; });
-			files.appendChild(el('p', 'muted', saved.files.size
-				? saved.files.size + '개 · ' + fileSize(total) + ' · 다시 볼 때 PC에서 받지 않고 바로 보입니다. 지워도 PC의 원본은 남습니다.'
-				: '아직 받아 둔 파일이 없습니다. 보고나 대화의 이미지·영상·문서를 열면 휴대폰에 남겨 둡니다.'));
-			const rows = [...saved.files.entries()].sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0));
-			if (rows.length) {
-				const list = el('div', 'saved-list');
-				rows.slice(0, SAVED_LIST_MAX).forEach(([key, entry]) => {
-					const row = el('div', 'saved-row');
-					const viewable = entry.kind === 'image' || entry.kind === 'video';
-					const thumb = el(viewable ? 'button' : 'span', 'saved-thumb ' + (entry.kind || 'document'));
-					if (entry.kind === 'image') {
-						const image = el('img');
-						image.alt = '';
-						image.loading = 'lazy';
-						image.src = entry.url;
-						thumb.appendChild(image);
-					} else {
-						thumb.textContent = entry.kind === 'video' ? '▶' : entry.kind === 'audio' ? '♪' : (extensionOf(entry.name).toUpperCase().slice(0, 4) || '문서');
-					}
-					if (viewable) {
-						thumb.type = 'button';
-						tip(thumb, entry.name + (entry.kind === 'video' ? ' 틀기' : ' 크게 보기'));
-						thumb.addEventListener('click', () => mediaViewer([{ kind: entry.kind, src: entry.url, label: entry.name }], 0));
-					}
-					row.appendChild(thumb);
-					const text = el('div', 'saved-text');
-					text.appendChild(el('div', 'saved-name', entry.name));
-					text.appendChild(el('div', 'saved-meta', (FILE_KIND_LABEL[entry.kind] || '파일') + ' · ' + fileSize(entry.size) + (entry.savedAt ? ' · ' + ago(entry.savedAt) : '')));
-					row.appendChild(text);
-					row.appendChild(iconButton('trash', entry.name + ' 휴대폰에서 지우기', async () => {
-						await forgetFiles([key], true);
-						toast('"' + entry.name + '" 을(를) 휴대폰에서 지웠습니다.');
-						drawSavedFiles();
-					}, 'saved-forget'));
-					list.appendChild(row);
-				});
-				files.appendChild(list);
-				if (rows.length > SAVED_LIST_MAX) {
-					files.appendChild(el('p', 'muted', '오래된 ' + (rows.length - SAVED_LIST_MAX) + '개는 목록에서 줄였습니다. "모두 지우기" 로 함께 지울 수 있습니다.'));
-				}
-			}
-		};
-		drawSavedFiles();
 
 		if (!bridge) {
 			const note = el('section', 'panel');
@@ -6651,6 +6731,8 @@
 			renderNew();
 		} else if (hash === '#/menu') {
 			renderMenu();
+		} else if (hash === '#/files') {
+			renderFiles();
 		} else if (hash === '#/sessions') {
 			state.home = hash;
 			renderList();
