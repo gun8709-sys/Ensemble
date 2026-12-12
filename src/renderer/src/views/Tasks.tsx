@@ -78,7 +78,8 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 				<div className="flex-1" />
 				<IconButton icon={Trash2} label={showRemoved ? '보드에서 뺀 일감 감추기' : '보드에서 뺀 일감도 보기'} active={showRemoved} onClick={() => setShowRemoved(!showRemoved)} />
 			</div>
-			<div className="grid min-h-0 flex-1 grid-cols-4 gap-3 overflow-hidden p-4">
+			{/* 칸 너비에 상한을 둔다. 일감을 골라 오른쪽에 자세히가 열려도 자리가 남으면 칸이 줄지 않아 보드가 밀리지 않는다. */}
+			<div className="grid min-h-0 flex-1 grid-cols-[repeat(4,minmax(0,26rem))] gap-3 overflow-hidden p-4">
 				{COLUMNS.map(column => {
 					const items = shown.filter(task => task.status === column.status).toSorted((a, b) => b.updatedAt - a.updatedAt);
 					return (
@@ -339,7 +340,7 @@ function TaskDetail({ task }: { task: ITask }) {
 	const units = useMemo(() => new Map((work?.units ?? []).map(unit => [unit.headId, unit])), [work]);
 	const sessions = useStore(state => state.snapshot?.sessions);
 	return (
-		<motion.aside initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={{ duration: 0.26, ease: EASE }} className="flex w-[min(720px,55%)] shrink-0 flex-col border-l border-line bg-panel">
+		<>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
 				<span className="font-mono text-[12px] text-muted">{task.issueKey}</span>
 				<div className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{task.title}</div>
@@ -403,7 +404,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					</div>
 				)}
 			</div>
-		</motion.aside>
+		</>
 	);
 }
 
@@ -413,7 +414,17 @@ export function TasksView({ issueKey }: { issueKey: string | undefined }) {
 	return (
 		<div className="relative flex h-full min-w-0">
 			<Board activeKey={issueKey} />
-			<AnimatePresence>{task && <TaskDetail key={task.issueKey} task={task} />}</AnimatePresence>
+			{/*
+			  자세히 칸은 하나만 둔다. 일감마다 칸을 새로 열고 닫으면(키가 바뀔 때) 닫히는 칸이 사라지는 동안 자리를 차지해
+			  보드가 밀렸다가 돌아왔다. 다른 일감을 고르면 칸은 그대로 두고 안의 내용만 바꾼다.
+			*/}
+			<AnimatePresence>
+				{task && (
+					<motion.aside key="detail" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={{ duration: 0.22, ease: EASE }} className="flex w-[clamp(420px,40%,720px)] shrink-0 flex-col border-l border-line bg-panel">
+						<TaskDetail key={task.issueKey} task={task} />
+					</motion.aside>
+				)}
+			</AnimatePresence>
 		</div>
 	);
 }

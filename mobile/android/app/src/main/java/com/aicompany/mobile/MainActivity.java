@@ -187,6 +187,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void showMessage(String title, String detail) { showMessage(title, detail, null, null, RETRY); }
 
+    /** 안내 화면(연결 끊김·페어링 풀림·PC 켜기)의 가운데 칸. 폴드를 접고 펴면 onConfigurationChanged 가 너비를 다시 맞춘다. */
+    private LinearLayout messageCol;
+
+    /** 안내 화면 가운데 칸의 너비: 화면 너비에서 양옆 여백을 뺀 값, 넓어도 420dp 까지. */
+    private int messageColWidth(int screenWidthDp) {
+        return Math.min(Ui.dp(this, screenWidthDp) - Ui.dp(this, 24) * 2, Ui.dp(this, 420));
+    }
+
     /**
      * PC 에 닿지 못했을 때의 화면. 휴대폰 화면과 같은 테마 바탕 위에 끊긴 길과 기다리는 고양이 그림, 짧은 설명,
      * 확인할 것(checks), 기술적인 까닭(reason)을 보이고, 큰 단추(다시 연결 또는 다시 페어링)와 그림 단추(PC 켜기·새 앱·연결 설정)를 둔다.
@@ -209,8 +217,9 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(Math.min(getResources().getDisplayMetrics().widthPixels - pad * 2, Ui.dp(this, 420)), -2);
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(messageColWidth(getResources().getConfiguration().screenWidthDp), -2);
         outer.addView(col, colLp);
+        messageCol = col;
 
         CatScene scene = new CatScene(this);
         scene.setPcOff(kind == WAKE);
@@ -736,10 +745,20 @@ public class MainActivity extends AppCompatActivity {
         loading = null;
     }
 
-    /** 휴대폰을 밝은·어두운 모드로 바꾸면 바탕색을 맞춘다(화면을 다시 만들지 않는다). */
+    /**
+     * 휴대폰을 밝은·어두운 모드로 바꾸면 바탕색을 맞춘다(화면을 다시 만들지 않는다).
+     * 폴드를 펴고 접을 때(작은 쪽 너비·화소 밀도가 바뀜)도 화면을 다시 만들지 않고 여기로 온다. 앱을 처음부터 다시 띄우면
+     * 로딩 화면이 끼고 휴대폰 화면을 다시 읽었다. 폰 화면 ↔ 패드 화면 배치는 휴대폰 화면(app.js)이 너비를 보고 스스로 바꾼다.
+     */
     @Override public void onConfigurationChanged(@androidx.annotation.NonNull android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
         recolor();
+        // 안내 화면이 떠 있으면 가운데 칸 너비를 새 화면 너비에 맞춘다 (처음 잰 픽셀 너비로 남으면 접은 화면에서 양옆이 잘린다).
+        if (messageCol != null && messageCol.isAttachedToWindow()) {
+            android.view.ViewGroup.LayoutParams lp = messageCol.getLayoutParams();
+            lp.width = messageColWidth(config.screenWidthDp);
+            messageCol.setLayoutParams(lp);
+        }
     }
 
     /** 밝기·색 테마가 바뀌었으면 앱 바탕·상태 표시줄을 맞춘다(휴대폰 화면은 스스로 바꾼다). */

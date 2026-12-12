@@ -6938,8 +6938,17 @@
 	window.addEventListener('hashchange', route);
 	// 펴거나 접으면(넓은 화면 ↔ 휴대폰) 지금 화면을 그 크기에 맞게 다시 그린다.
 	const relayout = () => {
-		if (!state.unpaired) {
-			route();
+		if (state.unpaired) {
+			return;
+		}
+		// 받아 둔 일감 흐름은 그대로 써서, 펴고 접을 때 "불러오는 중" 없이 바로 그린다 (새 흐름은 뒤이어 받아 고친다).
+		const kept = taskPage && taskPage.data ? { issueKey: taskPage.issueKey, data: taskPage.data } : null;
+		route();
+		if (kept && taskPage && taskPage.issueKey === kept.issueKey && !taskPage.data) {
+			taskPage.data = kept.data;
+			// route() 가 비운 맨 위 사용량 띠는 MutationObserver 가 나중에 다시 넣는다. 그 전에 그리면 끝 자리를 띠 높이만큼 덜 내려가므로 먼저 넣는다.
+			placeTopUsage();
+			drawTask(taskPage);
 		}
 	};
 	if (wideQuery.addEventListener) {
