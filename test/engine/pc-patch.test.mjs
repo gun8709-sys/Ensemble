@@ -458,3 +458,46 @@ describe('NAS 중계에서 PC 패치 받기 (CPAT)', () => {
 		}
 	});
 });
+
+describe('패치 노트', () => {
+	test('패치에 최근 커밋을 노트로 싣고, 지금 패치의 노트와 받아 둔 새 패치에 새로 든 것만 보인다', async () => {
+		const root = await sampleApp();
+		const patches = await mkdtemp(join(tmpdir(), 'ensemble-notes-'));
+		try {
+			const older = [{ hash: 'aaa1111', title: '이전 변경', at: 1_000 }];
+			const newer = [{ hash: 'bbb2222', title: '패치 노트 보기', at: 2_000 }, ...older];
+			unpack(patches, script.bundlePc({ root, seq: 1000, version: '3.0.0', minBase: '3.0.0', privateKeyPem, notes: older }));
+			const made = script.bundlePc({ root, seq: 2000, version: '3.0.1', minBase: '3.0.0', privateKeyPem, notes: [...newer, { hash: '나쁜 해시', title: 'x', at: 3 }], uncommitted: true, dirty: ['src/a.ts', 3] });
+			unpack(patches, made);
+			const manifest = patch.verifyPcManifest(made.json, publicKey);
+			const status = await new PcPatchService({
+				patchesDir: patches, current: { version: '3.0.0', build: 1000, patched: true }, baseVersion: '3.0.0',
+				getRelay: () => ({ host: '', lanHost: '', port: 0, secret: '', previousSecret: undefined, enabled: false }), publicKey, log: () => { },
+			}).getStatus();
+			const plain = await new PcPatchService({
+				patchesDir: patches, current: { version: '3.0.0', build: 1500, patched: false }, baseVersion: '3.0.0',
+				getRelay: () => ({ host: '', lanHost: '', port: 0, secret: '', previousSecret: undefined, enabled: false }), publicKey, log: () => { },
+			}).getStatus();
+			// 이 저장소에서 git 으로 노트를 뽑는다 (새것부터, 전체 해시·제목·때). 저장소는 SHA-256 이라 해시가 64자일 수 있다.
+			const fromGit = script.gitNotes(new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 3);
+			assert.deepStrictEqual({
+				manifest: [manifest.notes.length, manifest.uncommitted],
+				current: status.currentNotes,
+				ready: [status.ready.build, status.ready.notes],
+				// 지금 코드에 노트가 없으면(설치본 그대로) 지금 빌드 시각(1500) 뒤에 커밋한 것만 보인다
+				plain: [plain.currentNotes, plain.ready.notes.notes.map(note => note.hash)],
+				git: [fromGit.notes.length, fromGit.notes.every(note => /^[0-9a-f]{4,64}$/.test(note.hash) && note.title && note.at > 0)],
+			}, {
+				manifest: [3, true],
+				current: { notes: older, uncommitted: undefined, dirty: undefined },
+				// 모양이 틀린 줄은 버리고, 지금 패치에 이미 든 커밋은 뺀다
+				ready: [2000, { notes: [newer[0]], uncommitted: true, dirty: ['src/a.ts'] }],
+				plain: [undefined, ['bbb2222']],
+				git: [3, true],
+			});
+		} finally {
+			await removeDir(root);
+			await removeDir(patches);
+		}
+	});
+});

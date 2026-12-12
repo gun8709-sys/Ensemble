@@ -213,6 +213,22 @@ function mobileTaskEvent(event: ITaskEvent, reportId: string | undefined): objec
 }
 
 /**
+ * 스냅숏(관리 화면)에 실을 PC 업데이트 상태: 패치 노트는 뺀다. 노트는 수십 줄이라 스냅숏이 바뀔 때마다 다시 받으면 쌓인다.
+ * notesOmitted 를 붙여, 휴대폰이 앞서 메뉴(/api/pc-update)에서 받은 노트를 그대로 쓰게 한다.
+ */
+function withoutPatchNotes(status: IPcUpdateStatus | undefined): object | undefined {
+	if (!status) {
+		return undefined;
+	}
+	const { currentNotes: _current, ready, ...rest } = status;
+	if (!ready) {
+		return { ...rest, notesOmitted: true };
+	}
+	const { notes: _ready, ...readyRest } = ready;
+	return { ...rest, ready: readyRest, notesOmitted: true };
+}
+
+/**
  * 휴대폰 일감 보드의 카드 하나. 담당 세션은 이름과 상태를 붙여 준다.
  * 이 일감에서 떠난 세션(지금 다른 일감을 하거나 일감이 없음)은 상태를 'left' 로 보낸다. 다른 일을 하느라 바빠도 이 일감의 "작업 중"으로 보이지 않게.
  */
@@ -1181,8 +1197,8 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		return {
 			computer: this.options.computerName,
 			version: this.options.version,
-			// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다).
-			pc: await this.pcStatus(),
+			// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다). 패치 노트는 메뉴(/api/pc-update)에서만 싣는다.
+			pc: withoutPatchNotes(await this.pcStatus()),
 			// AI 별 남은 사용량 (관리 화면 머리의 사용량 띠·메뉴). 휴대폰 화면은 이 overview 로 관리 화면을 그린다. 못 읽으면 빼고 보낸다
 			providers: await this.mobileProviders(),
 			started: this.started,
@@ -1328,8 +1344,8 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 				return {
 					computer: this.options.computerName,
 					version: this.options.version,
-					// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다).
-					pc: await this.pcStatus(),
+					// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다). 패치 노트는 메뉴(/api/pc-update)에서만 싣는다.
+					pc: withoutPatchNotes(await this.pcStatus()),
 					// AI 별 남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 못 읽으면 빼고 보낸다
 					providers: await this.mobileProviders(),
 					gen,

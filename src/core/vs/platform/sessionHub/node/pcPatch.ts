@@ -2,7 +2,8 @@
 // 만드는 쪽은 scripts/pc-patch.mjs, 받는 쪽은 pcPatchService.ts, 고르는 쪽은 메인 프로세스(src/main/index.ts)다.
 //
 // pc.json = { manifest: "<JSON 글>", signature: "<16진수 DER>" } — ECDSA P-256 + SHA-256.
-// manifest = { kind: 'pc-patch', seq, published, version, minBase, tree, files: { patch: { name, size, sha256 } } }
+// manifest = { kind: 'pc-patch', seq, published, version, minBase, tree, files: { patch: { name, size, sha256 } }, notes?, uncommitted?, dirty? }
+//   notes: 패치 노트 = 만든 때의 최근 커밋 [{ hash, title, at }] (새것부터). uncommitted: 커밋하지 않은 변경도 함께 빌드함. dirty: 그 파일들.
 //   seq: 빌드 번호(빌드 시각). 지금 코드보다 클 때만 받고 쓴다.
 //   minBase: 이 패치를 쓸 수 있는 가장 낮은 설치 버전 (Electron·node_modules 는 패치로 바뀌지 않는다).
 //   tree: 풀어 낸 파일 전체의 지문. 이름순 "경로\0파일해시\n" 의 SHA-256.
@@ -18,6 +19,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import { join, posix } from 'path';
 import * as zlib from 'zlib';
+import { IPcPatchNote, IPcPatchNotes } from '../common/pcUpdate.js';
 
 /** 패치 서명 공개키 (SPKI DER base64). 개인키는 빌드 PC 의 ~/.ensemble/keys/pc-patch.pem 에만 있다. */
 export const PC_PATCH_PUBLIC_KEY = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXSOTgMJkPqDShs9fHIEslPAEx008kGhLKxrm+7L2nbQE4yelSdWBulGFF/U3pDm7fSoe7jeqS0x1LGJEFrzQAA==';
@@ -35,6 +37,25 @@ export interface IPcPatchManifest {
 	readonly minBase: string;
 	readonly tree: string;
 	readonly files: { readonly patch: { readonly name: string; readonly size: number; readonly sha256: string } };
+	/** 패치 노트: 만든 때의 최근 커밋들 (새것부터). 옛 패치에는 없다. */
+	readonly notes?: readonly IPcPatchNote[];
+	/** 커밋하지 않은 변경도 함께 빌드했다. */
+	readonly uncommitted?: boolean;
+	/** 커밋하지 않고 함께 빌드한 파일 (저장소 기준 경로, 20개까지). */
+	readonly dirty?: readonly string[];
+}
+
+/** 패치 노트를 화면에 넘길 모양으로 고른다. 모양이 틀린 줄은 버린다. 노트가 없으면 undefined. */
+export function patchNotes(manifest: IPcPatchManifest | undefined): IPcPatchNotes | undefined {
+	if (!manifest || !Array.isArray(manifest.notes)) {
+		return undefined;
+	}
+	const notes = manifest.notes
+		.filter(note => note && typeof note.hash === 'string' && /^[0-9a-f]{4,64}$/.test(note.hash) && typeof note.title === 'string' && Number.isFinite(note.at))
+		.slice(0, 100)
+		.map(note => ({ hash: note.hash, title: note.title.slice(0, 300), at: note.at }));
+	const dirty = Array.isArray(manifest.dirty) ? manifest.dirty.filter(path => typeof path === 'string').slice(0, 20).map(path => path.slice(0, 200)) : [];
+	return { notes, uncommitted: manifest.uncommitted === true || undefined, dirty: dirty.length ? dirty : undefined };
 }
 
 export function sha256(bytes: Buffer | string): string {

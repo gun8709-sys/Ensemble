@@ -12,7 +12,8 @@
 // 그보다 낮은 설치에서는 이 패치를 쓰지 않는다.
 //
 // pc.json = { manifest: "<JSON 글>", signature: "<16진수 DER>" } (ECDSA P-256 + SHA-256, 휴대폰 화면 패치와 같은 모양)
-// manifest = { kind: 'pc-patch', seq, published, version, minBase, tree, files: { patch: { name, size, sha256 } } }
+// manifest = { kind: 'pc-patch', seq, published, version, minBase, tree, files: { patch: { name, size, sha256 } }, notes?, uncommitted?, dirty? }
+//   notes: 패치 노트 = 만든 때의 최근 커밋 [{ hash, title, at }] (새것부터). uncommitted: 커밋하지 않은 변경도 함께 빌드함. dirty: 그 파일들.
 // 서명 키: ~/.ensemble/keys/pc-patch.pem. 잃어버리면 이미 설치된 앱은 새 키로 서명한 패치를 받지 않는다.
 
 import crypto from 'node:crypto';
@@ -82,7 +83,7 @@ export function treeHash(files) {
 }
 
 /** 패치 묶음을 만들고 서명한다. 돌려주는 files 는 NAS 의 updates/pc 에 올릴 파일 (pc.json 은 마지막에 올린다). */
-export function bundlePc({ root, outDir, seq, version, minBase, privateKeyPem }) {
+export function bundlePc({ root, outDir, seq, version, minBase, privateKeyPem, notes, uncommitted, dirty }) {
 	const files = patchFiles(root, outDir);
 	const bytes = zip(files);
 	const name = `patch-${seq}.zip`;
@@ -94,6 +95,9 @@ export function bundlePc({ root, outDir, seq, version, minBase, privateKeyPem })
 		minBase,
 		tree: treeHash(files),
 		files: { patch: { name, size: bytes.length, sha256: sha256(bytes) } },
+		...(notes ? { notes } : {}),
+		...(uncommitted ? { uncommitted: true } : {}),
+		...(dirty?.length ? { dirty } : {}),
 	};
 	return { manifest, json: signManifest(manifest, privateKeyPem), files: [{ name, bytes }], count: files.length };
 }
@@ -130,6 +134,36 @@ function buildApp(seq) {
 	}
 }
 
+/** 빌드에 드는 경로 (패치가 커밋하지 않은 변경을 담았는지 볼 곳). */
+const BUILD_PATHS = ['src', 'resources', 'scripts', 'package.json', 'electron.vite.config.ts'];
+
+/**
+ * 패치 노트: 이 빌드에 든 최근 커밋 (새것부터, 전체 해시) 과, 커밋하지 않은 변경도 함께 빌드했는지·그 파일들.
+ * 앱은 지금 쓰는 패치의 노트와 견줘 새 패치에 새로 든 커밋만 보인다. git 을 못 쓰면 노트 없이 만든다.
+ * 해시는 전체(%H)로 싣는다. 줄인 해시(%h)는 저장소가 커지면 길이가 바뀌어 같은 커밋을 다르게 본다.
+ * 바뀐 파일은 빌드에 드는 경로만, 새로 만든(추적 안 된) 파일까지 본다 (import 되면 빌드에 들어간다).
+ */
+export function gitNotes(root, limit = 60) {
+	const log = spawnSync('git', ['log', `-${limit}`, '--format=%H%x09%ct%x09%s'], { cwd: root, encoding: 'utf8' });
+	if (log.status !== 0) {
+		return {};
+	}
+	const notes = log.stdout.split(/\r?\n/).filter(Boolean).map(line => {
+		const [hash, at, ...title] = line.split('\t');
+		return { hash, at: Number(at) * 1000, title: title.join('\t') };
+	});
+	const status = spawnSync('git', ['status', '--porcelain', '--', ...BUILD_PATHS], { cwd: root, encoding: 'utf8' });
+	const dirty = status.status === 0 ? status.stdout.split(/\r?\n/).filter(Boolean).map(line => line.slice(3).trim()) : [];
+	return { notes, uncommitted: dirty.length > 0, dirty: dirty.slice(0, 20) };
+}
+
+/** 커밋하지 않은 변경을 담은 패치면 알린다 (올리는 세션이 사용자에게 알리게). */
+function warnUncommitted(manifest) {
+	if (manifest.uncommitted) {
+		console.warn(`주의: 커밋하지 않은 변경도 이 패치에 들었습니다 (${(manifest.dirty ?? []).join(', ')}). 커밋한 상태로 만들려면 깨끗한 작업 트리에서 빌드하세요.`);
+	}
+}
+
 function make() {
 	const privateKeyPem = patchKey();
 	const seq = Date.now();
@@ -137,13 +171,14 @@ function make() {
 	const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 	const version = pkg.version;
 	const minBase = option('--min-base') ?? `${version.split('.')[0]}.0.0`;
-	return bundlePc({ root: repoRoot, outDir: buildDir, seq, version, minBase, privateKeyPem });
+	return bundlePc({ root: repoRoot, outDir: buildDir, seq, version, minBase, privateKeyPem, ...gitNotes(repoRoot) });
 }
 
 function publish() {
 	const config = nasConfig();
 	const dir = `${config.updates}/pc`;
 	const { manifest, json, files, count } = make();
+	warnUncommitted(manifest);
 	const previous = ssh(config, `cat ${quote(`${dir}/pc.json`)} 2>/dev/null || true`).trim();
 	let previousName;
 	try {
@@ -171,6 +206,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 		console.log(`앱에 넣을 공개키: ${publicKeyText(patchKey(true))}`);
 	} else if (command === 'build') {
 		const { manifest, json, files, count } = make();
+		warnUncommitted(manifest);
 		const out = path.join(repoRoot, '.build', 'pc');
 		fs.mkdirSync(out, { recursive: true });
 		// 돌고 있는 앙상블이 이 폴더를 지켜본다. 묶음을 먼저 다 쓰고 정보 파일은 마지막에 한 번에 바꾼다.

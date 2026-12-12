@@ -6576,6 +6576,11 @@
 	let pcBox = null;
 	let pcBanner = null;
 	let pcTimer = 0;
+	/** 펼친 패치 노트: 'current' 지금 쓰는 패치, 'ready' 받아 둔 새 패치. */
+	let pcNotesOpen = null;
+	let pcLastStatus = null;
+	/** 메뉴에서 받은 패치 노트 (스냅숏에는 노트가 빠져 온다). 빌드가 같을 때만 쓴다. */
+	let pcNotesCache = { current: null, ready: null };
 
 	/** 빌드 번호(빌드 시각)를 읽는 날짜로. 0 이면 개발 실행. */
 	function buildLabel(build) {
@@ -6614,6 +6619,62 @@
 		return tip(node, help);
 	}
 
+	function togglePcNotes(which) {
+		pcNotesOpen = pcNotesOpen === which ? null : which;
+		drawPc(pcLastStatus);
+		// 노트 없이 온 상태(스냅숏)면 메뉴용 전체 상태를 받아 다시 그린다.
+		if (pcNotesOpen && pcLastStatus && pcLastStatus.notesOmitted) {
+			refreshPc();
+		}
+	}
+
+	/** 노트가 실려 온 상태면 기억하고, 노트가 빠진 상태(스냅숏)면 같은 빌드의 기억한 노트를 붙인다. 모르면 notesOmitted 가 남는다. */
+	function withPcNotes(status) {
+		if (!status.notesOmitted) {
+			pcNotesCache = {
+				current: { build: status.current.build, notes: status.currentNotes },
+				ready: status.ready ? { build: status.ready.build, notes: status.ready.notes } : null,
+			};
+			return status;
+		}
+		const knownCurrent = !!(pcNotesCache.current && pcNotesCache.current.build === status.current.build);
+		const knownReady = !status.ready || !!(pcNotesCache.ready && pcNotesCache.ready.build === status.ready.build);
+		return Object.assign({}, status, {
+			currentNotes: knownCurrent ? pcNotesCache.current.notes : undefined,
+			ready: status.ready ? Object.assign({}, status.ready, { notes: knownReady ? pcNotesCache.ready.notes : undefined }) : status.ready,
+			notesOmitted: !(knownCurrent && knownReady),
+		});
+	}
+
+	/** 패치 노트 목록: 패치에 든 커밋을 새것부터 (PC 설정 › 앙상블 업데이트의 패치 노트와 같다). */
+	function pcNotesList(notes, loading) {
+		const box = el('div', 'pc-notes');
+		if (loading) {
+			box.appendChild(el('p', 'muted', '패치 노트를 받는 중'));
+			return box;
+		}
+		if (notes && notes.uncommitted) {
+			box.appendChild(el('p', 'pc-notes-warn', '커밋하지 않은 변경도 함께 들어 있는 빌드입니다' + (notes.dirty && notes.dirty.length ? ': ' + notes.dirty.join(', ') : '. 목록에 없는 변경이 더 있을 수 있습니다.')));
+		}
+		if (!notes) {
+			box.appendChild(el('p', 'muted', '이 패치에는 패치 노트가 없습니다 (노트를 넣기 전에 만든 패치).'));
+			return box;
+		}
+		if (!notes.notes.length) {
+			box.appendChild(el('p', 'muted', notes.uncommitted ? '새 커밋은 없고 커밋하지 않은 변경만 바뀐 빌드입니다.' : '지금 쓰는 패치와 같은 커밋으로 만든 빌드입니다.'));
+			return box;
+		}
+		const pad = value => String(value).padStart(2, '0');
+		for (const item of notes.notes) {
+			const at = new Date(item.at);
+			const line = el('div', 'pc-note');
+			line.appendChild(el('span', 'pc-note-time', (at.getMonth() + 1) + '/' + at.getDate() + ' ' + pad(at.getHours()) + ':' + pad(at.getMinutes())));
+			line.appendChild(el('span', 'pc-note-title', item.title));
+			box.appendChild(line);
+		}
+		return box;
+	}
+
 	function drawPc(status) {
 		if (!pcBox) {
 			return;
@@ -6626,10 +6687,17 @@
 			return;
 		}
 		const now = el('p', 'muted pc-now', '지금 ' + status.current.version + ' · ' + buildLabel(status.current.build));
+		status = withPcNotes(status);
+		pcLastStatus = status;
 		if (status.current.patched) {
-			now.appendChild(el('span', 'pc-chip', '패치'));
+			const chip = button('pc-chip pc-chip-button', '패치', () => togglePcNotes('current'));
+			chip.setAttribute('aria-expanded', pcNotesOpen === 'current' ? 'true' : 'false');
+			now.appendChild(tip(chip, '패치 노트 보기 · 이 패치에 든 변경'));
 		}
 		pcBox.appendChild(now);
+		if (pcNotesOpen === 'current') {
+			pcBox.appendChild(pcNotesList(status.currentNotes, status.notesOmitted));
+		}
 		const ready = status.ready;
 		const restartMode = !!ready && (!status.apply || status.apply.mode === 'restart');
 		if (ready) {
@@ -6640,6 +6708,10 @@
 			const words = el('div', 'pc-ready-words');
 			words.appendChild(el('div', 'pc-ready-title', '새 버전 ' + ready.version + ' 준비됨'));
 			words.appendChild(el('div', 'muted', buildLabel(ready.build) + ' · ' + pcApplyLine(status.apply)));
+			const verb = pcNotesOpen === 'ready' ? '접기' : '보기';
+			const more = button('pc-notes-link', !ready.notes ? '패치 노트 ' + verb
+				: !ready.notes.notes.length && ready.notes.uncommitted ? '커밋 안 한 변경만 있음 · ' + verb : '바뀐 것 ' + ready.notes.notes.length + '개 ' + verb, () => togglePcNotes('ready'));
+			words.appendChild(more);
 			card.appendChild(words);
 			if (restartMode) {
 				card.appendChild(pcButton('primary', 'rotate', '다시 시작', 'PC 앙상블을 다시 시작해 새 버전을 적용합니다', () => restartPc()));
@@ -6649,6 +6721,9 @@
 				card.appendChild(go);
 			}
 			pcBox.appendChild(card);
+			if (pcNotesOpen === 'ready') {
+				pcBox.appendChild(pcNotesList(ready.notes, status.notesOmitted));
+			}
 		} else {
 			const line = pcStateLine(status);
 			if (line) {

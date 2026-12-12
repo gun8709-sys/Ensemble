@@ -1,13 +1,31 @@
 // PC 앱 업데이트(NAS 패치) 상태. 화면과 엔진이 같이 쓴다.
 
+/** 패치 노트 한 줄: 패치에 든 커밋. */
+export interface IPcPatchNote {
+	/** 커밋 해시 (전체. 화면에서는 줄여 보인다). */
+	readonly hash: string;
+	readonly title: string;
+	/** 커밋한 때 (ms). */
+	readonly at: number;
+}
+
+/** 패치 노트: 패치를 만든 때의 최근 커밋들(새것부터). uncommitted 면 커밋하지 않은 변경도 함께 들었다 (dirty: 그 파일들). */
+export interface IPcPatchNotes {
+	readonly notes: readonly IPcPatchNote[];
+	readonly uncommitted?: boolean;
+	readonly dirty?: readonly string[];
+}
+
 export type PcUpdateState = 'idle' | 'off' | 'checking' | 'downloading' | 'ready' | 'error';
 
 export interface IPcUpdateStatus {
 	/** 지금 돌고 있는 코드. */
 	readonly current: { readonly version: string; readonly build: number; readonly patched: boolean };
+	/** 지금 쓰는 패치의 노트. 패치가 아니거나 노트가 없는 옛 패치면 없다. */
+	readonly currentNotes?: IPcPatchNotes;
 	readonly state: PcUpdateState;
 	/** 받아 두어 다음 시작 때 쓸 패치. */
-	readonly ready?: { readonly version: string; readonly build: number };
+	readonly ready?: { readonly version: string; readonly build: number; readonly notes?: IPcPatchNotes };
 	readonly checkedAt?: number;
 	/** state 가 off·error 일 때 까닭. */
 	readonly message?: string;

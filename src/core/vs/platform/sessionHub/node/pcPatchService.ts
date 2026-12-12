@@ -15,10 +15,10 @@ import { dirname, join } from 'path';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { RELAY_DEFAULT_PORT } from '../common/mobileConnect.js';
-import { IPcUpdateService, IPcUpdateStatus, PcUpdateState } from '../common/pcUpdate.js';
+import { IPcPatchNotes, IPcUpdateService, IPcUpdateStatus, PcUpdateState } from '../common/pcUpdate.js';
 import { IRelaySettings, relayHmac, relayId, relayUsable } from './mobileRelayClient.js';
 import { IPcApplyStatus } from '../common/pcUpdate.js';
-import { compareVersions, IPcPatchManifest, PATCH_MANIFEST, patchSeqs, PC_PATCH_PUBLIC_KEY, readPatchDir, readPatchState, sha256, shellHash, unzipFiles, verifyPcManifest } from './pcPatch.js';
+import { compareVersions, IPcPatchManifest, PATCH_MANIFEST, patchSeqs, PC_PATCH_PUBLIC_KEY, patchNotes, readPatchDir, readPatchState, sha256, shellHash, unzipFiles, verifyPcManifest } from './pcPatch.js';
 
 const FIRST_CHECK_MS = 60 * 1000;
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -192,6 +192,8 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 	private lastBusy = 0;
 	private quietTimer: ReturnType<typeof setInterval> | undefined;
 	private localTimer: ReturnType<typeof setInterval> | undefined;
+	/** 지금 쓰는 패치의 노트 (처음 물을 때 한 번 읽는다). null: 패치가 아니거나 노트가 없다. */
+	private currentNotes: IPcPatchNotes | null | undefined;
 	/** 로컬 패치 폴더에서 마지막으로 본 pc.json (바뀌었을 때만 다시 읽는다). */
 	private localSeen: string | undefined;
 
@@ -354,11 +356,49 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 		return this.status();
 	}
 
+	/** 지금 쓰는 패치의 노트. 패치 폴더의 pc.json 에서 읽는다 (시작할 때 서명과 지문을 이미 맞춰 본 패치다). */
+	private readCurrentNotes(): IPcPatchNotes | undefined {
+		if (this.currentNotes === undefined) {
+			let notes: IPcPatchNotes | undefined;
+			if (this.options.current.patched) {
+				try {
+					const json = fs.readFileSync(join(this.options.patchesDir, String(this.options.current.build), PATCH_MANIFEST), 'utf8');
+					notes = patchNotes(verifyPcManifest(json, this.publicKey));
+				} catch {
+					notes = undefined;
+				}
+			}
+			this.currentNotes = notes ?? null;
+		}
+		return this.currentNotes ?? undefined;
+	}
+
+	/**
+	 * 받아 둔 패치의 노트. 지금 패치에 이미 든 커밋은 빼고 새로 든 것만 보인다.
+	 * 지금 코드에 노트가 없으면(노트를 모르는 옛 패치·설치본 그대로) 지금 코드의 빌드 시각 뒤에 커밋한 것만 보인다.
+	 */
+	private readyNotes(): IPcPatchNotes | undefined {
+		const notes = patchNotes(this.ready);
+		if (!notes) {
+			return undefined;
+		}
+		const have = new Set(this.readCurrentNotes()?.notes.map(note => note.hash) ?? []);
+		const build = this.options.current.build;
+		const fresh = have.size ? notes.notes.filter(note => !have.has(note.hash)) : build > 0 ? notes.notes.filter(note => note.at > build) : notes.notes;
+		return { ...notes, notes: fresh };
+	}
+
+	private readyStatus(ready: IPcPatchManifest): NonNullable<IPcUpdateStatus['ready']> {
+		const notes = this.readyNotes();
+		return notes ? { version: ready.version, build: ready.seq, notes } : { version: ready.version, build: ready.seq };
+	}
+
 	private status(): IPcUpdateStatus {
 		return {
 			current: this.options.current,
+			...(this.readCurrentNotes() ? { currentNotes: this.readCurrentNotes() } : {}),
 			state: this.state,
-			ready: this.ready ? { version: this.ready.version, build: this.ready.seq } : undefined,
+			ready: this.ready ? this.readyStatus(this.ready) : undefined,
 			checkedAt: this.checkedAt,
 			message: this.message,
 			apply: this.applyStatus(),

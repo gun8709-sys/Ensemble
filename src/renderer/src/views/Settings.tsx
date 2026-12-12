@@ -1,15 +1,15 @@
 // 설정: AI 계정, 휴대폰 연결, 세션 정리·버스, 화면.
 
 import { motion } from 'motion/react';
-import { Check, CloudDownload, Eye, EyeOff, KeyRound, RotateCw, Monitor, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, Zap } from 'lucide-react';
+import { Check, CloudDownload, Eye, EyeOff, FileText, KeyRound, RotateCw, Monitor, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, Zap } from 'lucide-react';
 import { ReactNode, useEffect, useMemo, useState } from 'react';
 import type { IMobileConnectStatus } from '@core/mobileConnect';
-import type { IPcUpdateStatus } from '@core/pcUpdate';
+import type { IPcPatchNotes, IPcUpdateStatus } from '@core/pcUpdate';
 import type { IStartupSettings } from '@shared/protocol';
 import { encodeQr } from '@core/qrCode';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
-import { Chip, EASE, IconButton, Segmented } from '../components/ui';
+import { Chip, Dialog, EASE, IconButton, Segmented } from '../components/ui';
 import { openLoginGuide, ProviderDetail, refreshUsage, useUsageRefreshing } from '../components/Usage';
 import { hub, mobile, native, transport, updater } from '../lib/engine';
 import { formatAgo, formatDuration } from '../lib/format';
@@ -202,11 +202,47 @@ function applyLine(apply: IPcUpdateStatus['apply']): string {
 		: '곧 저절로 적용합니다 (앙상블은 꺼지지 않고 창만 잠깐 새로 고쳐집니다)';
 }
 
+/** 패치 노트에 보일 때 (월/일 시:분). */
+function noteTime(at: number): string {
+	const date = new Date(at);
+	const pad = (value: number) => String(value).padStart(2, '0');
+	return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 패치 노트 대화상자: 패치에 든 커밋을 새것부터 보인다. */
+function PatchNotesDialog({ open, onClose, title, notes }: { open: boolean; onClose: () => void; title: string; notes: IPcPatchNotes | undefined }) {
+	return (
+		<Dialog open={open} onClose={onClose} title={title} icon={FileText} width="max-w-xl">
+			<div className="max-h-[60vh] space-y-1 overflow-y-auto px-4 py-3 text-[12.5px]">
+				{notes?.uncommitted && (
+					<div className="mb-2 rounded-lg bg-sunken px-2.5 py-1.5 text-[11.5px] text-warn">
+						커밋하지 않은 변경도 함께 들어 있는 빌드입니다.{notes.dirty?.length ? '' : ' 아래 목록에 없는 변경이 더 있을 수 있습니다.'}
+						{notes.dirty?.length ? <div className="mt-1 break-all font-mono text-[10.5px] text-muted">{notes.dirty.join(' · ')}</div> : null}
+					</div>
+				)}
+				{!notes ? (
+					<div className="py-6 text-center text-faint">이 패치에는 패치 노트가 없습니다 (노트를 넣기 전에 만든 패치).</div>
+				) : !notes.notes.length ? (
+					<div className="py-6 text-center text-faint">{notes.uncommitted ? '새 커밋은 없고 커밋하지 않은 변경만 바뀐 빌드입니다.' : '지금 쓰는 패치와 같은 커밋으로 만든 빌드입니다.'}</div>
+				) : notes.notes.map(item => (
+					<div key={item.hash} className="flex items-baseline gap-2 rounded-md px-1 py-0.5 hover:bg-sunken">
+						<span className="w-[72px] shrink-0 tabular-nums text-faint">{noteTime(item.at)}</span>
+						<span className="min-w-0 flex-1">{item.title}</span>
+						<span className="shrink-0 font-mono text-[10.5px] text-faint">{item.hash.slice(0, 7)}</span>
+					</div>
+				))}
+			</div>
+		</Dialog>
+	);
+}
+
 /** PC 앱 업데이트: NAS·개발 폴더에서 받아 둔 패치를 끄지 않고 적용한다. 앱 바깥 틀이 바뀐 패치만 다시 시작한다. */
 function UpdateSection() {
 	const status = useStore(state => state.update);
 	const [checking, setChecking] = useState(false);
 	const [note, setNote] = useState<string | undefined>();
+	/** 열어 본 패치 노트: 지금 쓰는 패치 또는 받아 둔 새 패치. */
+	const [notesOf, setNotesOf] = useState<'current' | 'ready' | undefined>();
 	if (!status) {
 		return null;
 	}
@@ -233,7 +269,13 @@ function UpdateSection() {
 					<span className="text-muted">지금</span>
 					<span className="font-medium">{status.current.version}</span>
 					<span className="text-faint">{buildLabel(status.current.build)}</span>
-					{status.current.patched && <Chip tone="accent">패치</Chip>}
+					{status.current.patched && (
+						<Tip label="패치 노트 보기 · 이 패치에 든 변경">
+							<button type="button" onClick={() => setNotesOf('current')} className="rounded-md transition hover:brightness-95 active:scale-95">
+								<Chip tone="accent"><FileText size={10} />패치</Chip>
+							</button>
+						</Tip>
+					)}
 				</div>
 				{status.ready ? (
 					<motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="flex items-center gap-3 rounded-xl p-3 grad-soft ring-1 ring-[color-mix(in_srgb,var(--g2)_25%,transparent)]">
@@ -241,6 +283,10 @@ function UpdateSection() {
 						<div className="min-w-0 flex-1">
 							<div className="font-medium">새 버전 {status.ready.version} 준비됨</div>
 							<div className="text-[11.5px] text-muted">{buildLabel(status.ready.build)} · {applyLine(status.apply)}</div>
+							<button type="button" onClick={() => setNotesOf('ready')} className="mt-0.5 inline-flex items-center gap-1 text-[11.5px] text-accent hover:underline">
+								<FileText size={11} />{!status.ready.notes ? '패치 노트 보기'
+									: !status.ready.notes.notes.length && status.ready.notes.uncommitted ? '커밋 안 한 변경만 있음 · 보기' : `바뀐 것 ${status.ready.notes.notes.length}개 보기`}
+							</button>
 						</div>
 						{status.apply?.mode === 'hot' ? (
 							<Tip label={status.apply.busy ? `일하는 세션 ${status.apply.busy}개는 잠깐 끊겼다가 새 코드로 이어서 합니다` : '앙상블을 끄지 않고 지금 적용합니다 (창만 잠깐 새로 고쳐짐)'}>
@@ -259,6 +305,9 @@ function UpdateSection() {
 				)}
 				{note && <div className="text-[11.5px] text-faint">{note}</div>}
 			</div>
+			<PatchNotesDialog open={!!notesOf} onClose={() => setNotesOf(undefined)}
+				title={notesOf === 'ready' && status.ready ? `새 버전 ${status.ready.version} 패치 노트 · ${buildLabel(status.ready.build)}` : `지금 쓰는 패치 노트 · ${buildLabel(status.current.build)}`}
+				notes={notesOf === 'ready' ? status.ready?.notes : status.currentNotes} />
 		</Section>
 	);
 }

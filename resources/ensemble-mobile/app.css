@@ -3795,6 +3795,62 @@ a.agent-main:active {
 	font-weight: 600;
 }
 
+/* 패치 노트: "패치" 를 누르면 펼친다 */
+.pc-chip-button {
+	border: 0;
+	margin-left: 6px;
+	cursor: pointer;
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.pc-notes-link {
+	margin-top: 2px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+
+.pc-notes {
+	display: grid;
+	gap: 4px;
+	max-height: 320px;
+	overflow-y: auto;
+	margin: 6px 0 10px;
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--text) 5%, transparent);
+	font-size: 13px;
+}
+
+.pc-note {
+	display: flex;
+	gap: 8px;
+	align-items: baseline;
+}
+
+.pc-note-time {
+	flex: none;
+	min-width: 72px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.pc-note-title {
+	min-width: 0;
+}
+
+.pc-notes-warn {
+	margin: 0 0 4px;
+	color: var(--busy);
+	font-size: 12px;
+}
+
 .pc-ready {
 	display: flex;
 	flex-wrap: wrap;
