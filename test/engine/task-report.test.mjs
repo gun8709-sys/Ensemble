@@ -33,18 +33,31 @@ describe('보고서 고르기', () => {
 		assert.deepEqual(reports.taskReportEvents(events).map(item => item.id), ['e', 'a']);
 	});
 
-	test('보고 ID 가 있으면 그 보고만, 없으면 같은 세션이 가까운 때에 남긴 완료 보고', () => {
-		const list = [report('r-a1-1', 1000), report('r-a2-2', 5000), report('r-a3-3', 5100, { sessionId: 's2' }), report('r-a4-4', 5050, { kind: 'failed' })];
+	test('보고 ID 가 있으면 그 보고만, 없으면 같은 세션이 사건 바로 전후에 남긴 완료 보고', () => {
+		const list = [report('r-a1-1', 1000), report('r-a2-2', 50_000), report('r-a3-3', 50_100, { sessionId: 's2' }), report('r-a4-4', 50_050, { kind: 'failed' })];
 		assert.deepEqual({
-			byId: reports.matchTaskReport(event('x', 99_999, 'report', { evidence: 'r-a1-1' }), list)?.id,
+			byId: reports.matchTaskReport(event('x', 999_999, 'report', { evidence: 'r-a1-1' }), list)?.id,
 			// 보고 ID 가 있는데 보고 흐름에서 밀려났으면 엉뚱한 보고와 잇지 않는다.
-			goneId: reports.matchTaskReport(event('x', 5000, 'report', { evidence: 'r-zz-9' }), list)?.id,
-			nearest: reports.matchTaskReport(event('x', 5040, 'report'), list)?.id,
-			tooFar: reports.matchTaskReport(event('x', 5000 + 3 * 60_000, 'report'), list)?.id,
-			noSession: reports.matchTaskReport(event('x', 5000, 'report', { sessionId: undefined }), list)?.id,
+			goneId: reports.matchTaskReport(event('x', 50_000, 'report', { evidence: 'r-zz-9' }), list)?.id,
+			nearest: reports.matchTaskReport(event('x', 50_040, 'report'), list)?.id,
+			// 보고가 사건보다 한참 앞(앞 차례)이거나 뒤(다음 차례)면 잇지 않는다.
+			tooOld: reports.matchTaskReport(event('x', 50_000 + 30_000, 'report'), list)?.id,
+			tooLate: reports.matchTaskReport(event('x', 50_000 - 10_000, 'report'), list)?.id,
+			taken: reports.matchTaskReport(event('x', 50_040, 'report'), list, new Set(['r-a2-2']))?.id,
+			noSession: reports.matchTaskReport(event('x', 50_000, 'report', { sessionId: undefined }), list)?.id,
 			// 다른 근거(사건 ID 등)는 보고 ID 로 보지 않는다.
 			otherEvidence: reports.taskReportId(event('x', 1, 'report', { evidence: '원문 근거' })),
-		}, { byId: 'r-a1-1', goneId: undefined, nearest: 'r-a2-2', tooFar: undefined, noSession: undefined, otherEvidence: undefined });
+		}, { byId: 'r-a1-1', goneId: undefined, nearest: 'r-a2-2', tooOld: undefined, tooLate: undefined, taken: undefined, noSession: undefined, otherEvidence: undefined });
+	});
+
+	test('보고 하나는 사건 하나에만: ID 로 이은 보고는 옛 사건이 가져가지 않는다', () => {
+		const list = [report('r-b1-1', 10_000)];
+		const events = [
+			event('old', 10_500, 'report', { actor: 'agent' }),
+			event('new', 10_800, 'report', { actor: 'agent', evidence: 'r-b1-1' }),
+			event('older', 10_200, 'report', { actor: 'agent' }),
+		];
+		assert.deepEqual(reports.taskReports(events, list).map(item => [item.event.id, item.report?.id]), [['new', 'r-b1-1'], ['old', undefined], ['older', undefined]]);
 	});
 });
 

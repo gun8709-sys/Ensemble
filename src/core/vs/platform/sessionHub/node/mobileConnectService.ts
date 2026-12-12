@@ -24,7 +24,7 @@ import {
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
 import { layoutTaskFlow, measureTaskWork } from '../common/taskFlow.js';
-import { taskReportId, taskReports } from '../common/taskReport.js';
+import { taskReportEvents, taskReportId, taskReports } from '../common/taskReport.js';
 import { describeWork } from '../common/sessionWork.js';
 import type { IPcUpdateStatus } from '../common/pcUpdate.js';
 import { writeFileDurable } from './durableFiles.js';
@@ -1198,7 +1198,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	private async taskFlow(issueKey: string): Promise<object> {
 		const hub = this.options.hub;
 		const gen = this.gen;
-		const [tasks, events, snapshot, reports] = await Promise.all([hub.getTasks(), hub.getTaskEvents(issueKey), hub.getSnapshot(), hub.getReports(TASK_REPORT_LOOKUP)]);
+		const [tasks, events, snapshot] = await Promise.all([hub.getTasks(), hub.getTaskEvents(issueKey), hub.getSnapshot()]);
 		const task = tasks.find(candidate => candidate.issueKey === issueKey);
 		if (!task && !events.length) {
 			throw new RequestError(404, '일감을 찾지 못했습니다.');
@@ -1207,6 +1207,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		const layout = layoutTaskFlow(events);
 		const work = measureTaskWork(events, task?.status ?? 'unknown');
 		// 보고서: 보고 사건마다 이어진 보고, 그리고 끝난 일감이면 마지막 보고 (새것부터 고른다).
+		const reports = taskReportEvents(events).length ? await hub.getReports(TASK_REPORT_LOOKUP) : [];
 		const reported = taskReports(events, reports);
 		const reportIds = new Map(reported.flatMap(item => item.report ? [[item.event.id, item.report.id] as const] : []));
 		const latest = task?.status === 'done' ? reported.find(item => item.report)?.report : undefined;
