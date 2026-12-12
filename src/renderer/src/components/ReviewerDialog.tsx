@@ -7,7 +7,20 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { ISessionHubSession } from '@core/sessionHub';
 import { hub } from '../lib/engine';
 import { attempt, toast } from '../lib/store';
+import { Tip } from './Floating';
 import { Dialog } from './ui';
+
+/** 리뷰어 표시: 이름 옆 방패 그림. 마우스를 올리면(휴대폰은 길게 누르면) 역할과 리뷰 받을 작업이 보인다. 리뷰어가 아니면 그리지 않는다. */
+export function ReviewerMark({ session, size = 13 }: { session: ISessionHubSession; size?: number }) {
+	if (!session.reviewer) {
+		return null;
+	}
+	return (
+		<Tip label={<span className="whitespace-pre-line">{`리뷰어 · ${session.reviewer.role}\n리뷰 받을 작업: ${session.reviewer.scope}`}</span>}>
+			<span className="inline-flex shrink-0 text-accent" aria-label="리뷰어"><ShieldCheck size={size} /></span>
+		</Tip>
+	);
+}
 
 /** 처음 지정할 때 «리뷰를 받아야 하는 작업» 기본값. */
 export const DEFAULT_REVIEW_SCOPE = '코드를 고친 뒤 끝났다고 보고하거나 커밋하기 전';

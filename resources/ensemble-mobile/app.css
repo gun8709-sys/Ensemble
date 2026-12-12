@@ -1419,6 +1419,12 @@ body.rejoined .confetti {
 	white-space: nowrap;
 }
 
+/* 세션 목록의 리뷰어 표시 (이름 옆 방패) */
+.row-top .row-reviewer {
+	flex: none;
+	margin-left: -4px;
+}
+
 .row-time {
 	margin-left: auto;
 	color: var(--muted);

@@ -10,6 +10,7 @@ import type { IProviderOptions, ISessionHubSession, IToolEntry, SessionEntry } f
 import { Menu, Tip } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
+import { ReviewerMark } from '../components/ReviewerDialog';
 import { KeepAwakeToggle } from '../components/SleepIcons';
 import { attachmentImage, type IViewerImage, ZoomableImage } from '../components/ImageViewer';
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
@@ -39,7 +40,7 @@ function SessionRow({ session, active }: { session: ISessionHubSession; active: 
 			{active && <motion.span layoutId="chat-active" className="grad-pill absolute inset-0 rounded-lg" transition={{ duration: 0.22, ease: EASE }} />}
 			<span className="relative flex items-center gap-2"><StateDot state={session.state} questions={session.pendingQuestions} /><KindGlyph kind={session.kind} size={12} /></span>
 			<span className="relative min-w-0 flex-1">
-				<span className="block truncate text-[12.5px] font-medium">{session.name}</span>
+				<span className="flex min-w-0 items-center gap-1"><span className="truncate text-[12.5px] font-medium">{session.name}</span><ReviewerMark session={session} size={12} /></span>
 				<span className="block truncate text-[11px] text-faint">{session.work?.task ?? session.lastActivity ?? folderLabel(session.cwd, session.id)}</span>
 			</span>
 			{session.pendingQuestions > 0 && <span className="relative rounded-full bg-warn px-1.5 text-[10px] font-semibold text-white">{session.pendingQuestions}</span>}
@@ -359,6 +360,7 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 			<StateDot state={session.state} questions={session.pendingQuestions} />
 			<KindGlyph kind={session.kind} size={15} />
 			<button type="button" onDoubleClick={() => void renameSession(session)} className="min-w-0 truncate text-[14px] font-semibold">{session.name}</button>
+			<ReviewerMark session={session} size={15} />
 			<span className="shrink-0 text-[11.5px] text-faint">{busy && session.turnStartedAt ? `${STATE_LABEL.busy} · ${formatDuration(now - session.turnStartedAt)}` : STATE_LABEL[session.state]}</span>
 			<KeepAwakeToggle session={session} size="sm" />
 			{session.issueKey && <Chip>{session.issueKey}</Chip>}

@@ -1231,6 +1231,11 @@
 		const body = el('div', 'row-body');
 		const top = el('div', 'row-top');
 		top.appendChild(el('span', 'row-name', session.name));
+		if (session.reviewer) {
+			// 리뷰어로 지정한 세션: 이름 옆 방패 그림. 길게 누르면 역할과 리뷰 받을 작업이 보인다.
+			const mark = top.appendChild(badge('shield', '리뷰어 · ' + session.reviewer.role + ' · 리뷰 받을 작업: ' + session.reviewer.scope));
+			mark.classList.add('row-reviewer');
+		}
 		if (session.issueKey) {
 			top.appendChild(el('span', 'chip', session.issueKey));
 		}
