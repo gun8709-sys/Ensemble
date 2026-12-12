@@ -3,7 +3,7 @@
 import { motion } from 'motion/react';
 import {
 	AlarmClock, ArrowUpRight, Check, CheckCircle2, Circle, Clock, Eye, EyeOff, FolderOpen, Hourglass, Loader2, MessageCircle, MessageCircleQuestion, MessageSquarePlus,
-	Moon, MoreHorizontal, Pencil, Pin, PinOff, Send, ShieldCheck, ShieldOff, Square, Sun, Trash2, XCircle, Zap,
+	MoreHorizontal, Pencil, Power, PowerOff, Send, ShieldCheck, ShieldOff, Square, Trash2, XCircle, Zap,
 } from 'lucide-react';
 import { memo, useState } from 'react';
 import type { ISessionHubSession } from '@core/sessionHub';
@@ -12,6 +12,7 @@ import { Menu, Tip } from '../components/Floating';
 import { confirmWithOption, type IConfirmOption, promptText } from '../components/Prompt';
 import { clearReviewer, openReviewerDialog } from '../components/ReviewerDialog';
 import { Markdown } from '../components/Markdown';
+import { AwakeSun, KeepAwakeToggle, MoonZzz } from '../components/SleepIcons';
 import { Bar, Chip, EASE, IconButton, KindGlyph, StateDot } from '../components/ui';
 import { ContextMeter } from '../components/Usage';
 import { useDraft } from '../lib/drafts';
@@ -65,11 +66,13 @@ export function sessionMenu(session: ISessionHubSession) {
 		{ icon: ArrowUpRight, label: '대화 열기', onSelect: () => openChat(session.id) },
 		{ icon: Pencil, label: '이름 바꾸기', onSelect: () => void renameSession(session) },
 		live
-			? { icon: Moon, label: '재우기 (프로세스 끄기)', onSelect: () => void attempt(hub.sleep(session.id)), disabled: session.state === 'busy' }
-			: { icon: Sun, label: '깨우기', onSelect: () => void attempt(hub.wake(session.id)) },
+			// 지금 프로세스를 끄고 켜는 동작은 전원 그림. 해·달은 아래 '늘 깨어 있기' 옵션에만 쓴다.
+			? { icon: PowerOff, label: '재우기 (프로세스 끄기)', onSelect: () => void attempt(hub.sleep(session.id)), disabled: session.state === 'busy' }
+			: { icon: Power, label: '깨우기 (프로세스 켜기)', onSelect: () => void attempt(hub.wake(session.id)) },
+		// 늘 깨어 있기: 켜면 유휴로 넘어가지 않는다(해), 끄면 오래 쉴 때 유휴로 넘어간다(달과 zzz).
 		session.keepAwake
-			? { icon: PinOff, label: session.reviewer ? '늘 깨어 있기 끄기 (리뷰어는 늘 깨어 있음)' : '늘 깨어 있기 끄기', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: false })), disabled: !!session.reviewer }
-			: { icon: Pin, label: '늘 깨어 있기', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: true })) },
+			? { icon: MoonZzz, label: session.reviewer ? '늘 깨어 있기 끄기 (리뷰어는 늘 깨어 있음)' : '늘 깨어 있기 끄기 (오래 쉬면 유휴로)', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: false })), disabled: !!session.reviewer }
+			: { icon: AwakeSun, label: '늘 깨어 있기 (유휴로 넘어가지 않음)', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: true })) },
 		// 리뷰어: 사용자가 정한 역할만 하고 늘 깨어 있으며 정리되지 않는다. 세션 버스 공지로 모든 세션에 알린다
 		session.reviewer
 			? { icon: ShieldCheck, label: '리뷰어 역할 고치기', onSelect: () => openReviewerDialog(session) }
@@ -179,10 +182,11 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 				</button>
 				{session.reviewer
 					? <Tip label={<span className="whitespace-pre-line">{`리뷰어 · ${session.reviewer.role}\n리뷰 받을 작업: ${session.reviewer.scope}`}</span>}><span className="inline-flex shrink-0"><Chip tone="accent"><ShieldCheck size={11} />리뷰어</Chip></span></Tip>
-					: session.keepAwake && <Tip label="늘 깨어 있음"><Pin size={11} className="shrink-0 text-faint" /></Tip>}
+					: null}
 				{session.origin === 'helper' && <Chip tone="accent">도우미</Chip>}
 				{session.issueKey && <Chip>{session.issueKey}</Chip>}
 				<span className="flex-1" />
+				<KeepAwakeToggle session={session} />
 				<ContextMeter session={session} />
 				<Menu items={sessionMenu(session)}>
 					<button type="button" className="flex h-6 w-6 items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:bg-sunken hover:text-fg group-hover:opacity-100" aria-label="더 보기">

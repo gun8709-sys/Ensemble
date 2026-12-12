@@ -245,7 +245,7 @@ export function CommandCenter() {
 		<div className="flex h-full min-w-0">
 			<div className="flex min-w-0 flex-1 flex-col">
 				<Header filter={filter} setFilter={setFilter} showHidden={showHidden} setShowHidden={setShowHidden} />
-				<div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
+				<div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 [scrollbar-gutter:stable]">
 					{/* 질문함 높이만큼 카드 자리에서 뺀다. flow-root 로 안쪽 여백까지 잰다. */}
 					<div data-fill-extra className="flow-root"><QuestionInbox /></div>
 					<LayoutGroup>

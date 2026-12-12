@@ -3,13 +3,14 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
 	ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, MessageCircleQuestion, MessagesSquare,
-	MoreHorizontal, Paperclip, Pencil, Pin, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
+	MoreHorizontal, Paperclip, Pencil, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { IProviderOptions, ISessionHubSession, IToolEntry, SessionEntry } from '@core/sessionHub';
 import { Menu, Tip } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
+import { KeepAwakeToggle } from '../components/SleepIcons';
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
 import { ContextMeter, openLoginGuide, ProviderBadge, useProvider } from '../components/Usage';
@@ -358,7 +359,7 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 			<KindGlyph kind={session.kind} size={15} />
 			<button type="button" onDoubleClick={() => void renameSession(session)} className="min-w-0 truncate text-[14px] font-semibold">{session.name}</button>
 			<span className="shrink-0 text-[11.5px] text-faint">{busy && session.turnStartedAt ? `${STATE_LABEL.busy} · ${formatDuration(now - session.turnStartedAt)}` : STATE_LABEL[session.state]}</span>
-			{session.keepAwake && <Pin size={12} className="text-faint" />}
+			<KeepAwakeToggle session={session} size="sm" />
 			{session.issueKey && <Chip>{session.issueKey}</Chip>}
 			<div className="flex-1" />
 			<ContextMeter session={session} size="md" />
