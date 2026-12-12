@@ -2522,6 +2522,68 @@ a.agent-main:active {
 	overflow: hidden;
 	-webkit-line-clamp: 4;
 	-webkit-box-orient: vertical;
+	cursor: pointer;
+}
+
+/* 길어서 접히는 보고: 제목 줄·화살표·아래 단추로 펼치고 접는다. 펼친 카드는 강조색 테두리 (PC 보고 화면과 같다) */
+.report.open {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.report-top.foldable {
+	cursor: pointer;
+}
+
+.report.open .report-text {
+	-webkit-user-select: text;
+	user-select: text;
+	cursor: text;
+}
+
+.icon.report-fold {
+	flex: none;
+	min-width: 30px;
+	height: 26px;
+	margin: -4px -8px -4px -4px;
+	padding: 0 4px;
+	color: var(--muted);
+}
+
+.icon.report-fold svg {
+	width: 16px;
+	height: 16px;
+}
+
+.icon.report-fold svg,
+.report-fold-text svg {
+	transition: transform 0.15s;
+}
+
+.report.open .report-fold svg,
+.report.open .report-fold-text svg {
+	transform: rotate(180deg);
+}
+
+.report-fold-text {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	margin-top: 4px;
+	padding: 2px 8px 2px 2px;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted);
+	font-size: 12.5px;
+}
+
+.report-fold-text:active {
+	background: var(--border);
+}
+
+.report-fold-text svg {
+	width: 14px;
+	height: 14px;
 }
 
 .report-meta {
@@ -3509,6 +3571,35 @@ a.agent-main:active {
 .icon.chip-icon.on {
 	border-color: var(--awake);
 	color: var(--awake);
+}
+
+/* 대화 머리줄의 늘 깨어 있기 토글 (자리 span 은 막대의 줄 배치에 끼지 않는다) */
+.bar-slot {
+	display: contents;
+}
+
+.icon.bar-awake {
+	color: var(--muted);
+}
+
+.icon.bar-awake.on {
+	color: var(--awake);
+}
+
+/* 리뷰어 칩: 방패 그림 + 글 (PC 카드의 리뷰어 표시) */
+.chip.reviewer {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	border-color: var(--accent);
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.chip.reviewer svg {
+	width: 12px;
+	height: 12px;
+	flex: none;
 }
 
 .mark {
@@ -5117,6 +5208,41 @@ a.agent-main:active {
 .usage-top .usage-value {
 	font-size: 12px;
 }
+/* 맨 위 띠 앞쪽의 상태 칸 (PC 상태 띠와 같다). 길게 누르면 이름표로 무엇인지 보인다 */
+.top-stats {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	margin-left: -6px;
+}
+.top-stat {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 24px;
+	padding: 0 6px;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	line-height: 1;
+}
+button.top-stat:active {
+	background: var(--border);
+}
+.top-stat svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+.top-stat.busy { color: var(--busy); }
+.top-stat.waiting { color: var(--question); font-weight: 600; }
+.top-stat.ok { color: var(--awake); }
+.top-stat.off { color: var(--idle); }
+.top-stat.warn { color: var(--busy); font-weight: 600; }
 /* 좁은 휴대폰: 막대는 빼고 숫자만 (두 AI 가 한 줄에 들어가게) */
 @media (max-width: 420px) {
 	.usage-top .usage-bar {

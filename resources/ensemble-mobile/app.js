@@ -322,6 +322,9 @@
 		shieldOpen: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM12 8v5M12 16h.01',
 		fold: 'M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16',
 		caret: 'M7 10l5 5 5-5',
+		// 맨 위 띠의 상태 칸: 일하는 세션, 세션 버스
+		activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
+		radio: 'M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
 	};
 
 	function svgIcon(name) {
@@ -892,7 +895,8 @@
 		}
 		bar.appendChild(titles);
 		for (const action of (options && options.actions) || []) {
-			bar.appendChild(iconButton(action.icon, action.label, action.run));
+			// node 를 주면 그대로 둔다 (대화 머리줄의 늘 깨어 있기 토글처럼 상태에 따라 다시 그리는 것).
+			bar.appendChild(action.node || iconButton(action.icon, action.label, action.run));
 		}
 		return bar;
 	}
@@ -1249,6 +1253,7 @@
 	let chatNodes = new Map();
 	let chatBox = null;
 	let chatStatus = null;
+	let chatAwake = null;
 	let composer = null;
 	let waitingBar = null;
 
@@ -1256,9 +1261,11 @@
 		root.textContent = '';
 		chatNodes = new Map();
 		const session = sessionOf(state.sessionId);
+		// 늘 깨어 있기 토글 자리: 세션 상태가 오면 updateChatHeader 가 채운다 (PC 대화 머리줄과 같다).
+		chatAwake = el('span', 'bar-slot');
 		const bar = header(session ? session.name : '세션', '', {
 			back: state.home,
-			actions: [{ icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
+			actions: [{ node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
 		});
 		chatStatus = bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
 		root.appendChild(bar);
@@ -1316,7 +1323,22 @@
 		}
 		if (!session) {
 			chatStatus.textContent = state.snapshot ? '이 세션은 지워졌거나 숨겨졌습니다.' : '';
+			if (chatAwake) {
+				chatAwake.textContent = '';
+				delete chatAwake.dataset.look;
+			}
 			return;
+		}
+		// 늘 깨어 있기 토글은 켜짐·리뷰어가 바뀔 때만 다시 만든다 (키보드 포커스가 풀리지 않게).
+		const look = (session.keepAwake ? 'on' : 'off') + (session.reviewer ? ':reviewer' : '');
+		if (chatAwake && chatAwake.dataset.look !== look) {
+			const focused = chatAwake.contains(document.activeElement);
+			chatAwake.textContent = '';
+			chatAwake.dataset.look = look;
+			const toggle = chatAwake.appendChild(awakeToggle(session, 'bar-awake'));
+			if (focused) {
+				toggle.focus({ preventScroll: true });
+			}
 		}
 		const title = root.querySelector('.bar-title');
 		if (title) {
@@ -2582,9 +2604,12 @@
 		return snapshot.sessions.slice().sort((a, b) => rank(a) - rank(b) || a.order - b.order);
 	}
 
-	/** 지시 대상 방식에 맞는 세션. 고른 세션에는 다른 앱의 세션도 들어갈 수 있다. */
+	/**
+	 * 지시 대상 방식에 맞는 세션. 고른 세션에는 다른 앱의 세션도 들어갈 수 있다.
+	 * 리뷰어는 리뷰 말고 다른 일을 맡지 않으므로 지시 대상에서 늘 빠진다 (PC 도 고르지 못하게 하고, 엔진도 거절한다).
+	 */
 	function targetsOf(mode) {
-		const sessions = sessionsInOrder();
+		const sessions = sessionsInOrder().filter(session => !session.reviewer);
 		const owned = filter => sessions.filter(filter).map(session => ({ id: session.id, name: session.name, asleep: session.state === 'idle' || session.state === 'error' }));
 		if (mode === 'auto') {
 			// 받을 세션은 보낼 때 PC 가 정한다. 늘 하나로 센다.
@@ -2933,7 +2958,7 @@
 		if (!topUsage) {
 			topUsage = el('div', 'usage-strip usage-top');
 			topUsage.setAttribute('role', 'region');
-			topUsage.setAttribute('aria-label', 'AI 별 남은 사용량');
+			topUsage.setAttribute('aria-label', '상태와 AI 별 남은 사용량');
 			drawTopUsage();
 		}
 		const bar = Array.from(root.children).find(child => child.classList.contains('bar') && child !== topUsage);
@@ -2943,8 +2968,85 @@
 		}
 	}
 	function drawTopUsage() {
-		if (topUsage) {
-			drawUsage(topUsage, 'top');
+		if (!topUsage) {
+			return;
+		}
+		// 다시 그려도 키보드 포커스가 상태 칸에 있었으면 같은 칸으로 돌려준다 (AI 칸은 drawUsage 가 돌려준다).
+		const active = document.activeElement;
+		const stat = topUsage.contains(active) && active.dataset ? active.dataset.stat : undefined;
+		drawUsage(topUsage, 'top');
+		const stats = topStats();
+		topUsage.insertBefore(stats, topUsage.firstChild);
+		// 상태 칸이 있으므로 AI 사용량을 못 받아도 띠는 보인다.
+		topUsage.hidden = !state.snapshot;
+		const again = stat && stats.querySelector('[data-stat="' + stat + '"]');
+		if (again) {
+			again.focus({ preventScroll: true });
+		}
+	}
+
+	/*
+	 * 맨 위 띠 앞쪽의 상태 칸 (PC 의 맨 위 상태 띠와 같다): 일하는 세션 · 답을 기다리는 질문 · 띄워 둔 에이전트 프로세스 ·
+	 * 세션 버스 · 멈춘 일(있을 때만). 칸마다 이름표가 있어 길게 누르면(마우스는 올리면) 무엇인지 보인다.
+	 */
+	function topStats() {
+		const box = el('div', 'top-stats');
+		const snapshot = state.snapshot;
+		if (!snapshot) {
+			return box;
+		}
+		const sessions = snapshot.sessions || [];
+		const busy = sessions.filter(session => session.state === 'busy').length;
+		const questions = (snapshot.questions || []).length;
+		const stalled = sessions.filter(session => session.stalled);
+		box.appendChild(topStat('busy', 'activity', busy,
+			(busy ? '일하는 중인 세션 ' + busy + '개' : '일하는 중인 세션 없음') + ' · 눌러서 관리 화면 보기', busy ? 'busy' : '', () => showManage(false)));
+		box.appendChild(topStat('questions', 'question', questions,
+			questions ? '답을 기다리는 질문 ' + questions + '개 · 눌러서 관리 화면 질문함에서 답하기' : '답을 기다리는 질문 없음 · 눌러서 관리 화면 보기', questions ? 'waiting' : '', () => showManage(true)));
+		// 옛 PC 는 프로세스 수·버스 상태를 보내지 않는다. 그때는 칸을 뺀다.
+		if (typeof snapshot.live === 'number') {
+			box.appendChild(topStat('live', 'cpu', snapshot.live, '띄워 둔 에이전트 프로세스 ' + snapshot.live + '개 (최대 ' + (snapshot.maxLive || 256) + '개)'));
+		}
+		if (snapshot.bus) {
+			const external = (snapshot.external || []).length;
+			box.appendChild(topStat('bus', 'radio', '', snapshot.bus.running
+				? '세션 버스 연결됨 · 다른 앱의 세션 ' + external + '개와 메시지를 주고받을 수 있습니다'
+				: '세션 버스 꺼짐' + (snapshot.bus.error ? ' · 오류가 났습니다. 자세한 내용은 PC 에서 봅니다' : ''), snapshot.bus.running ? 'ok' : 'off'));
+		}
+		if (stalled.length) {
+			const waiting = stalled.filter(session => session.limitResumeAt && session.limitResumeAt > Date.now());
+			const next = waiting.length ? Math.min.apply(null, waiting.map(session => session.limitResumeAt)) : 0;
+			box.appendChild(topStat('stalled', 'alarm', stalled.length,
+				'멈춘 일 깨우기 · 끝나지 않은 일감을 든 채 멈춘 세션 ' + stalled.length + '개가 하던 일을 이어서 합니다'
+				+ (next ? '. 사용 한도로 멈춘 세션은 ' + clockText(next) + '쯤 한도가 풀리면 알아서 이어서 합니다. 그 전에 깨우면 다시 한도에 걸릴 수 있습니다' : ''),
+				'warn', node => resumeStalled(node)));
+		}
+		return box;
+	}
+
+	/** 상태 칸 하나: 그림과 숫자. 누르는 동작이 있으면 단추가 된다. */
+	function topStat(id, icon, value, label, tone, onClick) {
+		const className = 'top-stat' + (tone ? ' ' + tone : '');
+		const node = onClick ? button(className, '', () => onClick(node)) : el('span', className);
+		node.dataset.stat = id;
+		if (!onClick) {
+			// 단추가 아니어도 키보드(넓은 화면)로 닿아 이름표를 볼 수 있게
+			node.tabIndex = 0;
+		}
+		node.appendChild(svgIcon(icon));
+		if (value !== '') {
+			node.appendChild(el('span', 'top-stat-value', String(value)));
+		}
+		return tip(node, label);
+	}
+
+	/** 관리 화면으로 간다. 이미 관리 화면이고 inbox 면 질문함이 보이게 올린다. */
+	function showManage(inbox) {
+		const hash = location.hash || '#/';
+		if (hash !== '#/' && hash !== '#') {
+			location.hash = '#/';
+		} else if (inbox && manage && manage.inboxSection) {
+			manage.inboxSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		}
 	}
 	new MutationObserver(placeTopUsage).observe(root, { childList: true });
@@ -3134,6 +3236,7 @@
 	function forgetQuestion(entryId) {
 		if (state.snapshot && Array.isArray(state.snapshot.questions)) {
 			state.snapshot.questions = state.snapshot.questions.filter(question => question.entry.id !== entryId);
+			drawTopUsage(); // 맨 위 띠의 질문 수도 바로 줄인다
 		}
 	}
 
@@ -3192,6 +3295,12 @@
 		check.checked = state.selected.has(session.id);
 		check.setAttribute('aria-label', session.name + '을(를) 지시 대상으로 고르기');
 		check.addEventListener('change', () => toggleSelected(session.id, check.checked));
+		if (session.reviewer && !check.checked) {
+			// 리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없다 (이미 고른 것은 풀 수 있다)
+			check.disabled = true;
+			check.setAttribute('aria-label', session.name + '은(는) 리뷰어라 지시 대상으로 고를 수 없습니다');
+			tip(pick, '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다');
+		}
 		pick.appendChild(check);
 		card.appendChild(pick);
 
@@ -3203,7 +3312,13 @@
 		if (session.issueKey) {
 			top.appendChild(el('span', 'chip', session.issueKey));
 		}
-		if (session.keepAwake) {
+		if (session.reviewer) {
+			// 사용자가 리뷰어로 지정한 세션 (PC 카드의 리뷰어 표시와 같다). 길게 누르면 역할과 리뷰 받을 작업이 보인다.
+			const mark = el('span', 'chip reviewer');
+			mark.appendChild(svgIcon('shield'));
+			mark.appendChild(el('span', null, '리뷰어'));
+			top.appendChild(tip(mark, '리뷰어 · ' + session.reviewer.role + ' · 리뷰 받을 작업: ' + session.reviewer.scope));
+		} else if (session.keepAwake) {
 			const pin = el('span', 'chip awake');
 			pin.appendChild(svgIcon('sun'));
 			pin.appendChild(el('span', null, '늘 깨어 있음'));
@@ -3292,26 +3407,44 @@
 				}
 			}, 'chip-icon'));
 		}
-		const awake = iconButton(session.keepAwake ? 'sun' : 'moonZzz', session.keepAwake ? '늘 깨어 있음 · 유휴로 넘어가지 않습니다. 누르면 오래 쉴 때 재웁니다' : '오래 쉬면 유휴로 넘어감 · 누르면 늘 깨어 있게 합니다', async () => {
+		actions.appendChild(awakeToggle(session, 'chip-icon'));
+		card.appendChild(actions);
+		return card;
+	}
+
+	/**
+	 * 늘 깨어 있기 토글 (해 = 늘 깨어 있음, 달+zzz = 오래 쉬면 유휴로 넘어감). 관리 카드와 대화 머리줄에 늘 보인다 (PC 와 같다).
+	 * 리뷰어로 지정한 세션은 늘 깨어 있어 바꿀 수 없다.
+	 */
+	function awakeToggle(session, className) {
+		const reviewer = !!session.reviewer;
+		const on = !!session.keepAwake || reviewer;
+		const label = reviewer
+			? '늘 깨어 있음 · 리뷰어는 늘 깨어 있습니다. PC 에서 리뷰어 지정을 풀면 바꿀 수 있습니다'
+			: on ? '늘 깨어 있음 · 유휴로 넘어가지 않습니다. 누르면 오래 쉴 때 재웁니다' : '오래 쉬면 유휴로 넘어감 · 누르면 늘 깨어 있게 합니다';
+		const node = iconButton(on ? 'sun' : 'moonZzz', label, async () => {
+			if (reviewer) {
+				toast('리뷰어는 늘 깨어 있습니다. PC 에서 리뷰어 지정을 풀면 바꿀 수 있습니다.');
+				return;
+			}
 			try {
 				await api('/api/keep-awake', { sessionId: session.id, on: !session.keepAwake });
 				toast(session.keepAwake ? '이제 오래 쉬면 유휴로 넘어갑니다.' : '늘 깨어 있게 했습니다. 유휴로 넘어가지 않습니다.');
 				loadSnapshot().catch(() => undefined);
 			} catch (error) {
-				toast(error.message || '바꾸지 못했습니다.');
+				toast(error instanceof NetworkError ? 'PC에 닿지 않아 바꾸지 못했습니다.' : (error.message || '바꾸지 못했습니다.'));
 			}
-		}, 'chip-icon' + (session.keepAwake ? ' on' : ''));
-		awake.setAttribute('aria-pressed', String(!!session.keepAwake));
-		actions.appendChild(awake);
-		card.appendChild(actions);
-		return card;
+		}, className + (on ? ' on' : ''));
+		node.setAttribute('aria-pressed', String(on));
+		return node;
 	}
 
 	function drawAgents() {
 		const sessions = sessionsInOrder();
 		const shown = sessions.filter(session => state.filter === 'all' || phaseOf(session) === state.filter);
 		manage.agentTitle.textContent = '에이전트 ' + (state.filter === 'all' ? sessions.length : shown.length + ' / ' + sessions.length);
-		const allPicked = shown.length && shown.every(session => state.selected.has(session.id));
+		const pickable = shown.filter(session => !session.reviewer); // 리뷰어는 고를 수 없다
+		const allPicked = pickable.length && pickable.every(session => state.selected.has(session.id));
 		manage.pickAll.textContent = allPicked ? '고른 것 풀기' : '모두 고르기';
 		manage.pickAll.hidden = !shown.length;
 		manage.agents.textContent = '';
@@ -3376,20 +3509,10 @@
 		top.appendChild(el('span', 'report-time', ago(report.ts)));
 		item.appendChild(top);
 		const text = el('div', 'report-text', report.text);
-		if (report.text.length > 140 || report.text.indexOf('\n') >= 0) {
-			text.classList.add('clamp');
-			text.setAttribute('role', 'button');
-			text.tabIndex = 0;
-			const toggle = () => text.classList.toggle('clamp');
-			text.addEventListener('click', toggle);
-			text.addEventListener('keydown', event => {
-				if (event.key === 'Enter' || event.key === ' ') {
-					event.preventDefault();
-					toggle();
-				}
-			});
-		}
 		item.appendChild(text);
+		if (report.text.length > 140 || report.text.indexOf('\n') >= 0) {
+			foldReport(item, top, text);
+		}
 		if (report.files && report.files.length) {
 			item.appendChild(fileStrip(report, 5));
 		}
@@ -3418,6 +3541,79 @@
 		return item;
 	}
 
+	/**
+	 * 길어서 접히는 보고의 펼치기·접기 (PC 보고 화면과 같다).
+	 * 접힌 본문은 눌러 펼친다. 펼친 본문은 눌러도 접히지 않아 글을 골라 복사할 수 있다.
+	 * 접기는 제목 줄, 제목 줄 오른쪽 화살표, 본문 아래 접기 단추로 한다. 세션 이름은 늘 대화를 연다.
+	 * 누른 채 끌어서(글 고르기) 뗀 것은 펼치기·접기로 보지 않는다 (이 누름의 움직임만 본다).
+	 */
+	function foldReport(item, top, text) {
+		let open = false;
+		let pressAt = null;
+		const arrow = iconButton('caret', '전체 보기', event => {
+			event.stopPropagation();
+			toggle();
+		}, 'report-fold');
+		top.appendChild(arrow);
+		const more = button('report-fold-text', '', () => toggle());
+		more.appendChild(svgIcon('caret'));
+		const moreLabel = more.appendChild(el('span'));
+		text.after(more);
+		const draw = () => {
+			item.classList.toggle('open', open);
+			text.classList.toggle('clamp', !open);
+			// 접혀 있을 때만 본문이 펼치기 단추 노릇을 한다.
+			if (open) {
+				text.removeAttribute('role');
+				text.removeAttribute('tabindex');
+				text.removeAttribute('aria-label');
+			} else {
+				text.setAttribute('role', 'button');
+				text.tabIndex = 0;
+				text.setAttribute('aria-label', '보고 전체 보기');
+			}
+			const label = open ? '접기' : '전체 보기';
+			tip(arrow, label);
+			moreLabel.textContent = label;
+			arrow.setAttribute('aria-expanded', String(open));
+			more.setAttribute('aria-expanded', String(open));
+		};
+		const toggle = () => {
+			open = !open;
+			draw();
+		};
+		const press = event => {
+			pressAt = { x: event.clientX, y: event.clientY };
+		};
+		const dragged = event => {
+			const start = pressAt;
+			pressAt = null;
+			return !!start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4;
+		};
+		top.classList.add('foldable');
+		top.addEventListener('pointerdown', press);
+		top.addEventListener('click', event => {
+			// 세션 이름(대화 열기 링크)은 펼치기·접기로 보지 않는다.
+			if (event.target.closest('a') || dragged(event)) {
+				return;
+			}
+			toggle();
+		});
+		text.addEventListener('pointerdown', press);
+		text.addEventListener('click', event => {
+			if (!open && !dragged(event)) {
+				toggle();
+			}
+		});
+		text.addEventListener('keydown', event => {
+			if (!open && event.target === text && (event.key === 'Enter' || event.key === ' ')) {
+				event.preventDefault();
+				toggle();
+			}
+		});
+		draw();
+	}
+
 	function drawRecentReports() {
 		const reports = (state.snapshot.reports || []).filter(report => report.kind !== 'instruction').slice(0, RECENT_REPORTS);
 		manage.reports.textContent = '';
@@ -3442,7 +3638,8 @@
 	}
 
 	function toggleAll() {
-		const shown = sessionsInOrder().filter(session => state.filter === 'all' || phaseOf(session) === state.filter);
+		// 리뷰어는 일괄 지시에 고를 수 없다
+		const shown = sessionsInOrder().filter(session => !session.reviewer && (state.filter === 'all' || phaseOf(session) === state.filter));
 		const all = shown.every(session => state.selected.has(session.id));
 		shown.forEach(session => {
 			if (all) {
@@ -3610,9 +3807,10 @@
 	}
 
 	function pickPlanSession() {
-		const sessions = sessionsInOrder();
+		// 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않는다 (엔진도 거절한다)
+		const sessions = sessionsInOrder().filter(session => !session.reviewer);
 		if (!sessions.length) {
-			toast('아직 세션이 없습니다. 보내면 새 세션이 받습니다.');
+			toast('맡길 수 있는 세션이 없습니다. 보내면 새 세션이 받습니다.');
 			return;
 		}
 		sheet('받을 세션 고르기', (body, close) => {
@@ -6344,6 +6542,7 @@
 		state.sessionId = session ? session[1] : null;
 		chatBox = null;
 		chatStatus = null;
+		chatAwake = null;
 		composer = null;
 		manage = null;
 		reportsView = null;

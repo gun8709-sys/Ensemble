@@ -1149,6 +1149,8 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			keepAwake: session.keepAwake, baseName: session.baseName, origin: session.origin,
 			helperOf: session.helperOf, helperOfName: session.helperOf ? names?.get(session.helperOf) : undefined, helperTask: session.helperTask,
 			stalled: session.stalled, limitResumeAt: session.limitResumeAt,
+			// 리뷰어로 지정한 세션: 카드의 리뷰어 표시와 늘 깨어 있기 토글(바꿀 수 없음)에 쓴다.
+			reviewer: session.reviewer ? { role: session.reviewer.role, scope: session.reviewer.scope } : undefined,
 		};
 	}
 
@@ -1177,6 +1179,10 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			gen,
 			groups: snapshot.groups,
 			idleCleanupMs: snapshot.idleCleanupMs,
+			// 위 상태 줄(PC 의 맨 위 상태 띠와 같다): 띄워 둔 에이전트 프로세스 수, 세션 버스. 버스 오류 글에는 PC 경로가 들 수 있어 있고 없음만 보낸다.
+			live: snapshot.liveProcesses,
+			maxLive: snapshot.maxLiveProcesses,
+			bus: { running: snapshot.bus.running, error: !!snapshot.bus.error },
 			sessions: sessions.map(session => this.mobileSession(session, names)),
 			external: snapshot.bus.externalSessions.map(session => ({
 				id: session.id, name: session.name, kind: session.kind, state: session.state, work: session.work ? { task: session.work.task, steps: session.work.steps, at: session.work.at } : undefined,
