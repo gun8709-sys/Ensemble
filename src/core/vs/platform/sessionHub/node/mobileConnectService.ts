@@ -1152,7 +1152,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			id: session.id, kind: session.kind, name: session.name, groupId: session.groupId, order: session.order, state: session.state,
 			pendingQuestions: session.pendingQuestions, lastActivity: session.lastActivity, lastActivityAt: session.lastActivityAt,
 			issueKey: session.issueKey, errorMessage: session.errorMessage, turnStartedAt: session.turnStartedAt,
-			model: session.model, effort: session.effort, permissionMode: session.permissionMode, autoCompact: session.autoCompact,
+			model: session.model, modelInUse: session.modelInUse, effort: session.effort, permissionMode: session.permissionMode, autoCompact: session.autoCompact,
 			pendingSettings: session.pendingSettings, contextWindow: session.usage?.contextWindow,
 			contextPercent: session.usage?.contextTokens && session.usage.contextWindow ? Math.round(session.usage.contextTokens / session.usage.contextWindow * 100) : undefined,
 			work: describeWork(session.work),

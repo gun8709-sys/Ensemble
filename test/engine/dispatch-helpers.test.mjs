@@ -93,6 +93,72 @@ describe('알아서 맡기기 규칙', () => {
 		assert.deepEqual([made.sessionName, made.reason], ['결제 문서 정리', '남는 Codex 세션이 없어 Codex로 새로 만듦']);
 	});
 
+	test('지시에 적은 모델·생각 깊이·권한을 읽고, 그 AI 가 받지 않는 값은 버린다', () => {
+		const claude = {
+			models: [{ id: 'fable', label: 'Fable' }, { id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku' }],
+			efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id })),
+			permissionModes: [{ id: 'manual', label: '실행 전 확인' }, { id: 'acceptEdits', label: '편집 자동 허용' }, { id: 'plan', label: '계획' }, { id: 'auto', label: '자동' }, { id: 'bypassPermissions', label: '권한 확인 생략' }],
+		};
+		const codex = {
+			models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' }, { id: 'gpt-6.3', label: 'GPT-6.3 · CLI 업데이트 필요', disabled: true }],
+			efforts: ['low', 'medium', 'high', 'xhigh'].map(id => ({ id })),
+			permissionModes: [{ id: 'ask', label: '실행 전 확인' }, { id: 'read-only', label: '읽기 전용' }, { id: 'workspace-write', label: '작업 폴더 편집' }, { id: 'full-access', label: '전체 접근' }, { id: 'auto-review', label: '자동 검토' }],
+		};
+		const read = (text, choices = claude) => dispatch.requestedSettings(text, choices);
+		assert.deepStrictEqual({
+			keyed: read('모델 opus, 생각 high, 권한 전체로 로그인 버그 고쳐줘'),
+			korean: read('오퍼스로 노력은 최대, 편집 권한으로 문서 정리해'),
+			colon: read('model: sonnet / effort: xhigh / 권한: 계획 으로 설계만 해줘'),
+			effortWord: read('생각 깊이 아주 높게, 권한 확인 생략으로 해'),
+			label: read('권한 편집 자동 허용으로 고쳐 줘'),
+			plain: read('높은 품질로 권한 문제를 고쳐줘. 모델링 파일은 그대로'),
+			codex: read('gpt-6.2-sol 로 생각 max, 권한 자동 검토로 점검해', codex),
+			codexWrong: read('모델 opus 로 권한 전체 접근, 노력 높게', codex),
+			codexLocked: read('모델 gpt-6.3 으로 해줘', codex),
+		}, {
+			keyed: { model: 'opus', effort: 'high', permissionMode: 'bypassPermissions' },
+			korean: { model: 'opus', effort: 'max', permissionMode: 'acceptEdits' },
+			colon: { model: 'sonnet', effort: 'xhigh', permissionMode: 'plan' },
+			effortWord: { effort: 'xhigh', permissionMode: 'bypassPermissions' },
+			label: { permissionMode: 'acceptEdits' },
+			// 설정 이름과 붙지 않은 낱말("높은", "권한 문제", "모델링")은 설정으로 보지 않는다
+			plain: {},
+			// Codex 에 없는 max 는 Codex 의 가장 높은 깊이로
+			codex: { model: 'gpt-6.2-sol', effort: 'xhigh', permissionMode: 'auto-review' },
+			codexWrong: { effort: 'high', permissionMode: 'full-access' },
+			codexLocked: {},
+		});
+		assert.deepStrictEqual({
+			kind: ['opus로 문서 정리해', '오퍼스 4.5 로 맡겨', '오퍼스 모델 비교 조사해'].map(dispatch.requestedKind),
+			alias: dispatch.aliasFromText(dispatch.withoutSettingRequests(dispatch.withoutKindRequest('opus로 생각 high, 권한 전체로 결제 문서 정리해줘'))),
+			names: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-fable-5-2[1m]', 'claude-haiku-4', 'gpt-6.2-sol', undefined].map(dispatch.modelDisplayName),
+		}, {
+			kind: ['claude', 'claude', undefined],
+			alias: '결제 문서 정리',
+			names: ['Opus 5.5', 'Sonnet 4.5', 'Fable 5.2 · 1M', 'Haiku 4', 'gpt-6.2-sol', undefined],
+		});
+
+		// 권한·모델·생각 같은 말이 일의 내용이면 설정으로 읽지 않는다 (잘못 읽으면 있던 세션의 권한이 오르거나 plan·haiku 로 남는다).
+		const content = [
+			'파일 읽기 권한 오류 고쳐줘', '모든 권한 검사 로직 고쳐줘', '전체 권한 목록 화면 만들어줘', '관리자는 권한 전체를 갖게 해줘',
+			'권한 확인 로직 고쳐줘', '권한 자동 부여 기능 만들어줘', 'haiku 모델 지원 추가해줘', 'opus 모델 표시가 안 돼',
+			'모델 sonnet 이름이 잘려 보여', '이 문장을 하이쿠로 바꿔줘', '생각 많이 하지 말고 빨리 고쳐', '편집 권한 버그 고쳐줘',
+			// 설정이 바뀌는 것을 설명하는 문장 (설정 화면의 버그 제보)
+			'세션 권한을 전체로 바꾸는 단추가 안 먹어', '권한 전체로 바꾸는 기능 추가해줘', '관리창에서 권한을 자동으로 바꾸면 오류가 나',
+			'모델을 opus로 바꿔도 표시가 그대로야', '생각 깊이를 high로 바꾸면 멈춰', '이 글을 하이쿠로 만들어줘', '하이쿠로 시 한 편 써줘', '권한 전체로 둔 세션만 보여줘', '생각 high로 돌리는 세션 찾아줘',
+		];
+		assert.deepStrictEqual(content.map(text => [text, read(text), dispatch.requestedKind(text), dispatch.withoutSettingRequests(text) === text]),
+			content.map(text => [text, {}, undefined, true]));
+		// 요청하는 꼴은 그대로 읽는다
+		assert.deepStrictEqual([
+			read('권한 전체로 해서 빌드 고쳐줘'), read('모델을 opus로 바꿔서 다시 해줘'), read('하이쿠 4.5 로 맡겨'), read('모델 하이쿠로 요약해줘'),
+			dispatch.withoutSettingRequests('결제 문서 정리해줘. 모델 opus, 권한 전체로'),
+		], [
+			{ permissionMode: 'bypassPermissions' }, { model: 'opus' }, { model: 'haiku' }, { model: 'haiku' },
+			'결제 문서 정리해줘.',
+		]);
+	});
+
 	test('도우미 요청을 읽고, 오래 쉰 세션만 정리 대상으로 본다', () => {
 		assert.deepEqual(dispatch.parseHelperRequest({ tasks: [{ title: ' 화면  A ', instruction: 'A 만들기' }, { title: '', instruction: 'x' }, { title: 'B', instruction: '' }], reason: '더 빨리' }),
 			{ tasks: [{ title: '화면 A', instruction: 'A 만들기' }], reason: '더 빨리' });
@@ -235,6 +301,55 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 			['new', ['결제 페이지 문서 정리']],
 			['idle', ['로그인 화면 버그 수정']],
 		]);
+	});
+
+	test('지시 글에 적은 모델·생각 깊이·권한으로 만들고, 이미 있던 세션이 받으면 그 세션 설정을 바꾼다. Claude 는 실제 모델을 보인다', async () => {
+		const own = await openHub();
+		try {
+			const { core } = own;
+			const find = async id => (await core.getSnapshot()).sessions.find(session => session.id === id);
+			// 새 세션: 글에 적은 설정이 관리창에서 고른 설정보다 앞선다. 이름에는 설정 말을 넣지 않는다.
+			const preview = await core.planDispatch('모델 opus, 생각 high, 권한 전체로 결제 문서 정리해줘');
+			const made = await core.dispatch('모델 opus, 생각 high, 권한 전체로 결제 문서 정리해줘', undefined, { model: 'haiku', effort: 'low', permissionMode: 'plan' });
+			const created = await find(made.sessionId);
+			const fresh = [made.route, created.name, created.model, created.effort, created.permissionMode, made.settingsNote];
+			// 에이전트가 알려 준 실제 모델을 보인다. 계열만 고른 세션은 판까지.
+			own.agentFor(made.sessionId).emit({ type: 'init', providerSessionId: 'p-1', model: 'claude-opus-5-5' });
+			await own.agentFor(made.sessionId).reply('정리했습니다.');
+			await untilSettled(core, made.sessionId);
+			const inUse = (await find(made.sessionId)).modelInUse;
+
+			// 이미 있던 세션(그 일을 하던 세션)이 받으면 그 세션 설정을 글대로 바꾼다.
+			const idle = await core.dispatch('sonnet으로 노력 low, 권한 계획으로 결제 문서 다시 봐줘');
+			const changed = await find(idle.sessionId);
+			const reused = [idle.route, idle.sessionId === made.sessionId, changed.model, changed.effort, changed.permissionMode, changed.modelInUse, idle.settingsNote];
+			await own.agentFor(idle.sessionId).reply('봤습니다.');
+			await untilSettled(core, idle.sessionId);
+
+			// 모델을 고르지 않은 Claude 세션: 실제 모델이 그 세션과 새 세션의 "기본" 에 보인다.
+			const plain = await core.createSession({ kind: 'claude', cwd: own.dir });
+			await core.sendMessage(plain.id, '안녕', []);
+			own.agentFor(plain.id).emit({ type: 'init', providerSessionId: 'p-2', model: 'claude-fable-5-2[1m]' });
+			await own.agentFor(plain.id).reply('안녕하세요.');
+			await untilSettled(core, plain.id);
+			const options = await core.getProviderOptions('claude');
+
+			assert.deepStrictEqual({
+				preview: preview.reason.includes('모델 Opus · 생각 high · 권한 확인 생략'),
+				fresh, inUse, reused,
+				plain: [(await find(plain.id)).model, (await find(plain.id)).modelInUse, options.fallbackModel],
+			}, {
+				preview: true,
+				fresh: ['new', '결제 문서 정리', 'opus', 'high', 'bypassPermissions', '모델 Opus · 생각 high · 권한 확인 생략'],
+				inUse: 'Opus 5.5',
+				// 모델을 바꾸면 알려 준 모델은 다음 시작 때 다시 받는다
+				reused: ['continue', true, 'sonnet', 'low', 'plan', undefined, '모델 Sonnet · 생각 low · 권한 계획(으)로 바꿈'],
+				plain: [undefined, 'Fable 5.2 · 1M', { id: 'fable', label: 'Fable 5.2 · 1M' }],
+			});
+		} finally {
+			await own.close();
+			await removeDir(own.dir);
+		}
 	});
 
 	test('work_status 의 별칭으로 이름이 바뀌고, 사용자가 지은 이름은 그대로 둔다', async () => {

@@ -93,6 +93,8 @@ export interface ISessionHubSession {
 	readonly groupId: string | undefined;
 	readonly order: number;
 	readonly model: string | undefined;
+	/** 지금 실제로 쓰는 모델의 보일 이름 (에이전트가 알려 준 것, 예: Opus 5.5). 모델을 고르지 않은 세션도 무엇으로 도는지 보인다. 아직 모르면 없다. */
+	readonly modelInUse?: string;
 	readonly effort: string | undefined;
 	readonly permissionMode: string;
 	/** 자동 압축: 대화가 이 토큰 수(창)에 가까워지면 앞 대화를 요약한다. 0 이면 끔, 없으면 에이전트 기본. Claude 만. */
@@ -495,6 +497,8 @@ export interface IDispatchSettings {
 /** 알아서 맡긴 결과. */
 export interface IDispatchResult extends IDispatchPlan {
 	readonly sessionId: string;
+	/** 지시 글에 적은 설정으로 만들거나 바꾼 것 (예: "모델 Opus · 권한 확인 생략(으)로 바꿈"). 맡긴 뒤 알림에 보인다. */
+	readonly settingsNote?: string;
 }
 
 /** 보고 하나의 전문. */

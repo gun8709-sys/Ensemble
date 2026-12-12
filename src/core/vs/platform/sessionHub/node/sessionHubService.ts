@@ -12,7 +12,7 @@ import { isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import {
-	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale,
+	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, pickIdleHelpers, planDispatch, withoutKindRequest,
 } from '../common/sessionDispatch.js';
 import {
@@ -105,6 +105,8 @@ interface IStoredSession {
 	 * 이어지는 지시인지(같은 alias) 볼 때 세션 이름 대신 이것과 비교한다.
 	 */
 	lastAlias?: string;
+	/** 에이전트가 알려 준 실제 모델 ID (예: claude-opus-5-5). 모델을 고르지 않은(기본 모델) 세션이 무엇으로 도는지 보이고, 도우미 모델의 상한을 정할 때 쓴다. 모델을 바꾸면 다음 시작 때 다시 받는다. */
+	liveModel?: string;
 	/** 에이전트에게 아직 넘기지 못하고 줄 서 있던 메시지. 다시 켜도 차례대로 넘긴다. */
 	queued?: IQueuedMessage[];
 	/**
@@ -190,8 +192,6 @@ interface IRuntime {
 	compactPostTokens?: number;
 	/** 마지막으로 보낸 «완료까지 하기» (일감·때). 그 세션이 하는 중이거나 막 보냈으면 같은 요청을 거듭 보내지 않는다. */
 	finishRequest?: { readonly key: string; readonly at: number };
-	/** 에이전트가 알려 준 실제 모델 (모델을 고르지 않은 세션이 무엇으로 도는지). 도우미 모델의 상한을 정할 때 쓴다. */
-	liveModel?: string;
 	/** 도우미로 띄운 때. 막 뜬 에이전트는 자원을 아직 덜 써서, 잠깐은 자원을 쓰는 셈으로 친다. */
 	helperStartedAt?: number;
 	/** 하던 일 중에 바꿨지만 프로세스가 받지 않아, 이 차례가 끝나고 다시 띄울 때 적용될 설정. */
@@ -256,6 +256,16 @@ const CLAUDE_MODELS: IChoice[] = [
 	{ id: 'haiku', label: 'Haiku', description: '가장 빠른 모델' },
 ];
 const CLAUDE_EFFORTS: IChoice[] = ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, label: id }));
+
+/** 설정을 사람이 읽을 글로: "모델 Opus · 생각 high · 권한 확인 생략". 없으면 빈 글. */
+function describeSettings(options: IProviderOptions, settings: { readonly model?: string; readonly effort?: string; readonly permissionMode?: string }): string {
+	const label = (choices: readonly IChoice[], id: string) => choices.find(choice => choice.id === id)?.label ?? id;
+	return [
+		settings.model && `모델 ${label(options.models, settings.model)}`,
+		settings.effort && `생각 ${settings.effort}`,
+		settings.permissionMode && `권한 ${label(options.permissionModes, settings.permissionMode).replace(/^권한 /, '')}`,
+	].filter(Boolean).join(' · ');
+}
 const CLAUDE_PERMISSIONS: IChoice[] = [
 	{ id: 'manual', label: '실행 전 확인', description: '도구를 쓰기 전에 허용 여부를 묻습니다' },
 	{ id: 'acceptEdits', label: '편집 자동 허용', description: '파일 편집은 묻지 않고 진행합니다' },
@@ -752,7 +762,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		const record = runtime.record;
 		return {
 			id: record.id, kind: record.kind, name: record.name, cwd: record.cwd, groupId: record.groupId, order: record.order,
-			model: record.model, effort: record.effort, permissionMode: record.permissionMode, autoCompact: record.autoCompact, issueKey: record.issueKey,
+			model: record.model, modelInUse: modelDisplayName(record.liveModel), effort: record.effort, permissionMode: record.permissionMode, autoCompact: record.autoCompact, issueKey: record.issueKey,
 			providerSessionId: record.providerSessionId, state: runtime.state, keepAwake: record.keepAwake, hidden: record.hidden,
 			createdAt: record.createdAt, lastActivityAt: record.lastActivityAt, lastActivity: record.lastActivity, usage: record.usage,
 			pendingQuestions: runtime.pendingPermissions.size + runtime.pendingQuestions.size,
@@ -862,9 +872,17 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		const available = !!await resolveCommand('claude');
 		const unavailableReason = available ? undefined : 'Claude CLI(claude)를 찾지 못했습니다. 설치하고 본인 계정으로 로그인한 뒤 다시 여세요.';
+		// Claude 의 기본 모델은 CLI 설정이 정해 미리 알 수 없다. 모델을 고르지 않은 세션이 가장 최근에 알려 준 모델로 보인다 (짐작).
+		// 기본 모델은 폴더별 .claude/settings.json 이나 사용자 settings.json 의 model 로 달라질 수 있어, 다른 폴더의 새 세션에는 틀릴 수 있다.
+		// 세션마다의 실제 모델은 그 세션의 modelInUse 가 정확하다.
+		const sample = [...this.runtimes.values()].map(runtime => runtime.record)
+			.filter(record => record.kind === kind && !record.model && record.liveModel)
+			.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]?.liveModel;
+		const fallbackId = claudeModelFamily(sample);
 		return {
 			kind, label, available, unavailableReason,
 			models: CLAUDE_MODELS, defaultModel: undefined, efforts: CLAUDE_EFFORTS, defaultEffort: undefined,
+			fallbackModel: sample && fallbackId ? { id: fallbackId, label: modelDisplayName(sample)! } : undefined,
 			permissionModes: CLAUDE_PERMISSIONS, defaultPermissionMode: 'manual',
 			slashCommands: this.slashCommands.get(kind) ?? this.slashCommands.get(SessionKind.Claude) ?? [],
 		};
@@ -1535,6 +1553,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		const changedSettings: SessionSetting[] = [];
 		if (options.model !== undefined && (options.model ?? undefined) !== record.model) {
 			record.model = options.model ?? undefined;
+			record.liveModel = undefined;
 			changedSettings.push('model');
 		}
 		if (options.effort !== undefined && (options.effort ?? undefined) !== record.effort) {
@@ -1884,7 +1903,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 					this.slashCommands.set(record.kind, event.slashCommands);
 				}
 				if (typeof event.model === 'string' && event.model) {
-					runtime.liveModel = event.model;
+					record.liveModel = event.model;
 				}
 				return;
 			case 'turn-start':
@@ -3251,11 +3270,16 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	async planDispatch(text: string): Promise<IDispatchPlan> {
 		await this.ready;
 		const plan = planDispatch(text.trim(), this.dispatchCandidates());
+		// 지시 글에 적은 설정을 미리 보인다 (받을 세션의 AI 가 받는 값만).
+		const kind = plan.sessionId ? this.runtimes.get(plan.sessionId)?.record.kind : plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
+		const options = kind ? await this.getProviderOptions(kind) : undefined;
+		const settings = options ? describeSettings(options, requestedSettings(text, options)) : '';
+		const reason = settings ? `${plan.reason} · ${settings}` : plan.reason;
 		if (plan.route === 'new') {
 			const folder = await this.defaultFolder();
-			return { ...plan, reason: `${plan.reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}` };
+			return { ...plan, reason: `${reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}` };
 		}
-		return plan;
+		return { ...plan, reason };
 	}
 
 	async dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments: readonly ISessionAttachment[] = []): Promise<IDispatchResult> {
@@ -3267,6 +3291,9 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		let plan: IDispatchPlan;
 		let runtime: IRuntime;
+		let created = false;
+		/** 지시 글에 적은 설정으로 만들거나 바꾼 것. 맡긴 뒤 알림에 보여, 잘못 읽었으면 바로 알아채게 한다. */
+		let settingsNote: string | undefined;
 		if (sessionId) {
 			runtime = this.runtime(sessionId);
 			const refusal = this.reviewerRefusal(runtime);
@@ -3281,25 +3308,56 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			} else {
 				// 지시에서 말한 AI 로 만든다 (코덱스로 → Codex). 고른 설정은 그 AI 가 받는 값만 쓴다.
 				const kind = plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
-				const fitted = await this.settingsFor(kind, settings);
+				// 지시 글에 적은 모델·생각 깊이·권한이 관리창에서 고른 설정보다 앞선다.
+				const kindOptions = await this.getProviderOptions(kind);
+				const written = requestedSettings(body, kindOptions);
+				const fitted = await this.settingsFor(kind, { ...settings, ...written });
+				settingsNote = describeSettings(kindOptions, written) || undefined;
 				runtime = await this.createOwned({
 					kind, cwd: await this.defaultFolder(),
 					model: fitted.model, effort: fitted.effort, permissionMode: fitted.permissionMode,
 				}, { rememberFolder: false, origin: 'dispatch' });
 				plan = { ...plan, route: 'new' };
+				created = true;
 			}
 			// 새로 맡은 일에 맞춰 이름을 짓는다. 에이전트가 work_status 로 더 나은 이름을 주면 바뀐다.
 			if (plan.route !== 'continue') {
-				this.setAlias(runtime, aliasFromText(withoutKindRequest(body)) || aliasFromText(body));
+				this.setAlias(runtime, aliasFromText(withoutSettingRequests(withoutKindRequest(body))) || aliasFromText(body));
 			}
+		}
+		if (!created) {
+			// 이미 있던 세션에 맡겨도 지시 글에 적은 설정은 그 세션에 적용한다 (하던 일 중이면 되는 것은 바로, 나머지는 차례가 끝난 뒤).
+			settingsNote = await this.applyRequestedSettings(runtime, body);
 		}
 		await this.journal.ensureLoaded();
 		// 일감 키를 말했으면 그 일감을 따른다. 끝난 일감·끝낸 도우미 일에 묶인 세션은 submit 이 풀어 새 일감으로 한다.
 		this.adoptMentionedTask(runtime, body);
 		await this.submit(runtime, body, attachments, { broadcast: true });
-		const result: IDispatchResult = { ...plan, sessionId: runtime.record.id, sessionName: runtime.record.name };
-		this.addReport({ kind: 'instruction', text: excerpt(body), targets: [runtime.record.name], route: sessionId ? 'chosen' : plan.route, reason: plan.reason });
+		const result: IDispatchResult = { ...plan, sessionId: runtime.record.id, sessionName: runtime.record.name, settingsNote };
+		this.addReport({ kind: 'instruction', text: excerpt(body), targets: [runtime.record.name], route: sessionId ? 'chosen' : plan.route, reason: settingsNote ? `${plan.reason} · ${settingsNote}` : plan.reason });
 		return result;
+	}
+
+	/** 지시 글에 적은 모델·생각 깊이·권한 가운데 그 세션과 다른 것을 세션에 적용한다. */
+	private async applyRequestedSettings(runtime: IRuntime, text: string): Promise<string | undefined> {
+		const record = runtime.record;
+		const options = await this.getProviderOptions(record.kind);
+		const wanted = requestedSettings(text, options);
+		const change: { model?: string; effort?: string; permissionMode?: string } = {};
+		if (wanted.model && wanted.model !== record.model) {
+			change.model = wanted.model;
+		}
+		if (wanted.effort && wanted.effort !== record.effort) {
+			change.effort = wanted.effort;
+		}
+		if (wanted.permissionMode && wanted.permissionMode !== record.permissionMode) {
+			change.permissionMode = wanted.permissionMode;
+		}
+		if (!Object.keys(change).length) {
+			return undefined;
+		}
+		await this.updateSession(record.id, change);
+		return `${describeSettings(options, change)}(으)로 바꿈`;
 	}
 
 	/** 새 세션에 쓸 설정 가운데 그 AI 가 받는 값만 남긴다 (다른 AI 의 모델 이름 등은 버린다). */
@@ -3521,7 +3579,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				?? catalog.models.find(item => item.id === catalog.configuredModel) ?? defaultCodexModel(catalog);
 			return { model: model?.id ?? record.model, effort: record.effort ?? catalog.configuredEffort ?? model?.defaultEffort };
 		}
-		return { model: claudeModelFamily(record.model) ?? claudeModelFamily(runtime.liveModel), effort: record.effort };
+		return { model: claudeModelFamily(record.model) ?? claudeModelFamily(record.liveModel), effort: record.effort };
 	}
 
 	/**

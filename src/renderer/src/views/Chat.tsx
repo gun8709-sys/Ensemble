@@ -20,7 +20,7 @@ import { useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
 import { useNow, useSession, useSessions } from '../lib/hooks';
-import { defaultModelLabel, effortsFor } from '../lib/models';
+import { effortsFor, sessionModelChoices } from '../lib/models';
 import { lastChatSession, navigate, openChat } from '../lib/nav';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, forgetHistory, loadHistory, useStore } from '../lib/store';
@@ -336,7 +336,7 @@ function ComposerSettings({ session, options }: { session: ISessionHubSession; o
 		return null;
 	}
 	const labelOf = (choices: readonly { id: string; label: string }[], id: string) => choices.find(choice => choice.id === id)?.label ?? (id || '기본');
-	const models = options.models.length ? [{ id: '', label: defaultModelLabel(options) }, ...options.models] : [];
+	const models = sessionModelChoices(options, session);
 	const efforts = options.efforts.length ? [{ id: '', label: '기본 깊이' }, ...effortsFor(options, session.model)] : [];
 	const open = OPEN_PERMISSIONS.has(session.permissionMode);
 	return (

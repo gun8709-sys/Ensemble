@@ -2634,7 +2634,7 @@
 		if (session && options === undefined) {
 			loadKindOptions(session.kind);
 		}
-		const signature = session && options ? JSON.stringify([session.id, session.kind, session.model, session.effort, session.permissionMode, session.autoCompact, session.pendingSettings, session.state, session.contextWindow]) : '';
+		const signature = session && options ? JSON.stringify([session.id, session.kind, session.model, session.modelInUse, session.effort, session.permissionMode, session.autoCompact, session.pendingSettings, session.state, session.contextWindow]) : '';
 		if (container.dataset.signature === signature) {
 			return;
 		}
@@ -2645,7 +2645,10 @@
 		}
 		const pending = setting => !!(session.pendingSettings && session.pendingSettings.includes(setting));
 		const change = setting => (picked, label) => changeSetting(container, session, setting, picked, label);
-		const models = options.models.length ? [{ id: '', label: options.fallbackModel ? '기본 · ' + options.fallbackModel.label : '기본 모델' }].concat(options.models) : [];
+		// 에이전트가 알려 준 실제 모델(modelInUse)을 알면 고른 항목 이름에 판까지 보인다 (기본 · Opus 5.5 / Opus 5.5).
+		const inUse = session.modelInUse;
+		const models = options.models.length ? [{ id: '', label: !session.model && inUse ? '기본 · ' + inUse : options.fallbackModel ? '기본 · ' + options.fallbackModel.label : '기본 모델' }]
+			.concat(options.models.map(choice => choice.id === session.model && inUse && inUse.toLowerCase().indexOf(choice.label.toLowerCase()) === 0 ? Object.assign({}, choice, { label: inUse }) : choice)) : [];
 		const efforts = options.efforts.length ? [{ id: '', label: '기본 깊이' }].concat(effortsFor(options, session.model)) : [];
 		if (models.length) {
 			container.appendChild(settingChip('cpu', options.modelNotice ? '모델 · ' + options.modelNotice : '모델', models, session.model || '', { pending: pending('model'), change: change('model') }));
@@ -4155,7 +4158,7 @@
 			}
 			state.plan = null;
 			state.planOverride = undefined;
-			toast(result.sessionName + '이(가) 맡았습니다 · ' + (ROUTE_LABEL[result.route] || ''));
+			toast(result.sessionName + '이(가) 맡았습니다 · ' + (ROUTE_LABEL[result.route] || '') + (result.settingsNote ? ' · ' + result.settingsNote : ''));
 			loadSnapshot().catch(() => undefined);
 		} catch (error) {
 			toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '지시를 맡기지 못했습니다.'));

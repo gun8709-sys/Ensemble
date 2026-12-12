@@ -152,7 +152,7 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 				clear();
 				clearAttachments();
 				setChosen(undefined);
-				toast(`${result.sessionName}에게 맡겼습니다`, 'ok');
+				toast(`${result.sessionName}에게 맡겼습니다${result.settingsNote ? ` · ${result.settingsNote}` : ''}`, 'ok');
 			}
 		}
 		setSending(false);

@@ -108,11 +108,11 @@ const KIND_TAIL = String.raw`(?:\s*(?:새\s*)?세션)?\s*(?:(?:으로|로|에게
 const KIND_REQUEST = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?:use|using|with|via)\s+(?:(?<codexEn>${CODEX_NAMES})|(?<claudeEn>${CLAUDE_NAMES}))(?![\p{L}\p{N}])|(?:(?<codex>${CODEX_NAMES})|(?<claude>${CLAUDE_NAMES}))${KIND_TAIL})`, 'iu');
 const KIND_LABEL: Record<DispatchKind, string> = { claude: 'Claude', codex: 'Codex' };
 
-/** 지시에서 맡길 AI 를 읽는다. 말하지 않았으면 undefined. */
+/** 지시에서 맡길 AI 를 읽는다. 말하지 않았으면 undefined. 설정을 말하는 모양으로 Claude 모델을 골랐으면("opus로 …") Claude 다. */
 export function requestedKind(text: string): DispatchKind | undefined {
 	const groups = KIND_REQUEST.exec(text)?.groups;
 	if (!groups) {
-		return undefined;
+		return requestsClaudeModel(text) ? 'claude' : undefined;
 	}
 	return groups['codex'] || groups['codexEn'] ? 'codex' : 'claude';
 }
@@ -379,4 +379,279 @@ export function helperRequestKey(tasks: readonly IHelperTask[]): string {
 export function isStale(candidate: IDispatchCandidate, now: number, afterMs: number): boolean {
 	return afterMs > 0 && !candidate.keepAwake && !candidate.hidden && candidate.state !== 'busy' && candidate.pendingQuestions === 0
 		&& now - candidate.lastActivityAt >= afterMs;
+}
+
+/**
+ * 에이전트가 알려 준 모델 ID 를 화면에 보일 이름으로 줄인다. 예: claude-opus-5-5 → Opus 5.5, claude-sonnet-4-5-20250929 → Sonnet 4.5,
+ * claude-opus-5-5[1m] → Opus 5.5 · 1M. 모르는 모양이면 그대로 둔다.
+ */
+export function modelDisplayName(model: string | undefined): string | undefined {
+	const value = model?.trim();
+	if (!value) {
+		return undefined;
+	}
+	const wide = /\[1m\]$/i.test(value);
+	const base = value.replace(/\[[^\]]*\]$/, '');
+	const match = /^claude-(?<family>[a-z]+)-(?<major>\d+)(?:-(?<minor>\d{1,2}))?(?:-\d{8})?$/i.exec(base);
+	if (!match?.groups) {
+		return value;
+	}
+	const { family, major, minor } = match.groups;
+	const name = `${family[0].toUpperCase()}${family.slice(1).toLowerCase()} ${major}${minor !== undefined ? `.${minor}` : ''}`;
+	return wide ? `${name} · 1M` : name;
+}
+
+// ---- 지시에 적은 세션 설정 ----
+//
+// 관리창 지시에 "모델 opus, 생각 high, 권한 전체로" 처럼 모델·생각 깊이(노력)·권한을 적으면 그 설정으로 맡긴다.
+// 앙상블을 고치는 지시에는 "권한·모델·opus" 같은 말이 일의 내용으로 자주 나온다. 그래서 설정을 말하는 모양일 때만 읽는다.
+//   - 설정 이름 뒤 값: 값 뒤가 (으)로 · 쉼표 · ; · / · 글 끝일 때 ("권한 전체로", "생각 high,"). "권한 전체를 갖게" 는 아니다.
+//   - 값 뒤 설정 이름: 이름 뒤에 (으)로 가 붙을 때 ("편집 권한으로", "opus 모델로"). "모든 권한 검사" 는 아니다.
+//   - 이름표 없는 모델 이름("opus로"): 지시 맨 앞에 설정을 늘어놓은 부분이거나, 판 번호·맡기는 말이 붙을 때 ("오퍼스 4.5 로", "opus로 맡겨").
+// 그 AI 가 받지 않는 값(Codex 에 opus 등)은 버린다.
+
+/** 설정을 고를 목록 (공급자 선택지에서 필요한 것만). */
+export interface ISettingChoices {
+	readonly models: readonly { readonly id: string; readonly label: string; readonly disabled?: boolean }[];
+	readonly efforts: readonly { readonly id: string }[];
+	readonly permissionModes: readonly { readonly id: string; readonly label: string }[];
+}
+
+export interface IRequestedSettings {
+	readonly model?: string;
+	readonly effort?: string;
+	readonly permissionMode?: string;
+}
+
+const CLAUDE_MODEL_ALIASES: Record<string, string> = {
+	fable: 'fable', 페이블: 'fable', opus: 'opus', 오퍼스: 'opus', 오푸스: 'opus', sonnet: 'sonnet', 소네트: 'sonnet', 소넷: 'sonnet', haiku: 'haiku', 하이쿠: 'haiku',
+};
+const EFFORT_ALIASES: Record<string, string> = {
+	low: 'low', minimal: 'low', 낮게: 'low', 낮음: 'low', 낮은: 'low', 조금: 'low', 적게: 'low',
+	medium: 'medium', mid: 'medium', 중간: 'medium', 보통: 'medium',
+	high: 'high', 높게: 'high', 높음: 'high', 높은: 'high', 깊게: 'high', 많이: 'high',
+	xhigh: 'xhigh', 'x-high': 'xhigh', 'extra high': 'xhigh', '아주 높게': 'xhigh', '매우 높게': 'xhigh', '아주 높음': 'xhigh', '매우 높음': 'xhigh', '아주 깊게': 'xhigh', '매우 깊게': 'xhigh',
+	max: 'max', maximum: 'max', 최대: 'max', 최대로: 'max', 최고: 'max', 최고로: 'max', '가장 높게': 'max', '가장 깊게': 'max',
+};
+/** 권한 뜻 → 공급자마다의 권한 ID 후보 (앞의 것부터 그 공급자에 있는 것을 쓴다). */
+const PERMISSION_ALIASES: Record<string, readonly string[]> = {
+	전체: ['bypassPermissions', 'full-access'], 전부: ['bypassPermissions', 'full-access'], 모두: ['bypassPermissions', 'full-access'], 모든: ['bypassPermissions', 'full-access'],
+	풀: ['bypassPermissions', 'full-access'], full: ['bypassPermissions', 'full-access'], 'full access': ['full-access', 'bypassPermissions'], 최대: ['bypassPermissions', 'full-access'],
+	생략: ['bypassPermissions', 'full-access'], '확인 생략': ['bypassPermissions', 'full-access'], '확인 없이': ['bypassPermissions', 'full-access'], 무시: ['bypassPermissions', 'full-access'],
+	bypass: ['bypassPermissions', 'full-access'], yolo: ['bypassPermissions', 'full-access'], '전체 접근': ['full-access', 'bypassPermissions'],
+	편집: ['acceptEdits', 'workspace-write'], '편집 허용': ['acceptEdits', 'workspace-write'], '편집 자동': ['acceptEdits', 'workspace-write'], '작업 폴더': ['workspace-write', 'acceptEdits'],
+	계획: ['plan'], plan: ['plan'],
+	자동: ['auto', 'auto-review'], auto: ['auto', 'auto-review'], '자동 검토': ['auto-review', 'auto'], '자동 확인': ['auto', 'auto-review'],
+	읽기: ['read-only', 'plan'], '읽기 전용': ['read-only', 'plan'], 'read only': ['read-only', 'plan'],
+	확인: ['manual', 'ask'], 묻기: ['manual', 'ask'], 물어보기: ['manual', 'ask'], 승인: ['manual', 'ask'], '실행 전 확인': ['manual', 'ask'], 수동: ['manual', 'ask'],
+};
+
+const MODEL_KEY = String.raw`모델|model`;
+const EFFORT_KEY = String.raw`노력(?:\s?정도)?|생각(?:\s?(?:깊이|정도|수준))?|추론(?:\s?(?:강도|정도|수준))?|사고(?:\s?(?:깊이|수준))?|effort|reasoning|thinking`;
+const PERMISSION_KEY = String.raw`권한(?:\s?(?:모드|설정))?|permissions?|approval`;
+/** 설정 이름과 값 사이에 올 수 있는 것: 조사·쌍점. */
+const GLUE = String.raw`\s*(?:은|는|을|를|이|가|:|=)?\s*`;
+/**
+ * 바뀜을 설명하는 꼴: "권한을 전체로 바꾸는 단추가", "opus로 바꿔도", "자동으로 바꾸면", "high로 되면". 설정 요청이 아니라 일의 내용이다.
+ * "전체로 해서/해줘", "opus로 바꿔서/바꿔 줘", "맡겨" 같은 요청은 그대로 읽는다.
+ */
+const DESCRIBES_CHANGE = String.raw`\s*(?:바꾸|바꿔도|바꿨|바뀌|바뀐|변경하|변경해도|변경했|변경되|변경된|되|돼도|됐|된|하면|해도|하는|한(?![\p{L}\p{N}])|했|설정하면|설정해도|설정되|설정된|가면|가는|간(?![\p{L}\p{N}])|넘어가|올리면|올려도|내리면|내려도|둔(?![\p{L}\p{N}])|두는|두던|돌리는|돌린|돌리던|쓰는|쓴(?![\p{L}\p{N}])|쓰던|맞춘|맞추는|놓은|놓는|있는|인(?![\p{L}\p{N}]))`;
+/** 조사 (으)로. "로직" 처럼 다른 낱말의 앞부분이 아니고, 바뀜을 설명하는 꼴이 뒤따르지 않는다. */
+const TO = String.raw`(?:으로|로)(?![\p{L}\p{N}])(?!${DESCRIBES_CHANGE})`;
+/** 값이 설정을 말하는 모양으로 끝난다: (으)로 · 쉼표 · ; · / · 글 끝. "권한 전체를 갖게", "모델 sonnet 이름이" 는 아니다. */
+const VALUE_END = String.raw`(?=\s*(?:${TO}|[,;/·]|$))`;
+/** 이름표 없이 쓴 모델 이름을 일을 맡기는 말로 볼 때: "opus로 맡겨". ("만들어"는 "하이쿠로 만들어줘" 처럼 글 짓기와 겹쳐 뺀다.) */
+const DELEGATE = String.raw`\s*(?:맡겨|시켜|열어|돌려)`;
+/** 보통 낱말이기도 한 모델 이름(시 형식 하이쿠·소네트 등). 이름표("모델")나 판 번호가 있을 때만 모델로 읽는다. */
+const COMMON_WORD_MODELS = new Set(['하이쿠', '소네트', '소넷', '페이블']);
+/** 설정 하나를 다 읽은 뒤 따라오는 (으)로. */
+const TRAIL = String.raw`\s*(?:${TO})?`;
+
+function escapeAlternation(names: readonly string[]): string {
+	return [...new Set(names)].filter(Boolean).sort((a, b) => b.length - a.length)
+		.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[\s_-]+/g, String.raw`[\s_-]*`)).join('|');
+}
+
+function normalized(value: string): string {
+	return value.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+}
+
+interface ISettingPatterns {
+	/** 설정 이름 뒤에 값: "권한 전체로", "생각 high,", "모델: sonnet /". */
+	readonly after: RegExp;
+	/** 값 뒤에 설정 이름과 (으)로: "편집 권한으로", "opus 모델로". */
+	readonly before: RegExp;
+}
+
+function settingPatterns(key: string, values: readonly string[], flags: string): ISettingPatterns | undefined {
+	const alternation = escapeAlternation(values);
+	if (!alternation) {
+		return undefined;
+	}
+	return {
+		after: new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${key})${GLUE}(?<value>${alternation})${VALUE_END}${TRAIL}`, flags),
+		before: new RegExp(String.raw`(?<![\p{L}\p{N}])(?<value>${alternation})\s*(?:${key})\s*${TO}`, flags),
+	};
+}
+
+/** 이름표 없이 쓴 모델 이름: "opus로", "오퍼스 4.5 로". version·delegate 가 붙었는지도 돌려준다. */
+function bareModelPattern(names: readonly string[], flags: string): RegExp | undefined {
+	const alternation = escapeAlternation(names);
+	return alternation ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?<value>${alternation})(?<version>\s?\d+(?:\.\d+)?)?\s*${TO}(?<delegate>${DELEGATE})?`, flags) : undefined;
+}
+
+interface ISettingHit {
+	readonly kind: 'model' | 'effort' | 'permission';
+	readonly value: string;
+	readonly start: number;
+	readonly end: number;
+}
+
+interface ISettingVocabulary {
+	readonly models: readonly string[];
+	readonly efforts: readonly string[];
+	readonly permissions: readonly string[];
+}
+
+/**
+ * 설정을 말한 곳을 찾는다. 설정 이름과 붙은 값은 설정을 말하는 모양일 때만, 이름표 없는 모델 이름은 지시 맨 앞에
+ * 설정을 늘어놓은 부분에 있거나 판 번호·맡기는 말이 붙었을 때만 본다 ("이 문장을 하이쿠로 바꿔줘" 는 아니다).
+ */
+function findSettings(text: string, vocabulary: ISettingVocabulary): ISettingHit[] {
+	const groups: [ISettingHit['kind'], ISettingPatterns | undefined][] = [
+		['model', settingPatterns(MODEL_KEY, vocabulary.models, 'iu')],
+		['effort', settingPatterns(EFFORT_KEY, vocabulary.efforts, 'iu')],
+		['permission', settingPatterns(PERMISSION_KEY, vocabulary.permissions, 'iu')],
+	];
+	const hits: ISettingHit[] = [];
+	const add = (kind: ISettingHit['kind'], match: RegExpExecArray, offset: number) =>
+		hits.push({ kind, value: match.groups!['value'], start: offset + match.index, end: offset + match.index + match[0].length });
+
+	// 지시 맨 앞에 늘어놓은 설정: "opus로 생각 high, 권한 전체로 …"
+	const bare = bareModelPattern(vocabulary.models, 'iu');
+	let position = 0;
+	for (;;) {
+		const skipped = /^[\s,;/·]*/u.exec(text.slice(position))![0].length;
+		const rest = text.slice(position + skipped);
+		const sticky = (pattern: RegExp | undefined) => {
+			const match = pattern ? new RegExp(pattern.source, pattern.flags).exec(rest) : null;
+			return match && match.index === 0 ? match : null;
+		};
+		let matched = false;
+		for (const [kind, patterns] of groups) {
+			const match = sticky(patterns?.after) ?? sticky(patterns?.before);
+			if (match) {
+				add(kind, match, position + skipped);
+				position += skipped + match[0].length;
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) {
+			const match = sticky(bare);
+			if (!match || (COMMON_WORD_MODELS.has(match.groups!['value']) && !match.groups!['version'])) {
+				break;
+			}
+			add('model', match, position + skipped);
+			position += skipped + match[0].length;
+		}
+	}
+
+	// 그 밖의 곳: 설정 이름과 붙은 값, 판 번호·맡기는 말이 붙은 모델 이름
+	for (const [kind, patterns] of groups) {
+		for (const pattern of [patterns?.after, patterns?.before]) {
+			for (const match of pattern ? text.matchAll(new RegExp(pattern.source, 'giu')) : []) {
+				add(kind, match as RegExpExecArray, 0);
+			}
+		}
+	}
+	for (const match of bare ? text.matchAll(new RegExp(bare.source, 'giu')) : []) {
+		if (match.groups!['version'] || (match.groups!['delegate'] && !COMMON_WORD_MODELS.has(match.groups!['value']))) {
+			add('model', match as RegExpExecArray, 0);
+		}
+	}
+	return hits.sort((a, b) => a.start - b.start);
+}
+
+/** 모델 이름의 별칭: 공급자 목록의 ID·이름과 Claude 계열 이름. */
+function modelAliases(choices: ISettingChoices): Map<string, string> {
+	const aliases = new Map<string, string>();
+	for (const choice of choices.models) {
+		if (!choice.disabled) {
+			aliases.set(normalized(choice.id), choice.id);
+			aliases.set(normalized(choice.label), choice.id);
+		}
+	}
+	for (const [alias, family] of Object.entries(CLAUDE_MODEL_ALIASES)) {
+		if (choices.models.some(choice => choice.id === family && !choice.disabled)) {
+			aliases.set(alias, family);
+		}
+	}
+	return aliases;
+}
+
+/**
+ * 지시 글에 적은 모델·생각 깊이(노력)·권한. 그 AI 의 선택지에 있는 값만 돌려준다.
+ * 예: "opus 로 생각 high, 권한 전체로 로그인 고쳐줘" → { model: 'opus', effort: 'high', permissionMode: 'bypassPermissions' }
+ * "모든 권한 검사 로직 고쳐줘", "haiku 모델 지원 추가해줘" 처럼 그 말이 일의 내용이면 읽지 않는다.
+ */
+export function requestedSettings(text: string, choices: ISettingChoices): IRequestedSettings {
+	const models = modelAliases(choices);
+	const permissionNames = [...Object.keys(PERMISSION_ALIASES), ...choices.permissionModes.flatMap(choice => [choice.id, choice.label])];
+	const hits = findSettings(text, {
+		models: [...models.keys()],
+		efforts: [...Object.keys(EFFORT_ALIASES), ...choices.efforts.map(choice => choice.id)],
+		permissions: permissionNames,
+	});
+	const result: { model?: string; effort?: string; permissionMode?: string } = {};
+	const first = (kind: ISettingHit['kind']) => hits.find(hit => hit.kind === kind)?.value;
+	const model = first('model');
+	if (model) {
+		result.model = models.get(normalized(model));
+	}
+	const effort = first('effort');
+	if (effort) {
+		const id = EFFORT_ALIASES[normalized(effort)] ?? normalized(effort);
+		const ids = choices.efforts.map(choice => choice.id);
+		// 그 AI 에 없는 가장 높은 깊이(Codex 의 max 등)는 그 AI 의 가장 높은 깊이로 맞춘다.
+		result.effort = ids.includes(id) ? id : id === 'max' && ids.length ? ids[ids.length - 1] : undefined;
+	}
+	const permission = first('permission');
+	if (permission) {
+		const key = normalized(permission);
+		const direct = choices.permissionModes.find(choice => normalized(choice.id) === key || normalized(choice.label) === key);
+		const meant = PERMISSION_ALIASES[key] ?? Object.entries(PERMISSION_ALIASES).find(([alias]) => normalized(alias) === key)?.[1] ?? [];
+		result.permissionMode = direct?.id ?? meant.find(id => choices.permissionModes.some(choice => choice.id === id));
+	}
+	return Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined)) as IRequestedSettings;
+}
+
+/** AI 를 가리지 않고 설정을 찾을 때 쓰는 말 (별칭을 지을 때, Claude 모델 이름으로 AI 를 고를 때). */
+const ANY_SETTINGS: ISettingVocabulary = {
+	models: Object.keys(CLAUDE_MODEL_ALIASES),
+	efforts: Object.keys(EFFORT_ALIASES),
+	permissions: Object.keys(PERMISSION_ALIASES),
+};
+
+/** 지시가 설정을 말하는 모양으로 Claude 모델을 골랐다 ("opus로 …", "모델 sonnet 으로"). */
+function requestsClaudeModel(text: string): boolean {
+	return findSettings(text, ANY_SETTINGS).some(hit => hit.kind === 'model');
+}
+
+/** 설정을 말한 부분("모델 opus,", "생각 high,", "권한 전체로")을 뺀 지시. 세션 별칭을 지을 때 쓴다. */
+export function withoutSettingRequests(text: string): string {
+	const hits = findSettings(text, ANY_SETTINGS);
+	if (!hits.length) {
+		return text;
+	}
+	let result = '';
+	let at = 0;
+	for (const hit of hits) {
+		if (hit.start >= at) {
+			result += text.slice(at, hit.start) + ' ';
+			at = hit.end;
+		}
+	}
+	// 설정을 지운 자리에 남은 구두점("정리해줘. ,")도 지운다.
+	return (result + text.slice(at)).replace(/(?:^|\s)[\s,;/·.]+(?=\s|$)/gu, ' ').replace(/^[\s,;/·]+|[\s,;/·]+$/gu, '').replace(/[ \t]{2,}/g, ' ').trim();
 }

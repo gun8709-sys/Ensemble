@@ -353,7 +353,7 @@ export function ContextDetail({ session }: { session: ISessionHubSession }) {
 			<div className="flex items-center gap-2">
 				<KindGlyph kind={session.kind} size={15} />
 				<span className="font-semibold">컨텍스트</span>
-				{session.model && <Chip>{session.model}</Chip>}
+				{(session.modelInUse ?? session.model) && <Chip>{session.modelInUse ?? session.model}</Chip>}
 				<span className="flex-1" />
 				<span className="text-[15px] font-semibold tabular-nums" style={{ color: levelColor(percent, 'used') }}>{formatPercent(percent)}</span>
 			</div>
