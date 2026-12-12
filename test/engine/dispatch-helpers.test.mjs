@@ -565,4 +565,35 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		await hub.agentFor(session.id).reply('화면을 만들었습니다.');
 		await untilSettled(hub.core, session.id);
 	});
+
+	test('휴대폰에서 리뷰어로 지정하고 역할을 고치고 풀며, 리뷰어에게는 직접 골라 맡기지 못한다', async () => {
+		const session = await hub.core.createSession({ kind: 'claude', name: '휴대폰 리뷰어' });
+		const card = async () => (await api('/api/overview')).json.sessions.find(item => item.id === session.id);
+		const empty = await api('/api/reviewer', { sessionId: session.id, role: '  ', scope: '커밋 전' });
+		assert.equal(empty.status, 400);
+		assert.match(empty.json.error, /역할/);
+
+		assert.equal((await api('/api/reviewer', { sessionId: session.id, role: '코드 리뷰어', scope: '커밋 전' })).status, 200);
+		assert.deepEqual([(await card()).reviewer, (await card()).keepAwake], [{ role: '코드 리뷰어', scope: '커밋 전' }, true]);
+		const agent = await until(() => hub.agentFor(session.id), '리뷰어 프로세스');
+		await until(() => agent.sent.some(item => item.text.startsWith('[리뷰어 지정]')), '지정 안내');
+		await agent.reply('리뷰어를 맡았습니다.');
+		await untilSettled(hub.core, session.id);
+
+		const refused = await api('/api/dispatch', { text: '로그인 화면 고쳐 줘', sessionId: session.id });
+		assert.equal(refused.status, 400);
+		assert.match(refused.json.error, /리뷰어라 리뷰 말고 다른 일은 맡길 수 없습니다/);
+
+		assert.equal((await api('/api/reviewer', { sessionId: session.id, role: '코드 리뷰어. 그림 작업도 본다', scope: '커밋 전' })).status, 200);
+		assert.equal((await card()).reviewer.role, '코드 리뷰어. 그림 작업도 본다');
+		await until(() => agent.sent.some(item => item.text.startsWith('[리뷰어 역할 바뀜]')), '역할 바뀜 안내');
+		await agent.reply('알겠습니다.');
+		await untilSettled(hub.core, session.id);
+
+		assert.equal((await api('/api/reviewer', { sessionId: session.id, clear: true })).status, 200);
+		assert.deepEqual([(await card()).reviewer, (await card()).keepAwake], [undefined, false]);
+		await until(() => agent.sent.some(item => item.text.startsWith('[리뷰어 해제]')), '해제 안내');
+		await agent.reply('보통 세션으로 돌아갑니다.');
+		await untilSettled(hub.core, session.id);
+	});
 });

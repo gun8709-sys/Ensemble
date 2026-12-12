@@ -1254,6 +1254,7 @@
 	let chatBox = null;
 	let chatStatus = null;
 	let chatAwake = null;
+	let chatReviewer = null;
 	let composer = null;
 	let waitingBar = null;
 
@@ -1263,9 +1264,11 @@
 		const session = sessionOf(state.sessionId);
 		// 늘 깨어 있기 토글 자리: 세션 상태가 오면 updateChatHeader 가 채운다 (PC 대화 머리줄과 같다).
 		chatAwake = el('span', 'bar-slot');
+		// 리뷰어 단추 자리: 리뷰어인지에 따라 updateChatHeader 가 채운다 (PC 카드 메뉴의 리뷰어 지정·역할 고치기·풀기).
+		chatReviewer = el('span', 'bar-slot');
 		const bar = header(session ? session.name : '세션', '', {
 			back: state.home,
-			actions: [{ node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
+			actions: [{ node: chatReviewer }, { node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
 		});
 		chatStatus = bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
 		root.appendChild(bar);
@@ -1316,6 +1319,104 @@
 		}
 	}
 
+	/** 처음 지정할 때 «리뷰를 받아야 하는 작업» 기본값 (PC 의 리뷰어 지정 창과 같다). */
+	const DEFAULT_REVIEW_SCOPE = '코드를 고친 뒤 끝났다고 보고하거나 커밋하기 전';
+
+	/**
+	 * 리뷰어 지정 판 (PC 카드 메뉴의 리뷰어 지정 창과 같다). 역할과 리뷰를 받아야 하는 작업을 적어 지정하고, 이미 리뷰어면 고치거나 푼다.
+	 * 지정하면 PC 앙상블이 세션 버스에 공지를 걸어 다른 세션들이 이 리뷰어에게 리뷰를 요청한다.
+	 */
+	function openReviewerSheet(sessionId) {
+		const session = sessionOf(sessionId);
+		if (!session) {
+			toast('이미 지웠거나 숨긴 세션입니다.');
+			return;
+		}
+		if (session.helperOf) {
+			toast('도우미 세션은 리뷰어로 지정할 수 없습니다. 보통 세션을 고르거나 새 세션을 만들어 지정하세요.');
+			return;
+		}
+		const editing = !!session.reviewer;
+		sheet(session.name + ' — ' + (editing ? '리뷰어 역할 고치기' : '리뷰어로 지정'), (body, close) => {
+			body.appendChild(el('p', 'sheet-text', '리뷰어는 늘 깨어 있고, 오래 쉬어도 정리되지 않으며, 리뷰 말고 다른 일은 맡지 않습니다. 지정하면 세션 버스에 공지가 걸려 다른 세션들이 알게 됩니다.'));
+			const form = el('form', 'reviewer-form');
+			const roleLabel = el('label', 'label', '역할 (리뷰어가 할 일)');
+			roleLabel.htmlFor = 'reviewer-role';
+			const role = el('textarea');
+			role.id = 'reviewer-role';
+			role.rows = 4;
+			role.maxLength = 4000;
+			role.placeholder = '예: 코드 리뷰어 — 고친 코드의 정확성·회귀·시험 누락을 보고, 막을 결함과 권장 사항을 나눠 답한다';
+			role.value = editing ? session.reviewer.role : '';
+			const scopeLabel = el('label', 'label', '리뷰를 받아야 하는 작업');
+			scopeLabel.htmlFor = 'reviewer-scope';
+			const scope = el('textarea');
+			scope.id = 'reviewer-scope';
+			scope.rows = 2;
+			scope.maxLength = 2000;
+			scope.placeholder = DEFAULT_REVIEW_SCOPE;
+			scope.value = editing ? session.reviewer.scope : DEFAULT_REVIEW_SCOPE;
+			form.appendChild(roleLabel);
+			form.appendChild(role);
+			form.appendChild(scopeLabel);
+			form.appendChild(scope);
+			form.appendChild(el('p', 'sheet-sub', '다른 세션들은 이 작업을 하면 끝났다고 보고하거나 커밋하기 전에 이 리뷰어에게 리뷰를 요청합니다.'));
+			let sending = false;
+			const row = el('div', 'sheet-actions');
+			const save = el('button', 'primary', editing ? '고치기' : '리뷰어로 지정');
+			save.type = 'submit';
+			let clear = null;
+			const refresh = () => {
+				save.disabled = sending || !role.value.trim() || !scope.value.trim();
+				if (clear) {
+					clear.disabled = sending;
+				}
+			};
+			const send = async (data, done, failed) => {
+				sending = true;
+				refresh();
+				try {
+					await api('/api/reviewer', { sessionId, ...data });
+					toast(done);
+					close();
+					loadSnapshot().catch(() => undefined);
+				} catch (error) {
+					toast(error instanceof NetworkError ? 'PC에 닿지 않아 ' + failed + ' 못했습니다.' : (error.message || failed + ' 못했습니다.'));
+				} finally {
+					sending = false;
+					refresh();
+				}
+			};
+			if (editing) {
+				clear = row.appendChild(button('secondary danger', '지정 풀기', () => {
+					if (!sending) {
+						send({ clear: true }, '"' + session.name + '" 세션의 리뷰어 지정을 풀었습니다. 버스의 세션들에 알렸습니다.', '지정을 풀지');
+					}
+				}));
+			}
+			row.appendChild(button('secondary', '취소', () => close()));
+			row.appendChild(save);
+			form.appendChild(row);
+			role.addEventListener('input', refresh);
+			scope.addEventListener('input', refresh);
+			form.addEventListener('submit', event => {
+				event.preventDefault();
+				if (save.disabled) {
+					return;
+				}
+				send({ role: role.value.trim(), scope: scope.value.trim() },
+					editing ? '"' + session.name + '" 리뷰어 역할을 고쳤습니다. 버스의 세션들에 알렸습니다.' : '"' + session.name + '" 세션을 리뷰어로 정했습니다. 버스의 세션들에 공지했습니다.',
+					editing ? '역할을 고치지' : '리뷰어로 지정하지');
+			});
+			refresh();
+			body.appendChild(form);
+			// 새로 지정할 때만 역할 칸에 바로 쓰게 한다. 고치기 판은 풀기만 하려는 때가 많아 키보드를 올리지 않는다
+			if (!editing) {
+				setTimeout(() => role.focus(), 0);
+			}
+		});
+	}
+
 	function updateChatHeader() {
 		const session = sessionOf(state.sessionId);
 		if (!chatStatus) {
@@ -1323,11 +1424,27 @@
 		}
 		if (!session) {
 			chatStatus.textContent = state.snapshot ? '이 세션은 지워졌거나 숨겨졌습니다.' : '';
-			if (chatAwake) {
-				chatAwake.textContent = '';
-				delete chatAwake.dataset.look;
+			for (const slot of [chatAwake, chatReviewer]) {
+				if (slot) {
+					slot.textContent = '';
+					delete slot.dataset.look;
+				}
 			}
 			return;
+		}
+		// 도우미 세션은 리뷰어로 지정할 수 없어 방패를 그리지 않는다 (PC 카드 메뉴도 막아 둔다)
+		const reviewerLook = session.helperOf && !session.reviewer ? 'helper' : session.reviewer ? 'on' : 'off';
+		if (chatReviewer && chatReviewer.dataset.look !== reviewerLook) {
+			const focused = chatReviewer.contains(document.activeElement);
+			chatReviewer.textContent = '';
+			chatReviewer.dataset.look = reviewerLook;
+			if (reviewerLook !== 'helper') {
+				const node = chatReviewer.appendChild(iconButton('shield', session.reviewer ? '리뷰어 · 누르면 역할을 고치거나 지정을 풉니다' : '리뷰어로 지정', () => openReviewerSheet(session.id), 'bar-reviewer' + (session.reviewer ? ' on' : '')));
+				node.setAttribute('aria-pressed', String(!!session.reviewer));
+				if (focused) {
+					node.focus({ preventScroll: true });
+				}
+			}
 		}
 		// 늘 깨어 있기 토글은 켜짐·리뷰어가 바뀔 때만 다시 만든다 (키보드 포커스가 풀리지 않게).
 		const look = (session.keepAwake ? 'on' : 'off') + (session.reviewer ? ':reviewer' : '');
@@ -3483,11 +3600,11 @@
 		const reviewer = !!session.reviewer;
 		const on = !!session.keepAwake || reviewer;
 		const label = reviewer
-			? '늘 깨어 있음 · 리뷰어는 늘 깨어 있습니다. PC 에서 리뷰어 지정을 풀면 바꿀 수 있습니다'
+			? '늘 깨어 있음 · 리뷰어는 늘 깨어 있습니다. 리뷰어 지정을 풀면 바꿀 수 있습니다'
 			: on ? '늘 깨어 있음 · 유휴로 넘어가지 않습니다. 누르면 오래 쉴 때 재웁니다' : '오래 쉬면 유휴로 넘어감 · 누르면 늘 깨어 있게 합니다';
 		const node = iconButton(on ? 'sun' : 'moonZzz', label, async () => {
 			if (reviewer) {
-				toast('리뷰어는 늘 깨어 있습니다. PC 에서 리뷰어 지정을 풀면 바꿀 수 있습니다.');
+				toast('리뷰어는 늘 깨어 있습니다. 대화 머리줄의 방패 단추로 리뷰어 지정을 풀면 바꿀 수 있습니다.');
 				return;
 			}
 			try {
@@ -6686,6 +6803,7 @@
 		chatBox = null;
 		chatStatus = null;
 		chatAwake = null;
+		chatReviewer = null;
 		composer = null;
 		manage = null;
 		reportsView = null;

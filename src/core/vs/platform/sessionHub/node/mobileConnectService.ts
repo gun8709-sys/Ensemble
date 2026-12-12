@@ -1392,6 +1392,10 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			case '/api/keep-awake':
 				await hub.updateSession(text('sessionId'), { keepAwake: data['on'] === true });
 				return { ok: true };
+			case '/api/reviewer':
+				// 리뷰어로 지정·역할 고치기(role·scope) 또는 풀기(clear). 빈 역할·도우미·숨긴 세션은 엔진이 까닭과 함께 거절한다 (PC 의 리뷰어 지정 창과 같다).
+				await hub.updateSession(text('sessionId'), { reviewer: data['clear'] === true ? null : { role: text('role'), scope: text('scope') } });
+				return { ok: true };
 			case '/api/idle-cleanup':
 				await hub.setIdleCleanup(Math.max(0, Number(data['ms']) || 0));
 				return { ok: true };

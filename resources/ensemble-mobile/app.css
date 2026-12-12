@@ -3586,6 +3586,29 @@ a.agent-main:active {
 	color: var(--awake);
 }
 
+/* 대화 머리줄의 리뷰어 단추: 리뷰어면 강조색 방패 */
+.icon.bar-reviewer {
+	color: var(--muted);
+}
+
+.icon.bar-reviewer.on {
+	color: var(--accent);
+}
+
+/* 리뷰어 지정 판 */
+.reviewer-form .label:first-child {
+	margin-top: 0;
+}
+
+.reviewer-form .sheet-sub {
+	margin: 8px 0 16px;
+}
+
+.secondary.danger {
+	border-color: var(--error);
+	color: var(--error);
+}
+
 /* 리뷰어 칩: 방패 그림 + 글 (PC 카드의 리뷰어 표시) */
 .chip.reviewer {
 	display: inline-flex;
