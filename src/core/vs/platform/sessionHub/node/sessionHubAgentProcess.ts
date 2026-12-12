@@ -794,6 +794,29 @@ function tomlString(value: string): string {
 }
 
 /**
+ * 권한 방식에 맞는 Codex 샌드박스·승인 인자. 자동 검토는 처음 차례에 --approve-for-me, 이어 가는 차례(resume)에는 같은 샌드박스를 준다.
+ * 작업 폴더에 쓸 수 있는 샌드박스면 일감 기록 폴더(taskDir, scripts/task-event.mjs 가 쓰는 곳)도 쓸 수 있게 연다.
+ * 그 폴더는 작업 폴더 밖이라 막혀 있었고, 에이전트가 권한을 올려 다시 부르면 자동 검토가 거절해 일감을 완료로 남기지 못했다.
+ * resume 에는 --add-dir 가 없어 설정(sandbox_workspace_write.writable_roots)으로 넣는다. 사용자 ~/.codex/config.toml 의 writable_roots 는 이것으로 대체된다.
+ */
+export function codexSandboxArgs(permissionMode: string, resumed: boolean, taskDir: string | undefined): string[] {
+	const args: string[] = [];
+	let sandbox: string;
+	if (permissionMode === 'auto-review') {
+		sandbox = 'workspace-write';
+		args.push(...(resumed ? ['-c', `sandbox_mode='workspace-write'`] : ['--approve-for-me']));
+	} else {
+		const mode = CODEX_SANDBOX[permissionMode] ?? CODEX_SANDBOX['ask'];
+		sandbox = mode.sandbox;
+		args.push('-c', `sandbox_mode=${tomlString(mode.sandbox)}`, '-c', `approval_policy=${tomlString(mode.approval)}`);
+	}
+	if (sandbox === 'workspace-write' && taskDir) {
+		args.push('-c', `sandbox_workspace_write.writable_roots=[${tomlString(taskDir)}]`);
+	}
+	return args;
+}
+
+/**
  * Codex CLI 는 한 차례마다 `codex exec --json` 프로세스를 새로 띄운다.
  * 대화는 스레드 ID 로 이어 간다 (`codex exec resume <id>`).
  */
@@ -865,16 +888,7 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		if (options.effort) {
 			args.push('-c', `model_reasoning_effort=${tomlString(options.effort)}`);
 		}
-		if (options.permissionMode === 'auto-review') {
-			if (!this.threadId) {
-				args.push('--approve-for-me');
-			} else {
-				args.push('-c', `sandbox_mode='workspace-write'`);
-			}
-		} else {
-			const mode = CODEX_SANDBOX[options.permissionMode] ?? CODEX_SANDBOX['ask'];
-			args.push('-c', `sandbox_mode=${tomlString(mode.sandbox)}`, '-c', `approval_policy=${tomlString(mode.approval)}`);
-		}
+		args.push(...codexSandboxArgs(options.permissionMode, !!this.threadId, options.env['CODE_OSS_TASK_DIR']));
 		if (options.busServer) {
 			const pairs = [
 				`SESSION_CHAT_SESSION_ID=${tomlString(options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId)}`,

@@ -9,6 +9,7 @@ import { describe, test } from 'node:test';
 import { compiled, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
 const codex = await import(compiled('vs/platform/sessionHub/node/codexModels.js'));
+const { codexSandboxArgs } = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
 
 /** `codex debug models` 와 같은 모양의 목록. */
 const RAW = {
@@ -237,5 +238,29 @@ describe('Codex 세션의 모델', () => {
 			await hub.close();
 			await removeDir(dir);
 		}
+	});
+});
+
+describe('Codex 샌드박스 인자', () => {
+	test('작업 폴더에 쓰는 샌드박스는 일감 기록 폴더도 쓸 수 있게 열고, 읽기 전용·전체 권한은 그대로 둔다', () => {
+		const dir = String.raw`C:\Users\me\AppData\Local\CodeOssTaskHistory`;
+		const roots = `sandbox_workspace_write.writable_roots=['${dir}']`;
+		assert.deepStrictEqual({
+			autoFirst: codexSandboxArgs('auto-review', false, dir),
+			autoResumed: codexSandboxArgs('auto-review', true, dir),
+			ask: codexSandboxArgs('ask', true, dir),
+			write: codexSandboxArgs('workspace-write', false, dir),
+			readOnly: codexSandboxArgs('read-only', false, dir),
+			full: codexSandboxArgs('full-access', false, dir),
+			noDir: codexSandboxArgs('auto-review', true, undefined),
+		}, {
+			autoFirst: ['--approve-for-me', '-c', roots],
+			autoResumed: ['-c', `sandbox_mode='workspace-write'`, '-c', roots],
+			ask: ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='on-request'`, '-c', roots],
+			write: ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='never'`, '-c', roots],
+			readOnly: ['-c', `sandbox_mode='read-only'`, '-c', `approval_policy='never'`],
+			full: ['-c', `sandbox_mode='danger-full-access'`, '-c', `approval_policy='never'`],
+			noDir: ['-c', `sandbox_mode='workspace-write'`],
+		});
 	});
 });
