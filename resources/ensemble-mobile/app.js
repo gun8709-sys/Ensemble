@@ -2877,8 +2877,8 @@
 
 	/**
 	 * 사용량 띠. AI 마다 5시간·1주처럼 큰 창 둘의 남은 % (로그인이 필요하면 그 안내).
-	 * detailed 가 true 면 늘 자세히(설정 화면), 'top' 이면 모든 화면 맨 위의 짧은 띠(누르면 설정의 자세히로),
-	 * 아니면 누를 때 자세히를 펼친다.
+	 * detailed 가 true 면 늘 자세히(설정 화면), 아니면 AI 마다 카드 한 줄이고 누르면 그 자리에서 자세히를 펼친다.
+	 * 'top' 은 모든 화면 위의 띠(카드는 같고, 펼치고 접은 뒤 상태 칸까지 함께 다시 그린다).
 	 */
 	function drawUsage(box, detailed) {
 		const top = detailed === 'top';
@@ -2888,12 +2888,20 @@
 		// 다시 그려도 키보드 포커스가 띠 안에 있었으면 같은 AI 의 머리 줄로 돌려준다
 		const focused = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.kind : undefined;
 		box.textContent = '';
-		const providers = (state.snapshot && state.snapshot.providers) || [];
+		let providers = (state.snapshot && state.snapshot.providers) || [];
+		if (top && state.sessionId && state.snapshot) {
+			// 세션 대화 화면에서는 그 세션의 AI(Claude 면 Claude, Codex 면 Codex) 사용량만
+			const session = (state.snapshot.sessions || []).find(item => item.id === state.sessionId);
+			const own = session ? providers.filter(provider => provider.kind === session.kind) : [];
+			if (own.length) {
+				providers = own;
+			}
+		}
 		box.hidden = !providers.length;
 		state.usageOpen = state.usageOpen instanceof Set ? state.usageOpen : new Set();
 		let refocus = null;
 		for (const provider of providers) {
-			const open = detailed || (!top && state.usageOpen.has(provider.kind));
+			const open = detailed || state.usageOpen.has(provider.kind);
 			const card = el('div', 'usage-card');
 			const line = el('div', 'usage-line');
 			line.dataset.kind = provider.kind;
@@ -2919,31 +2927,7 @@
 				}
 			}
 			card.appendChild(line);
-			if (top) {
-				// 맨 위 띠는 한 줄로만. 누르면 설정 화면의 자세한 사용량으로 간다.
-				line.setAttribute('role', 'button');
-				line.tabIndex = 0;
-				line.setAttribute('aria-label', provider.label + ' 남은 사용량. 눌러서 설정에서 자세히 보기');
-				const go = () => {
-					// 이미 메뉴면 주소가 그대로라 화면이 바뀌지 않는다. 그때는 자세한 사용량 칸으로 내려 준다.
-					const panel = location.hash === '#/menu' ? root.querySelector('.usage-panel') : null;
-					if (panel) {
-						panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-					} else {
-						location.hash = '#/menu';
-					}
-				};
-				if (focused === provider.kind) {
-					refocus = line;
-				}
-				line.addEventListener('click', go);
-				line.addEventListener('keydown', event => {
-					if (event.key === 'Enter' || event.key === ' ') {
-						event.preventDefault();
-						go();
-					}
-				});
-			} else if (!detailed) {
+			if (!detailed) {
 				// 머리 줄만 누를 수 있다 (펼친 자세히를 스크롤하려다 눌러도 접히지 않게). 넓은 화면 브라우저에서는 키보드로도
 				line.setAttribute('role', 'button');
 				line.tabIndex = 0;
@@ -2955,7 +2939,11 @@
 					} else {
 						state.usageOpen.add(provider.kind);
 					}
-					drawUsage(box, false);
+					if (top) {
+						drawTopUsage();
+					} else {
+						drawUsage(box, false);
+					}
 				};
 				if (focused === provider.kind) {
 					refocus = line;
@@ -3013,10 +3001,20 @@
 			topUsage.setAttribute('aria-label', '상태와 AI 별 남은 사용량');
 			drawTopUsage();
 		}
-		const bar = Array.from(root.children).find(child => child.classList.contains('bar') && child !== topUsage);
-		const placed = topUsage.parentNode === root && (bar ? topUsage.previousElementSibling === bar : root.firstElementChild === topUsage);
+		// 머리 막대 바로 아래. 그 밑에 화면 탭(관리·세션·일감·보고)이 붙어 있으면 탭 아래 (예전 관리 화면 자리와 같게).
+		let anchor = Array.from(root.children).find(child => child.classList.contains('bar') && child !== topUsage);
+		if (anchor) {
+			let next = anchor.nextElementSibling;
+			if (next === topUsage) {
+				next = next.nextElementSibling;
+			}
+			if (next && next.classList.contains('tabs')) {
+				anchor = next;
+			}
+		}
+		const placed = topUsage.parentNode === root && (anchor ? topUsage.previousElementSibling === anchor : root.firstElementChild === topUsage);
 		if (!placed) {
-			root.insertBefore(topUsage, bar ? bar.nextSibling : root.firstChild);
+			root.insertBefore(topUsage, anchor ? anchor.nextSibling : root.firstChild);
 		}
 	}
 	function drawTopUsage() {
@@ -3026,11 +3024,24 @@
 		// 다시 그려도 키보드 포커스가 상태 칸에 있었으면 같은 칸으로 돌려준다 (AI 칸은 drawUsage 가 돌려준다).
 		const active = document.activeElement;
 		const stat = topUsage.contains(active) && active.dataset ? active.dataset.stat : undefined;
+		// 펼친 자세히를 띠 안에서 내려 보던 자리 (비우고 다시 채울 때 맨 위로 튀지 않게)
+		const scroll = topUsage.scrollTop;
 		drawUsage(topUsage, 'top');
 		const stats = topStats();
 		topUsage.insertBefore(stats, topUsage.firstChild);
+		// 새로고침 단추는 상태 칸 줄 끝에 (AI 카드는 그 아래 예전 관리 화면 모양 그대로).
+		// 옮기면 포커스가 풀리므로, drawUsage 가 돌려준 포커스가 그 단추였으면 옮긴 뒤 다시 준다.
+		const refresh = topUsage.querySelector(':scope > .usage-refresh');
+		if (refresh) {
+			const hadFocus = document.activeElement === refresh;
+			stats.appendChild(refresh);
+			if (hadFocus) {
+				refresh.focus({ preventScroll: true });
+			}
+		}
 		// 상태 칸이 있으므로 AI 사용량을 못 받아도 띠는 보인다.
 		topUsage.hidden = !state.snapshot;
+		topUsage.scrollTop = scroll;
 		const again = stat && stats.querySelector('[data-stat="' + stat + '"]');
 		if (again) {
 			again.focus({ preventScroll: true });
@@ -5832,7 +5843,7 @@
 
 		// AI 별 남은 사용량 (자세히)
 		if (snapshot && snapshot.providers && snapshot.providers.length) {
-			const usagePanel = el('section', 'panel usage-panel');
+			const usagePanel = el('section', 'panel');
 			usagePanel.appendChild(el('h3', null, 'AI 사용량'));
 			const usageBox = el('div', 'usage-strip detailed');
 			usagePanel.appendChild(usageBox);
@@ -6612,6 +6623,7 @@
 		}
 		drawRail();
 		drawSide();
+		drawTopUsage(); // 대화 화면이면 그 세션의 AI 만 보이게 화면마다 다시 그린다
 		if (session) {
 			renderChat();
 			loadHistory().catch(error => {

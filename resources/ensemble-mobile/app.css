@@ -5177,42 +5177,23 @@ a.agent-main:active {
 	gap: 9px;
 	margin-top: 9px;
 }
-/* 모든 화면 맨 위(머리 막대 바로 아래)에 고정된 짧은 사용량 띠. 누르면 설정의 자세한 사용량으로 */
+/*
+ * 모든 화면 위(머리 막대·탭 아래)에 고정된 띠: 첫 줄은 상태 칸과 새로고침, 그 아래는 예전 관리 화면의 AI 사용량 카드 그대로
+ * (카드 테두리·요금제·막대·소진 표시, 누르면 그 자리에서 자세히). 펼친 자세히가 길면 띠 안에서 스크롤한다.
+ */
 .usage-strip.usage-top {
 	flex: none;
-	flex-wrap: wrap;
-	gap: 2px 14px;
+	gap: 6px;
+	max-height: 55vh;
 	margin: 0;
-	padding: 5px 14px;
+	padding: 6px 12px 10px;
+	overflow-y: auto;
 	border-bottom: 1px solid var(--border);
-	background: var(--side);
-}
-.usage-top .usage-card {
-	flex: 0 1 auto;
-	padding: 0;
-	border: 0;
-	border-radius: 0;
-	background: none;
-}
-.usage-top .usage-line {
-	flex-wrap: nowrap;
-	gap: 7px;
-	font-size: 12px;
-	white-space: nowrap;
-}
-.usage-top .usage-plan {
-	display: none;
-}
-.usage-top .usage-bar {
-	width: 26px;
-}
-.usage-top .usage-value {
-	font-size: 12px;
 }
 /* 맨 위 띠 앞쪽의 상태 칸 (PC 상태 띠와 같다). 길게 누르면 이름표로 무엇인지 보인다 */
 .top-stats {
 	display: flex;
-	flex: none;
+	flex: 1 0 100%;
 	align-items: center;
 	gap: 2px;
 	margin-left: -6px;
@@ -5244,15 +5225,6 @@ button.top-stat:active {
 .top-stat.ok { color: var(--awake); }
 .top-stat.off { color: var(--idle); }
 .top-stat.warn { color: var(--busy); font-weight: 600; }
-/* 좁은 휴대폰: 막대는 빼고 숫자만 (두 AI 가 한 줄에 들어가게) */
-@media (max-width: 420px) {
-	.usage-top .usage-bar {
-		display: none;
-	}
-	.usage-top .usage-item {
-		gap: 3px;
-	}
-}
 .usage-row-head {
 	display: flex;
 	align-items: baseline;

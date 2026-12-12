@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { IProviderStatus, ISessionHubSession, IUsageWindow } from '@core/sessionHub';
 import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatNumber, formatPercent, formatTokens, formatUntil } from '../lib/format';
+import { useRoute } from '../lib/nav';
 import { autoCompactChoices, autoCompactLabel, changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, setState, toast, useStore } from '../lib/store';
 import { Hovercard, Tip } from './Floating';
@@ -199,7 +200,14 @@ export function ProviderBadge({ provider, compact }: { provider: IProviderStatus
 
 /** 관리창 머리의 AI 사용량 띠. */
 export function ProviderStrip() {
-	const providers = useStore(state => state.providers);
+	const all = useStore(state => state.providers);
+	// 세션 대화 화면에서는 그 세션의 AI(Claude 면 Claude, Codex 면 Codex) 사용량만 보인다.
+	const route = useRoute();
+	const sessionKind = useStore(state => route.name === 'chat' && route.sessionId
+		? state.snapshot?.sessions.find(session => session.id === route.sessionId)?.kind
+		: undefined);
+	const own = sessionKind ? all.filter(provider => provider.kind === sessionKind) : [];
+	const providers = own.length ? own : all;
 	if (!providers.length) {
 		return null;
 	}
