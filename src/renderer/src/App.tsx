@@ -4,6 +4,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Inbox, Info, KanbanSquare, LayoutGrid, MessagesSquare, Settings, TriangleAlert, Unplug } from 'lucide-react';
 import { useEffect } from 'react';
 import { Tip } from './components/Floating';
+import { ImageViewerHost } from './components/ImageViewer';
 import { PromptHost } from './components/Prompt';
 import { StatusBar } from './components/StatusBar';
 import { EASE } from './components/ui';
@@ -252,6 +253,7 @@ export function App() {
 			<NewSessionDialog />
 			<LoginGuideDialog />
 			<PromptHost />
+			<ImageViewerHost />
 		</MotionConfig>
 	);
 }

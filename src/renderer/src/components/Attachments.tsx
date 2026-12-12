@@ -8,7 +8,7 @@ import { trustedMimeType } from '@core/attachmentTypes';
 import type { ISessionAttachment } from '@core/sessionHub';
 import { native } from '../lib/engine';
 import { basename } from '../lib/format';
-import { localImageUrl } from '../lib/localFiles';
+import { attachmentImage, type IViewerImage, ZoomableImage } from './ImageViewer';
 import { toast } from '../lib/store';
 import { IconButton } from './ui';
 
@@ -115,11 +115,9 @@ export function AttachmentStrip({ attachments, onRemove }: { attachments: readon
 		<div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
 			{attachments.map((attachment, index) => (
 				<span key={index} className="group/att relative inline-flex items-center gap-1 rounded-lg bg-sunken py-1 pl-1.5 pr-6 text-[11.5px] text-muted">
-					{attachment.data && attachment.mimeType.startsWith('image/')
-						? <img src={`data:${attachment.mimeType};base64,${attachment.data}`} alt="" className="h-8 w-8 rounded object-cover" />
-						: attachment.mimeType.startsWith('image/') && localImageUrl(attachment.path)
-							? <img src={localImageUrl(attachment.path)} alt="" className="h-8 w-8 rounded object-cover" />
-							: attachment.mimeType.startsWith('image/') ? <ImageIcon size={12} /> : <Paperclip size={12} />}
+					{attachmentImage(attachment)
+						? <ZoomableImage image={attachmentImage(attachment)!} gallery={attachments.map(attachmentImage).filter((item): item is IViewerImage => !!item)} alt="" className="h-8 w-8 rounded object-cover" />
+						: attachment.mimeType.startsWith('image/') ? <ImageIcon size={12} /> : <Paperclip size={12} />}
 					<span className="max-w-40 truncate">{attachment.name}</span>
 					<button type="button" onClick={() => onRemove(index)} className="absolute right-1 text-faint hover:text-fg" aria-label="빼기"><X size={12} /></button>
 				</span>

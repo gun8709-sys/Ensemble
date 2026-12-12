@@ -1,7 +1,7 @@
 // 답을 기다리는 질문·권한 요청 카드. 관리창과 대화 화면이 함께 쓴다.
 
 import { motion } from 'motion/react';
-import { CheckCircle2, MessageCircleQuestion, Send, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Maximize2, MessageCircleQuestion, Send, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 import type { IQuestionEntry } from '@core/sessionHub';
 import { Markdown } from '../components/Markdown';
@@ -10,6 +10,7 @@ import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx } from '../lib/format';
 import { localImageUrl } from '../lib/localFiles';
+import { openImageViewer } from '../components/ImageViewer';
 import { attempt } from '../lib/store';
 
 /** 선택지 그림 주소: 웹 주소(https)와 드라이브 경로만 (네트워크 경로는 SMB 로 읽혀 로그인 정보가 샌다). */
@@ -55,22 +56,46 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 				<>
 					{entry.options.length > 0 && (
 						<div className={cx('mt-2 flex flex-wrap gap-1.5', entry.options.some(option => option.image) && 'grid grid-cols-2')}>
-							{entry.options.map(option => (
-								<button
-									key={option.value}
-									type="button"
-									disabled={!!sending}
-									onClick={() => void answer(option.value)}
-									className={cx(
-										'rounded-xl border border-line bg-panel px-3 py-1.5 text-left text-[12.5px] transition-all duration-150 hover:-translate-y-px hover:border-accent hover:shadow-sm active:translate-y-0 disabled:opacity-50',
-										sending === option.value && 'border-accent',
-									)}
-								>
-									{optionImageUrl(option.image) && <img src={optionImageUrl(option.image)} alt="" className="mb-1.5 max-h-32 w-full rounded-lg object-cover" />}
-									<div className="font-medium">{option.label}</div>
-									{option.description && <div className="text-[11.5px] text-muted">{option.description}</div>}
-								</button>
-							))}
+							{entry.options.map(option => {
+								const imageUrl = optionImageUrl(option.image);
+								return (
+									// 크게 보기는 선택지 단추의 형제로 둔다. 단추 안에 두면 답한 뒤(disabled) 눌리지 않고 키보드로도 닿지 않는다.
+									<div key={option.value} className="relative">
+										<button
+											type="button"
+											disabled={!!sending}
+											onClick={() => void answer(option.value)}
+											className={cx(
+												'rounded-xl border border-line bg-panel px-3 py-1.5 text-left text-[12.5px] transition-all duration-150 hover:-translate-y-px hover:border-accent hover:shadow-sm active:translate-y-0 disabled:opacity-50',
+												entry.options.some(item => item.image) && 'block h-full w-full',
+												sending === option.value && 'border-accent',
+											)}
+										>
+											{imageUrl && <img src={imageUrl} alt="" className="mb-1.5 block max-h-32 w-full rounded-lg object-cover" />}
+											<div className="font-medium">{option.label}</div>
+											{option.description && <div className="text-[11.5px] text-muted">{option.description}</div>}
+										</button>
+										{imageUrl && (
+											<button
+												type="button"
+												title="크게 보기"
+												aria-label={`${option.label} 그림 크게 보기`}
+												onClick={() => {
+													const images = entry.options.flatMap(item => {
+														const src = optionImageUrl(item.image);
+														return src ? [{ src, name: item.label }] : [];
+													});
+													openImageViewer(images, Math.max(0, images.findIndex(item => item.src === imageUrl)));
+												}}
+												// 선택지 단추의 테두리(1px)·안쪽 여백(12px·6px) 안, 그림 오른쪽 위 모서리에서 6px 들어간 자리.
+												className="absolute right-[19px] top-[13px] flex h-7 w-7 cursor-zoom-in items-center justify-center rounded-md bg-black/45 text-white opacity-80 hover:bg-black/65 hover:opacity-100"
+											>
+												<Maximize2 size={14} />
+											</button>
+										)}
+									</div>
+								);
+							})}
 						</div>
 					)}
 					{entry.allowFreeText && (

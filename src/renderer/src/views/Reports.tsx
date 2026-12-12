@@ -10,6 +10,7 @@ import { Chip, EASE, Empty, Segmented } from '../components/ui';
 import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration } from '../lib/format';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
+import { type IViewerImage, openImageViewer } from '../components/ImageViewer';
 import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
 
@@ -24,6 +25,14 @@ const KIND = {
 
 const ROUTE_LABEL: Record<string, string> = { continue: '하던 세션', idle: '쉬던 세션', new: '새 세션', chosen: '직접 고름' };
 
+/** 보고에 딸린 그림 파일들(그림 보기 창에서 넘겨 보기용). */
+function imageFiles(files: ISessionReport['files']): IViewerImage[] {
+	return (files ?? []).flatMap(file => {
+		const src = file.kind === 'image' ? localImageUrl(file.path) : undefined;
+		return src ? [{ src, name: file.name, path: file.path }] : [];
+	});
+}
+
 function FileStrip({ report }: { report: ISessionReport }) {
 	if (!report.files?.length) {
 		return null;
@@ -33,10 +42,19 @@ function FileStrip({ report }: { report: ISessionReport }) {
 			{report.files.map(file => {
 				const Icon = file.kind === 'image' ? ImageIcon : file.kind === 'video' ? Film : file.kind === 'audio' ? Music : FileText;
 				return (
-					<Tip key={file.path} label={`${file.path} (눌러서 열기, 우클릭은 폴더에서 보기)`}>
+					<Tip key={file.path} label={`${file.path} (${file.kind === 'image' ? '눌러서 크게 보기' : '눌러서 열기'}, 우클릭은 폴더에서 보기)`}>
 						<button
 							type="button"
-							onClick={event => { event.stopPropagation(); openLocalFile(file.path); }}
+							onClick={event => {
+								event.stopPropagation();
+								const images = imageFiles(report.files);
+								const at = images.findIndex(image => image.path === file.path);
+								if (at >= 0) {
+									openImageViewer(images, at);
+								} else {
+									openLocalFile(file.path);
+								}
+							}}
 							onContextMenu={event => { event.preventDefault(); native?.showItemInFolder(file.path); }}
 							className="group/file relative overflow-hidden rounded-lg border border-line bg-sunken"
 						>

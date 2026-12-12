@@ -9,6 +9,7 @@ import remarkGfm from 'remark-gfm';
 import { normalizeLocalLinks, toLocalPath } from '@core/markdownPaths';
 import { native } from '../lib/engine';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
+import { ZoomableImage } from './ImageViewer';
 
 /** 남길 주소: 로컬 파일 경로, 웹 주소, 메일, 글 안 앵커. 나머지(상대 경로, //서버 같은 프로토콜 상대 주소, 모르는 형식)는 지운다. */
 function urlTransform(url: string): string {
@@ -45,7 +46,8 @@ const components: Components = {
 			// 그리지 않는 그림(네트워크 경로 등)은 설명만 보인다. src 를 넘기면 브라우저가 그 주소를 읽으러 간다.
 			return <span className="text-faint">[이미지{alt ? `: ${alt}` : ''}]</span>;
 		}
-		return <img src={source} alt={alt ?? ''} loading="lazy" />;
+		// 누르면 그림 보기 창에서 크게(휠 확대·끌기). 로컬 그림이면 기본 앱으로 열기·폴더 보기도 된다.
+		return <ZoomableImage image={{ src: source, name: alt || undefined, path: toLocalPath(value) }} alt={alt ?? ''} />;
 	},
 };
 

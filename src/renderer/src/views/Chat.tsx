@@ -11,6 +11,7 @@ import { Menu, Tip } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
 import { KeepAwakeToggle } from '../components/SleepIcons';
+import { attachmentImage, type IViewerImage, ZoomableImage } from '../components/ImageViewer';
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
 import { ContextMeter, openLoginGuide, ProviderBadge, useProvider } from '../components/Usage';
@@ -19,7 +20,6 @@ import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
 import { useNow, useSession, useSessions } from '../lib/hooks';
 import { defaultModelLabel, effortsFor } from '../lib/models';
-import { localImageUrl } from '../lib/localFiles';
 import { lastChatSession, navigate, openChat } from '../lib/nav';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, forgetHistory, loadHistory, useStore } from '../lib/store';
@@ -160,11 +160,12 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 						{entry.text}
 						{entry.attachments?.length ? (
 							<div className="mt-1.5 flex flex-wrap gap-1">
-								{entry.attachments.map((attachment, index) => attachment.data
-									? <img key={index} src={`data:${attachment.mimeType};base64,${attachment.data}`} alt={attachment.name} className="max-h-40 rounded-lg" />
-									: attachment.mimeType.startsWith('image/') && localImageUrl(attachment.path)
-										? <img key={index} src={localImageUrl(attachment.path)} alt={attachment.name} title={attachment.name} className="max-h-40 rounded-lg" />
-										: <Chip key={index}><Paperclip size={11} />{attachment.name}</Chip>)}
+								{entry.attachments.map((attachment, index) => {
+									const image = attachmentImage(attachment);
+									return image
+										? <ZoomableImage key={index} image={image} gallery={entry.attachments!.map(attachmentImage).filter((item): item is IViewerImage => !!item)} className="max-h-40 rounded-lg" />
+										: <Chip key={index}><Paperclip size={11} />{attachment.name}</Chip>;
+								})}
 							</div>
 						) : null}
 					</div>
