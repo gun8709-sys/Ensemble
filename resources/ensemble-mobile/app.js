@@ -2397,6 +2397,18 @@
 		return { picker, attach };
 	}
 
+	function resizeComposerInput(input, maxHeight) {
+		input.style.height = '';
+		input.style.overflowY = '';
+		// 빈 입력창은 WebView 가 반환한 스크롤 높이 대신 기본 한 줄 높이를 쓴다.
+		if (!input.value.trim()) {
+			return;
+		}
+		const height = input.scrollHeight + input.offsetHeight - input.clientHeight;
+		input.style.height = Math.min(height, maxHeight) + 'px';
+		input.style.overflowY = height > maxHeight ? 'auto' : 'hidden';
+	}
+
 	function buildComposer() {
 		const box = el('footer', 'composer');
 		const previews = el('div', 'previews');
@@ -2430,11 +2442,7 @@
 			send.disabled = state.sending || (mode === 'send' && !hasContent);
 		};
 
-		const grow = () => {
-			input.style.height = 'auto';
-			input.style.height = Math.min(input.scrollHeight, 160) + 'px';
-			input.style.overflowY = input.scrollHeight > 160 ? 'auto' : 'hidden';
-		};
+		const grow = () => resizeComposerInput(input, 160);
 		const showPreviews = () => {
 			drawAttachmentPreviews(previews, state.attachments, showPreviews);
 			refresh();
@@ -3909,11 +3917,7 @@
 				}
 			}, 350);
 		};
-		const grow = () => {
-			input.style.height = 'auto';
-			input.style.height = Math.min(input.scrollHeight, 140) + 'px';
-			input.style.overflowY = input.scrollHeight > 140 ? 'auto' : 'hidden';
-		};
+		const grow = () => resizeComposerInput(input, 140);
 		input.addEventListener('input', () => {
 			state.commandDraft = input.value;
 			saveDrafts();
