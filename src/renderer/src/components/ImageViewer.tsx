@@ -211,13 +211,15 @@ function Viewer({ images, index }: IViewerState) {
 			role="dialog"
 			aria-modal="true"
 			aria-label={`그림 보기 · ${name}`}
-			className="fixed inset-0 z-[80] flex flex-col bg-black/85 text-white backdrop-blur-sm"
+			/* 뒤에 깔린 창 끌기 띠(왼쪽 메뉴·윗줄)가 누르기를 가로채지 않게 끌기를 끈다. */
+			className="no-drag fixed inset-0 z-[80] flex flex-col bg-black/85 text-white backdrop-blur-sm"
 			initial={{ opacity: 0 }}
 			animate={{ opacity: 1 }}
 			exit={{ opacity: 0 }}
 			transition={{ duration: 0.16, ease: EASE }}
 		>
-			<div className="flex h-12 shrink-0 items-center gap-2 px-4 [&_button]:text-white/75 [&_button:hover]:bg-white/10 [&_button:hover]:text-white">
+			{/* 오른쪽 위 150px 은 창 단추(최소화·최대화·닫기) 자리라 늘 그 위에 떠 있다. 단추를 그 왼쪽에 두고, 윗줄은 창 끌기 띠로 쓴다. */}
+			<div className={`drag flex h-12 shrink-0 items-center gap-2 pl-4 ${native ? 'pr-[154px]' : 'pr-4'} [&_button]:text-white/75 [&_button:hover]:bg-white/10 [&_button:hover]:text-white`}>
 				<div className="min-w-0 flex-1 truncate text-[13px] text-white/85" title={image.path ?? name}>
 					{name}
 					{images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} / {images.length}</span>}

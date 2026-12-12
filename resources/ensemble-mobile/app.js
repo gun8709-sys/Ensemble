@@ -1545,13 +1545,13 @@
 
 	function attachmentNode(attachment) {
 		const isImage = /^image\//.test(attachment.mimeType || '') && attachment.url;
-		const open = () => {
-			if (!attachment.url) {
+		const open = (target = attachment) => {
+			if (!target.url) {
 				toast('PC에 있는 파일이라 휴대폰에서 열 수 없습니다.');
 			} else if (bridge && bridge.openFile) {
-				bridge.openFile(location.origin + attachment.url, attachment.name);
+				bridge.openFile(location.origin + target.url, target.name);
 			} else {
-				window.open(attachment.url, '_blank', 'noopener');
+				window.open(target.url, '_blank', 'noopener');
 			}
 		};
 		if (isImage) {
@@ -1559,10 +1559,12 @@
 			image.src = attachment.url;
 			image.alt = attachment.name;
 			image.loading = 'lazy';
-			image.addEventListener('click', () => mediaViewer([{ kind: 'image', src: attachment.url, label: attachment.name }], 0, { outside: open }));
+			image.ensembleMedia = { kind: 'image', src: attachment.url, label: attachment.name, attachment };
+			// 대화에 보이는 그림을 한 묶음으로 열어 옆으로 밀어 넘긴다.
+			image.addEventListener('click', () => openMediaGroup(image, 'img.attach-image', document, { outside: item => open(item.attachment) }));
 			return image;
 		}
-		return button('attach-file', '📎 ' + attachment.name, open);
+		return button('attach-file', '📎 ' + attachment.name, () => open());
 	}
 
 	function foldable(className, summaryText, build) {
@@ -1807,6 +1809,17 @@
 		});
 	}
 
+	/**
+	 * 누른 그림(node)과 같은 묶음(scope 안의 selector, 화면 순서)을 함께 열어 옆으로 밀어 넘기게 한다.
+	 * 각 노드는 ensembleMedia({ kind, src, label, ... })를 들고 있다.
+	 */
+	function openMediaGroup(node, selector, scope, opts) {
+		const nodes = [...scope.querySelectorAll(selector)].filter(each => each.ensembleMedia);
+		const at = nodes.indexOf(node);
+		const items = at < 0 ? [node.ensembleMedia] : nodes.map(each => each.ensembleMedia);
+		mediaViewer(items, Math.max(0, at), opts);
+	}
+
 	/** 크게 볼 때 두 번 톡 치면 이 배율로 키운다. */
 	const DOUBLE_TAP_ZOOM = 2.5;
 	const MAX_ZOOM = 8;
@@ -1841,6 +1854,10 @@
 		caption.setAttribute('aria-live', 'polite');
 		head.appendChild(caption);
 		const stage = el('div', 'viewer-stage zoomable');
+		// 여러 장이면 비스듬히 밀어도 브라우저가 손가락을 가져가지 않게 한다 (옆으로 밀어 넘기기).
+		if (items.length > 1) {
+			stage.style.touchAction = 'none';
+		}
 		const frame = el('div', 'viewer-frame');
 		stage.appendChild(frame);
 		let index = start;
@@ -2133,6 +2150,10 @@
 					ty = gesture.ty + to.y - from.y;
 					clampPan();
 					apply();
+				} else if (items.length > 1 && target && gesture.moved) {
+					// 넘길 수 있으면 그림이 손가락을 따라 옆으로 움직인다. 놓을 때 넘기거나 제자리로 돌아온다.
+					const dx = local(event.clientX, event.clientY).x - local(gesture.x, gesture.y).x;
+					target.style.transform = 'translateX(' + dx + 'px)';
 				}
 			}
 		});
@@ -2153,9 +2174,11 @@
 			}
 			gesture = null;
 			if (!ended || ended.kind !== 'pan' || event.type === 'pointercancel') {
+				apply();
 				return;
 			}
 			if (!ended.moved) {
+				apply();
 				const now = Date.now();
 				if (lastTap && now - lastTap.t < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 30) {
 					// 두 번 톡: 키우거나 되돌린다.
@@ -2183,8 +2206,10 @@
 				const moved = local(event.clientX, event.clientY).x - local(ended.x, ended.y).x;
 				if (Math.abs(moved) > 50) {
 					show(index + (moved < 0 ? 1 : -1));
+					return;
 				}
 			}
+			apply();
 		};
 		stage.addEventListener('pointerup', release);
 		stage.addEventListener('pointercancel', release);
@@ -6022,7 +6047,9 @@
 		if (viewable) {
 			thumb.type = 'button';
 			tip(thumb, entry.name + (entry.kind === 'video' ? ' 틀기' : ' 크게 보기'));
-			thumb.addEventListener('click', () => mediaViewer([{ kind: entry.kind, src: entry.url, label: entry.name }], 0));
+			thumb.ensembleMedia = { kind: entry.kind, src: entry.url, label: entry.name };
+			// 목록에 보이는 그림·영상을 한 묶음으로 열어 옆으로 밀어 넘긴다.
+			thumb.addEventListener('click', () => openMediaGroup(thumb, '.saved-thumb', thumb.closest('.saved-list, .page, main') || document));
 		}
 		row.appendChild(thumb);
 		const text = el('div', 'saved-text');
