@@ -1,19 +1,19 @@
 // 관리창: 모든 에이전트를 한눈에 보고, 지시하고, 답하고, 보고를 받는다.
 
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
-import { Activity, AlarmClock, ChevronDown, Cpu, Eye, EyeOff, LayoutGrid, MessageCircleQuestion, Plus, Radio, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
+import { Activity, ChevronDown, Cpu, Eye, EyeOff, LayoutGrid, MessageCircleQuestion, Plus, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { IDispatchPlan } from '@core/sessionDispatch';
 import { type IProviderOptions, type ISessionHubSession, SessionKind } from '@core/sessionHub';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
-import { Menu, Tip } from '../components/Floating';
+import { Menu } from '../components/Floating';
 import { confirmWithOption } from '../components/Prompt';
 import { Chip, EASE, Empty, IconButton, KindGlyph, Segmented } from '../components/ui';
 import { defaultNewSettings, type INewSessionSettings, NewSessionSettings } from '../components/SettingSelect';
-import { ProviderStrip } from '../components/Usage';
 import { useDraft } from '../lib/drafts';
+import { CARD_MIN_WIDTH, useFillGrid } from '../lib/fillGrid';
 import { hub } from '../lib/engine';
-import { cx, formatClock, oneLine } from '../lib/format';
+import { cx, oneLine } from '../lib/format';
 import { useSessions } from '../lib/hooks';
 import { attempt, toast, useStore } from '../lib/store';
 import { AgentCard, DELETE_HISTORY_OPTION } from './AgentCard';
@@ -29,40 +29,6 @@ function rank(session: ISessionHubSession): number {
 
 type Filter = 'all' | 'busy' | 'resting';
 
-function Stat({ icon: Icon, value, label, tone }: { icon: typeof Activity; value: React.ReactNode; label: string; tone?: string }) {
-	return (
-		<Tip label={label}>
-			<span className={cx('inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] tabular-nums', tone ?? 'text-muted')}>
-				<Icon size={14} />{value}
-			</span>
-		</Tip>
-	);
-}
-
-/** 멈춘 일 깨우기 단추의 설명: 몇 세션이 멈췄고, 한도로 멈춘 세션은 언제 알아서 이어 하는지. */
-function stalledLabel(stalled: readonly ISessionHubSession[]): string {
-	const waiting = stalled.filter(session => session.limitResumeAt && session.limitResumeAt > Date.now());
-	const next = waiting.length ? Math.min(...waiting.map(session => session.limitResumeAt!)) : undefined;
-	return [
-		`멈춘 일 깨우기 · 끝나지 않은 일감을 든 채 멈춘 세션 ${stalled.length}개가 하던 일을 이어서 합니다`,
-		next ? `사용 한도로 멈춘 세션은 ${formatClock(next)}쯤 한도가 풀리면 알아서 이어서 합니다. 그 전에 깨우면 다시 한도에 걸릴 수 있습니다` : '',
-	].filter(Boolean).join('\n');
-}
-
-async function resumeStalled(): Promise<void> {
-	const result = await attempt(hub.resumeStalled(), '멈춘 일을 깨우지 못했습니다');
-	if (!result) {
-		return;
-	}
-	if (!result.resumed.length && !result.failed.length) {
-		toast('깨울 멈춘 일이 없습니다');
-		return;
-	}
-	toast(result.failed.length
-		? `${result.resumed.length}개 세션을 깨움, ${result.failed.length}개 실패: ${result.failed.map(item => `${item.name}(${item.error})`).join(', ')}`
-		: `멈춘 일 ${result.resumed.length}개를 이어서 합니다: ${result.resumed.join(', ')}`, result.failed.length ? 'error' : 'ok');
-}
-
 /** 고른 세션을 한꺼번에 지운다. 고르면 대화 기록까지 지운다. */
 async function deleteSessions(targets: readonly ISessionHubSession[], done: () => void): Promise<void> {
 	const busy = targets.filter(session => session.state === 'busy').length;
@@ -77,28 +43,12 @@ async function deleteSessions(targets: readonly ISessionHubSession[], done: () =
 	toast(failed ? `${targets.length - failed}개 지움, ${failed}개 실패` : `세션 ${targets.length}개를 ${answer.checked ? '대화 기록까지 ' : ''}지웠습니다`, failed ? 'error' : 'ok');
 }
 
+// 일하는 세션·질문·프로세스·세션 버스·멈춘 일·AI 사용량은 모든 화면 위에 고정된 상태 띠(components/StatusBar)에 있다.
 function Header({ filter, setFilter, showHidden, setShowHidden }: { filter: Filter; setFilter: (filter: Filter) => void; showHidden: boolean; setShowHidden: (value: boolean) => void }) {
-	const snapshot = useStore(state => state.snapshot);
-	const questions = useStore(state => state.questions.filter(question => question.entry.answer === undefined).length);
-	const sessions = snapshot?.sessions ?? [];
-	const busy = sessions.filter(session => session.state === 'busy').length;
-	const stalled = sessions.filter(session => session.stalled);
-	const bus = snapshot?.bus;
 	return (
-		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-[150px] xl:pr-4">
+		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-4">
 			<div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[15px] font-semibold"><LayoutGrid size={17} className="text-accent" />관리창</div>
-			<div className="ml-2 flex items-center">
-				<Stat icon={Activity} value={busy} label="일하는 중인 세션" tone={busy ? 'text-accent' : undefined} />
-				<Stat icon={MessageCircleQuestion} value={questions} label="답을 기다리는 질문" tone={questions ? 'text-warn' : undefined} />
-				<Stat icon={Cpu} value={`${snapshot?.liveProcesses ?? 0}`} label={`띄워 둔 에이전트 프로세스 (최대 ${snapshot?.maxLiveProcesses ?? 256})`} />
-				<Stat icon={Radio} value="" label={bus?.running ? `세션 버스 연결됨 (다른 앱 세션 ${bus.externalSessions.length}개)` : `세션 버스 꺼짐${bus?.error ? `: ${bus.error}` : ''}`} tone={bus?.running ? 'text-ok' : 'text-faint'} />
-			</div>
 			<div className="flex-1" />
-			{stalled.length > 0 && (
-				<IconButton icon={AlarmClock} tone="warn" badge={stalled.length} label={stalledLabel(stalled)} onClick={() => void resumeStalled()} />
-			)}
-			<ProviderStrip />
-			<div className="mx-1 h-5 w-px bg-line" />
 			<Segmented<Filter> value={filter} onChange={setFilter} options={[
 				{ value: 'all', label: <Users size={13} />, tip: '모든 세션' },
 				{ value: 'busy', label: <Activity size={13} />, tip: '일하거나 답을 기다리는 세션' },
@@ -285,19 +235,32 @@ export function CommandCenter() {
 		return [...list.filter(section => section.sessions.length), ...(loose.length ? [{ id: '', name: list.some(section => section.sessions.length) ? '그룹 없음' : '', sessions: loose }] : [])];
 	}, [groups, shown]);
 
+	const scroller = useRef<HTMLDivElement>(null);
+	// 묶음마다 아래 여백(mb-5 = 20px)이 있다. 카드 사이 간격 gap-3 = 12px.
+	const grid = useFillGrid(scroller, sections.map(section => section.sessions.length), 12, sections.length * 20);
+
 	const toggle = (id: string) => setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
 
 	return (
 		<div className="flex h-full min-w-0">
 			<div className="flex min-w-0 flex-1 flex-col">
 				<Header filter={filter} setFilter={setFilter} showHidden={showHidden} setShowHidden={setShowHidden} />
-				<div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
-					<QuestionInbox />
+				<div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
+					{/* 질문함 높이만큼 카드 자리에서 뺀다. flow-root 로 안쪽 여백까지 잰다. */}
+					<div data-fill-extra className="flow-root"><QuestionInbox /></div>
 					<LayoutGroup>
 						{sections.map(section => (
 							<section key={section.id || 'loose'} className="mb-5">
-								{section.name && <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-faint">{section.name} <span className="font-normal">{section.sessions.length}</span></div>}
-								<motion.div layout className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
+								{section.name && <div data-fill-extra className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-faint">{section.name} <span className="font-normal">{section.sessions.length}</span></div>}
+								<motion.div
+									layout
+									className="grid gap-3"
+									style={{
+										// 카드가 적으면 빈 자리를 가득 채우고, 많으면 최소 크기에서 멈추고 아래로 넘긴다.
+										gridTemplateColumns: grid.columns ? `repeat(${grid.columns}, minmax(0, 1fr))` : `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))`,
+										gridAutoRows: `minmax(${grid.rowHeight}px, auto)`,
+									}}
+								>
 									<AnimatePresence initial={false} mode="popLayout">
 										{section.sessions.map(session => (
 											<AgentCard key={session.id} session={session} selected={selected.includes(session.id)} selecting={selected.length > 0} onToggleSelect={() => toggle(session.id)} />

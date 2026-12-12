@@ -275,6 +275,8 @@
 		external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
 		sun: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
 		moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z',
+		// 오래 쉬면 유휴로 넘어감: 달 옆에 zzz.
+		moonZzz: 'M16 15.8A7.2 7.2 0 0 1 7.1 6.9 7.2 7.2 0 1 0 16 15.8zM13 6.5h2.5L13 9h2.5M16.5 3.2h3l-3 3h3M20 .3h3.4L20 3.7h3.4',
 		hurry: 'M4 6l7 6-7 6zM13 6l7 6-7 6z',
 		broadcast: 'M3 10v4h4l6 4V6l-6 4zM17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11',
 		apply: 'M12 4v11M7 10l5 5 5-5M5 20h14',
@@ -3162,8 +3164,10 @@
 			top.appendChild(el('span', 'chip', session.issueKey));
 		}
 		if (session.keepAwake) {
-			const pin = el('span', 'chip awake', '항상 깨어 있음');
-			pin.title = '쉬는 상태로 바뀌지 않고, 오래 쉬어도 정리하지 않습니다.';
+			const pin = el('span', 'chip awake');
+			pin.appendChild(svgIcon('sun'));
+			pin.appendChild(el('span', null, '늘 깨어 있음'));
+			pin.title = '유휴(쉬는 상태)로 넘어가지 않고, 오래 쉬어도 정리하지 않습니다.';
 			top.appendChild(pin);
 		}
 		const pill = el('span', 'pill ' + phase);
@@ -3248,10 +3252,10 @@
 				}
 			}, 'chip-icon'));
 		}
-		const awake = iconButton(session.keepAwake ? 'sun' : 'moon', session.keepAwake ? '항상 깨어 있음 · 누르면 오래 쉴 때 재웁니다' : '오래 쉬면 재움 · 누르면 항상 깨어 둡니다', async () => {
+		const awake = iconButton(session.keepAwake ? 'sun' : 'moonZzz', session.keepAwake ? '늘 깨어 있음 · 유휴로 넘어가지 않습니다. 누르면 오래 쉴 때 재웁니다' : '오래 쉬면 유휴로 넘어감 · 누르면 늘 깨어 있게 합니다', async () => {
 			try {
 				await api('/api/keep-awake', { sessionId: session.id, on: !session.keepAwake });
-				toast(session.keepAwake ? '이제 오래 쉬면 재우고 정리합니다.' : '항상 깨어 있게 했습니다. 정리하지 않습니다.');
+				toast(session.keepAwake ? '이제 오래 쉬면 유휴로 넘어갑니다.' : '늘 깨어 있게 했습니다. 유휴로 넘어가지 않습니다.');
 				loadSnapshot().catch(() => undefined);
 			} catch (error) {
 				toast(error.message || '바꾸지 못했습니다.');

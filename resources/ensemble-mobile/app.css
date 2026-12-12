@@ -2987,6 +2987,19 @@ a.agent-main:active {
 	color: var(--awake);
 }
 
+/* 늘 깨어 있음 칩: 해 그림 + 글. */
+.chip.awake {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.chip.awake svg {
+	width: 12px;
+	height: 12px;
+	flex: none;
+}
+
 /* 끝나지 않은 일감을 든 채 멈춘 세션 (사용 한도·오류). */
 .agent-stall {
 	margin-top: 2px;
