@@ -7,6 +7,7 @@ import type { IMobileConnectStatus } from '@core/mobileConnect';
 import type { IPcPatchNotes, IPcUpdateStatus } from '@core/pcUpdate';
 import type { IStartupSettings } from '@shared/protocol';
 import { encodeQr } from '@core/qrCode';
+import { DEFAULT_USAGE_ROUTING, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '@core/sessionDispatch';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { Chip, Dialog, EASE, IconButton, Segmented } from '../components/ui';
@@ -26,6 +27,47 @@ function Section({ icon: Icon, title, children, action }: { icon: typeof Sun; ti
 			</div>
 			{children}
 		</motion.section>
+	);
+}
+
+const MARGIN_OPTIONS = [5, 10, 15, 20, 30, 50];
+const RESERVE_OPTIONS = [0, 5, 10, 20, 30];
+
+/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정과, 지금 설정으로 본 판단. */
+function UsageRoutingSetting() {
+	const routing = useStore(state => state.snapshot?.usageRouting) ?? DEFAULT_USAGE_ROUTING;
+	const providers = useStore(state => state.providers);
+	const change = (value: Partial<IUsageRouting>) => void attempt(hub.setUsageRouting(value), '설정을 바꾸지 못했습니다');
+	const usages: IKindUsage[] = providers.map(provider => ({
+		kind: provider.kind === 'codex' ? 'codex' : 'claude', label: provider.label,
+		available: provider.installed && provider.loggedIn !== false, remaining: remainingPercent(provider.limits?.windows),
+	}));
+	const now = usagePreference(usages, routing);
+	const select = 'h-8 rounded-lg border border-line bg-sunken px-2 outline-none disabled:opacity-50';
+	return (
+		<div className="mt-4 space-y-2.5 border-t border-line pt-3 text-[12.5px]">
+			<div className="flex items-center gap-3">
+				<span className="flex-1">남은 사용량 따라 AI 고르기 <span className="text-faint">(관리창에서 AI 를 말하지 않고 맡긴 일을 많이 남은 AI 쪽에 더 줌)</span></span>
+				<Toggle on={routing.enabled} onChange={enabled => change({ enabled })} label={routing.enabled ? '끄기 (Claude 먼저, 전처럼)' : '켜기'} />
+			</div>
+			<div className="flex items-center gap-3">
+				<span className="flex-1">많이 남은 쪽 먼저 <span className="text-faint">(5시간·1주 중 적게 남은 양의 차이가 이만큼 나면)</span></span>
+				<select disabled={!routing.enabled} value={routing.margin} onChange={event => change({ margin: Number(event.target.value) })} className={select}>
+					{MARGIN_OPTIONS.map(value => <option key={value} value={value}>{value}%p 이상 차이</option>)}
+				</select>
+			</div>
+			<div className="flex items-center gap-3">
+				<span className="flex-1">거의 다 쓴 AI 피하기 <span className="text-faint">(이만큼 아래로 남으면 하던 일도 다른 AI 에 맡김)</span></span>
+				<select disabled={!routing.enabled} value={routing.reserve} onChange={event => change({ reserve: Number(event.target.value) })} className={select}>
+					{RESERVE_OPTIONS.map(value => <option key={value} value={value}>{value ? `${value}% 아래면 피함` : '피하지 않음'}</option>)}
+				</select>
+			</div>
+			<div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
+				{!routing.enabled ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+					: now.note ? `지금: ${now.note}` : `지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다${usages.some(usage => usage.remaining !== undefined) ? ` (${usages.filter(usage => usage.remaining !== undefined).map(usage => `${usage.label} ${Math.round(usage.remaining!)}%`).join(' · ')})` : ''}.`}
+				<span className="text-faint"> 지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.</span>
+			</div>
+		</div>
 	);
 }
 
@@ -370,6 +412,7 @@ export function SettingsView() {
 							</div>
 						))}
 					</div>
+					<UsageRoutingSetting />
 				</Section>
 
 				{transport.local && <UpdateSection />}

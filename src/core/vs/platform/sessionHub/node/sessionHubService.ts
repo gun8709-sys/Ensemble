@@ -14,6 +14,7 @@ import { generateUuid } from '../../../base/common/uuid.js';
 import {
 	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, pickIdleHelpers, planDispatch, withoutKindRequest,
+	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 } from '../common/sessionDispatch.js';
 import {
 	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
@@ -128,6 +129,7 @@ interface IStoredState {
 	sessions: IStoredSession[];
 	recentFolders: string[];
 	idleCleanupMs?: number;
+	usageRouting?: Partial<IUsageRouting>;
 	/** 이 앙상블이 세션 버스에 건 리뷰어 공지의 세션 ID (내렸다고 확인할 때까지). 버스가 끊긴 동안 지운 리뷰어의 공지를 다시 붙을 때 내린다. */
 	reviewerNotices?: string[];
 }
@@ -403,6 +405,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private busServer: { nodePath: string; script: string; daemon: string; asElectronNode: boolean } | undefined;
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
+	private usageRouting: IUsageRouting = DEFAULT_USAGE_ROUTING;
 	private cleanupTimer: ReturnType<typeof setInterval> | undefined;
 	private helperPump: ReturnType<typeof setInterval> | undefined;
 	private lastResources: { readonly at: number; readonly sample: IResourceSample } | undefined;
@@ -470,6 +473,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			if (typeof stored.idleCleanupMs === 'number' && stored.idleCleanupMs >= 0) {
 				this.idleCleanupMs = stored.idleCleanupMs;
 			}
+			this.usageRouting = normalizeUsageRouting(stored.usageRouting);
 			this.reviewerNotices = new Set((Array.isArray(stored.reviewerNotices) ? stored.reviewerNotices : []).filter(id => typeof id === 'string'));
 			const sessions = (Array.isArray(stored.sessions) ? stored.sessions : [])
 				.filter(session => session && typeof session.id === 'string')
@@ -643,6 +647,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
+			usageRouting: this.usageRouting,
 			reviewerNotices: this.reviewerNotices.size ? [...this.reviewerNotices] : undefined,
 		};
 		try {
@@ -826,6 +831,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			maxLiveProcesses: MAX_LIVE_PROCESSES,
 			bus: this.busStatus(),
 			idleCleanupMs: this.idleCleanupMs,
+			usageRouting: this.usageRouting,
 		};
 	}
 
@@ -3256,6 +3262,26 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		});
 	}
 
+	/** 지금 AI 별 남은 사용량으로 본, 먼저 고를 AI 와 피할 AI (설정에서 끄면 없음). */
+	private usagePreference(): IUsagePreference {
+		const usages: IKindUsage[] = this.providers.getAll()
+			.filter(provider => provider.kind === SessionKind.Claude || provider.kind === SessionKind.Codex)
+			.map(provider => ({
+				kind: provider.kind === SessionKind.Codex ? 'codex' : 'claude',
+				label: provider.label,
+				available: provider.installed && provider.loggedIn !== false,
+				remaining: remainingPercent(provider.limits?.windows),
+			}));
+		return usagePreference(usages, this.usageRouting);
+	}
+
+	async setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting> {
+		await this.ready;
+		this.usageRouting = normalizeUsageRouting({ ...this.usageRouting, ...value });
+		this.changed(true, true);
+		return this.usageRouting;
+	}
+
 	/** 알아서 만드는 새 세션의 작업 폴더: 가장 최근에 고른 폴더. 없으면 세션 전용 폴더. */
 	private async defaultFolder(): Promise<string | undefined> {
 		for (const folder of this.recentFolders) {
@@ -3269,7 +3295,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 	async planDispatch(text: string): Promise<IDispatchPlan> {
 		await this.ready;
-		const plan = planDispatch(text.trim(), this.dispatchCandidates());
+		const plan = planDispatch(text.trim(), this.dispatchCandidates(), this.usagePreference());
 		// 지시 글에 적은 설정을 미리 보인다 (받을 세션의 AI 가 받는 값만).
 		const kind = plan.sessionId ? this.runtimes.get(plan.sessionId)?.record.kind : plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 		const options = kind ? await this.getProviderOptions(kind) : undefined;
@@ -3302,7 +3328,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			}
 			plan = { route: 'continue', sessionId, sessionName: runtime.record.name, reason: '직접 고른 세션' };
 		} else {
-			plan = planDispatch(body, this.dispatchCandidates());
+			plan = planDispatch(body, this.dispatchCandidates(), this.usagePreference());
 			if (plan.sessionId && this.runtimes.has(plan.sessionId)) {
 				runtime = this.runtime(plan.sessionId);
 			} else {

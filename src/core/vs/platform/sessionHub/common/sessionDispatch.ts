@@ -12,6 +12,7 @@ import { ISessionWork } from './sessionWork.js';
 //   2. 남는 세션: 작업 중이 아니고 답을 기다리지 않는 세션. 깨어 있는 것, 대화가 가벼운 것 먼저.
 //   3. 둘 다 없으면 새 세션을 만든다.
 // 지시에 "코덱스로", "GPT 로", "클로드에게" 처럼 맡길 AI 를 말하면 그 AI 의 세션만 고르고, 새 세션도 그 AI 로 만든다.
+// 말하지 않았으면 남은 사용량이 많은 AI 쪽에 더 준다 (아래 "남은 사용량에 따라 AI 고르기").
 //
 // 세션 이름(별칭)은 하는 일에 맞춰 바뀐다. 에이전트가 work_status 의 alias 로 정하고,
 // 알려 주지 않으면 작업 내용이나 지시에서 짧게 줄여 붙인다.
@@ -248,14 +249,104 @@ function relevance(terms: readonly string[], candidate: IDispatchCandidate): { s
 	return { score: score >= 2 && score === matched.length && matched.length < 3 ? 0 : score, matched };
 }
 
-/** 지시를 받을 세션을 정한다. */
-export function planDispatch(text: string, candidates: readonly IDispatchCandidate[]): IDispatchPlan {
+// ---- 남은 사용량에 따라 AI 고르기 ----
+//
+// 지시에서 AI 를 말하지 않았으면, 남은 사용량이 많이 남은 AI 쪽에 일을 더 준다 (설정에서 끄고 켜고 기준을 고른다).
+//   - 남은 양: 5시간·1주 창 가운데 가장 적게 남은 것 (모델별 1주 창은 보지 않는다). 다시 채워질 때가 지난 창은 다 남은 것으로 본다.
+//   - 아낌 기준(reserve) 아래로 남은 AI 는 다른 AI 가 쓸 수 있으면 피한다 (하던 일을 이어 받는 것도).
+//   - 둘 다 넉넉하면 차이가 margin(%p) 이상일 때만 많이 남은 쪽을 먼저 고른다. 하던 일·이름·일감 키로 콕 집은 세션은 그대로다.
+
+/** 사용량에 따라 나누기 설정. */
+export interface IUsageRouting {
+	readonly enabled: boolean;
+	/** 많이 남은 쪽을 먼저 고를 남은 양 차이 (%p). */
+	readonly margin: number;
+	/** 이만큼(%) 아래로 남은 AI 는 피한다. */
+	readonly reserve: number;
+}
+
+export const DEFAULT_USAGE_ROUTING: IUsageRouting = { enabled: true, margin: 15, reserve: 10 };
+
+/** 설정 값을 쓸 수 있는 범위로 맞춘다. */
+export function normalizeUsageRouting(value: Partial<IUsageRouting> | undefined): IUsageRouting {
+	const clamp = (number: unknown, fallback: number, max: number) => Number.isFinite(Number(number)) ? Math.min(max, Math.max(0, Math.round(Number(number)))) : fallback;
+	return {
+		enabled: typeof value?.enabled === 'boolean' ? value.enabled : DEFAULT_USAGE_ROUTING.enabled,
+		margin: clamp(value?.margin, DEFAULT_USAGE_ROUTING.margin, 100),
+		reserve: clamp(value?.reserve, DEFAULT_USAGE_ROUTING.reserve, 90),
+	};
+}
+
+/** AI 하나의 쓸 수 있는지와 남은 양. */
+export interface IKindUsage {
+	readonly kind: DispatchKind;
+	readonly label: string;
+	/** 설치되어 있고 로그인이 풀리지 않았다. */
+	readonly available: boolean;
+	/** 남은 양 (%). 모르면 undefined. */
+	readonly remaining?: number;
+}
+
+/** planDispatch 에 넘기는 사용량 판단. */
+export interface IUsagePreference {
+	/** 먼저 고를 AI. */
+	readonly prefer?: DispatchKind;
+	/** 피할 AI (남은 양이 아낌 기준 아래). */
+	readonly avoid: readonly DispatchKind[];
+	/** 사람에게 보일 까닭. */
+	readonly note?: string;
+}
+
+/**
+ * 남은 양을 볼 창: Claude 의 5시간·1주, Codex 의 primary(5시간)·secondary(1주).
+ * 추가 사용량(overage)·모델별 1주(seven_day_opus 등) 창은 보지 않는다. 모델별 창은 그 모델을 쓰는 세션에만 걸리고
+ * (다른 모델로 바꿔 계속할 수 있다), 추가 사용량 창은 앞 값을 이어 들고 가 한 번 막히면 늘 0 으로 보일 수 있어서다.
+ */
+const MAIN_WINDOWS = new Set(['five_hour', 'seven_day', 'primary', 'secondary']);
+
+/** 사용량 창 목록에서 남은 양(%): 5시간·1주 창 가운데 가장 적게 남은 것. 막힌(rejected) 창은 0, 다시 채워질 때가 지난 창은 100. */
+export function remainingPercent(windows: readonly { readonly id: string; readonly usedPercent: number; readonly resetsAt?: number; readonly status?: string }[] | undefined, now = Date.now()): number | undefined {
+	const main = (windows ?? []).filter(window => MAIN_WINDOWS.has(window.id));
+	if (!main.length) {
+		return undefined;
+	}
+	return Math.min(...main.map(window => window.resetsAt && window.resetsAt <= now ? 100 : window.status === 'rejected' ? 0 : Math.max(0, 100 - window.usedPercent)));
+}
+
+/** AI 별 남은 양으로 먼저 고를 AI 와 피할 AI 를 정한다. */
+export function usagePreference(usages: readonly IKindUsage[], routing: IUsageRouting): IUsagePreference {
+	const usable = usages.filter(usage => usage.available);
+	if (!routing.enabled || usable.length < 2) {
+		return { avoid: [] };
+	}
+	const percent = (value: number) => `${Math.round(value)}%`;
+	const summary = usable.filter(usage => usage.remaining !== undefined).map(usage => `${usage.label} ${percent(usage.remaining!)}`).join(' · ');
+	const low = usable.filter(usage => usage.remaining !== undefined && usage.remaining < routing.reserve);
+	const ok = usable.filter(usage => !low.includes(usage));
+	if (low.length && ok.length) {
+		const best = [...ok].sort((a, b) => (b.remaining ?? -1) - (a.remaining ?? -1))[0];
+		return { prefer: best.kind, avoid: low.map(usage => usage.kind), note: `${low.map(usage => usage.label).join('·')} 사용량이 ${routing.reserve}% 아래라 ${best.label}에 맡김 (남은 양 ${summary})` };
+	}
+	const known = ok.filter(usage => usage.remaining !== undefined).sort((a, b) => b.remaining! - a.remaining!);
+	if (known.length === ok.length && known.length >= 2 && known[0].remaining! - known[1].remaining! >= routing.margin) {
+		return { prefer: known[0].kind, avoid: [], note: `${known[0].label} 사용량이 더 많이 남음 (${summary})` };
+	}
+	return { avoid: [] };
+}
+
+/** 지시를 받을 세션을 정한다. usage 를 주면 AI 를 말하지 않은 지시를 남은 사용량에 따라 나눈다. */
+export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference): IDispatchPlan {
 	const visible = candidates.filter(candidate => !candidate.hidden);
 	const lower = text.toLowerCase();
 	// 맡길 AI 를 말했으면, 콕 집은 세션이 아닌 한 그 AI 의 세션만 고른다.
 	const asked = requestedKind(text);
 	const kindOf = (candidate: IDispatchCandidate): DispatchKind => candidate.kind === 'codex' ? 'codex' : 'claude';
-	const fits = (candidate: IDispatchCandidate) => !asked || kindOf(candidate) === asked;
+	// AI 를 말하지 않았을 때만 사용량을 따른다. 피할 AI 의 세션은 고르지 않고, 먼저 고를 AI 의 세션을 앞에 둔다.
+	const avoid = !asked ? usage?.avoid ?? [] : [];
+	const prefer = !asked ? usage?.prefer : undefined;
+	const fits = (candidate: IDispatchCandidate) => (!asked || kindOf(candidate) === asked) && !avoid.includes(kindOf(candidate));
+	const preferred = (candidate: IDispatchCandidate) => prefer && kindOf(candidate) === prefer ? 0 : 1;
+	const because = (reason: string, kind: DispatchKind) => usage?.note && kind === prefer ? `${reason} · ${usage.note}` : reason;
 
 	// 지시에 일감 키가 나오면 그 일감을 맡은 세션.
 	for (const match of text.matchAll(ISSUE_KEY)) {
@@ -284,15 +375,18 @@ export function planDispatch(text: string, candidates: readonly IDispatchCandida
 	// 남는 세션. 아직 끝나지 않은 일감에 묶인 세션은 그 일감 몫이라 쓰지 않는다.
 	const order = { awake: 0, idle: 1, error: 2, busy: 3 };
 	const free = visible.filter(candidate => fits(candidate) && candidate.state !== 'busy' && candidate.pendingQuestions === 0 && (!candidate.issueKey || candidate.taskDone))
-		.sort((a, b) => order[a.state] - order[b.state] || (a.contextTokens ?? 0) - (b.contextTokens ?? 0) || a.lastActivityAt - b.lastActivityAt);
-	if (free.length) {
+		.sort((a, b) => preferred(a) - preferred(b) || order[a.state] - order[b.state] || (a.contextTokens ?? 0) - (b.contextTokens ?? 0) || a.lastActivityAt - b.lastActivityAt);
+	// 먼저 고를 AI 의 남는 세션이 없으면, 다른 AI 의 남는 세션보다 먼저 고를 AI 로 새 세션을 만든다.
+	if (free.length && (!prefer || kindOf(free[0]) === prefer)) {
 		const chosen = free[0];
-		return { route: 'idle', sessionId: chosen.id, sessionName: chosen.name, reason: chosen.state === 'awake' ? '지시를 기다리던 세션' : '쉬고 있던 세션 (깨워서 맡김)', kind: kindOf(chosen) };
+		return { route: 'idle', sessionId: chosen.id, sessionName: chosen.name, reason: because(chosen.state === 'awake' ? '지시를 기다리던 세션' : '쉬고 있던 세션 (깨워서 맡김)', kindOf(chosen)), kind: kindOf(chosen) };
 	}
+	const kind = asked ?? prefer ?? 'claude';
 	return {
 		route: 'new', sessionName: aliasFromText(asked ? withoutKindRequest(text) : text) || '새 세션',
-		reason: asked ? `남는 ${KIND_LABEL[asked]} 세션이 없어 ${KIND_LABEL[asked]}로 새로 만듦` : '남는 세션이 없어 새로 만듦',
-		kind: asked ?? 'claude',
+		reason: asked ? `남는 ${KIND_LABEL[asked]} 세션이 없어 ${KIND_LABEL[asked]}로 새로 만듦`
+			: prefer ? because(`남는 ${KIND_LABEL[prefer]} 세션이 없어 ${KIND_LABEL[prefer]}로 새로 만듦`, prefer) : '남는 세션이 없어 새로 만듦',
+		kind,
 	};
 }
 

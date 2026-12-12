@@ -6,7 +6,7 @@
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IReportFile } from './reportFiles.js';
-import { DispatchRoute, IDispatchPlan } from './sessionDispatch.js';
+import { DispatchRoute, IDispatchPlan, IUsageRouting } from './sessionDispatch.js';
 import { ISessionWork, IWorkStep } from './sessionWork.js';
 
 // 세션 허브: 여러 Claude·Codex 세션을 만들고, 대화하고, 일감에 연결하는 서비스의 공용 계약.
@@ -194,6 +194,8 @@ export interface ISessionHubSnapshot {
 	readonly bus: ISessionHubBusStatus;
 	/** 이만큼 쉰 세션은 정리한다 (항상 깨어 있게 한 세션은 빼고). 0 이면 정리하지 않는다. */
 	readonly idleCleanupMs: number;
+	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
+	readonly usageRouting: IUsageRouting;
 }
 
 // ---- 대화 기록 ----
@@ -593,6 +595,8 @@ export interface ISessionHubService {
 	dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments?: readonly ISessionAttachment[]): Promise<IDispatchResult>;
 	/** 쉰 지 이만큼 지난 세션을 정리한다. 0 이면 끈다. */
 	setIdleCleanup(ms: number): Promise<void>;
+	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정을 바꾼다 (준 것만). */
+	setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 	/** 작업 중인 세션에 서두르라고 알린다. 나눌 수 있는 일은 도우미 세션을 받아 나누게 한다. */
 	hurry(sessionId: string): Promise<void>;
 	/**
