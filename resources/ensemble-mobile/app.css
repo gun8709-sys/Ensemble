@@ -5098,6 +5098,7 @@ a.agent-main:active {
 	background: var(--surface);
 }
 .usage-strip.detailed .usage-card {
+	flex: none; /* 세로로 쌓을 때 260px 기준 높이로 늘어나 아래가 비지 않게 */
 	padding: 0;
 	border: 0;
 	background: none;
@@ -5275,6 +5276,51 @@ button.top-stat:active {
 }
 .usage-note.warn {
 	color: #C7780A;
+}
+/* 사용량 새로고침 단추 (그림만): 설정의 자세히에는 테두리 단추, 맨 위 띠 끝에는 테두리 없이 작게 (compact) */
+.usage-refresh {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	align-self: flex-start;
+	width: 40px;
+	height: 34px;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--muted);
+	cursor: pointer;
+}
+.usage-refresh svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+}
+.usage-refresh.busy {
+	color: var(--accent);
+}
+.usage-refresh.busy svg {
+	animation: usage-spin 0.9s linear infinite;
+}
+.usage-refresh.compact {
+	align-self: center;
+	width: 28px;
+	height: 22px;
+	margin-left: auto;
+	padding: 0;
+	border: 0;
+	background: none;
+}
+@keyframes usage-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.usage-refresh.busy svg {
+		animation: none;
+	}
 }
 
 /* ---- 첨부 (세션 대화·관리 화면 지시) ---- */

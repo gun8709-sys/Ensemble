@@ -79,6 +79,8 @@ export interface IProviderStatus {
 	/** 로그인 안내 (한 줄씩). */
 	readonly loginSteps: readonly string[];
 	readonly limits?: IProviderLimits;
+	/** 남은 사용량을 마지막에 직접 묻지 못한 까닭 (예: 로그인 토큰 만료, HTTP 429). 새 값을 받으면 지운다. */
+	readonly usageError?: string;
 	/** 로그인 상태를 마지막으로 확인한 때 (ms). */
 	readonly checkedAt: number;
 }

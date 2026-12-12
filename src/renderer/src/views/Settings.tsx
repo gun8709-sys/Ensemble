@@ -10,7 +10,7 @@ import { encodeQr } from '@core/qrCode';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { Chip, EASE, IconButton, Segmented } from '../components/ui';
-import { openLoginGuide, ProviderDetail } from '../components/Usage';
+import { openLoginGuide, ProviderDetail, refreshUsage, useUsageRefreshing } from '../components/Usage';
 import { hub, mobile, native, transport, updater } from '../lib/engine';
 import { formatAgo, formatDuration } from '../lib/format';
 import { attempt, toast, useStore } from '../lib/store';
@@ -297,7 +297,7 @@ export function SettingsView() {
 	const providers = useStore(state => state.providers);
 	const snapshot = useStore(state => state.snapshot);
 	const theme = useTheme();
-	const [checking, setChecking] = useState(false);
+	const checking = useUsageRefreshing();
 	const bus = snapshot?.bus;
 
 	return (
@@ -307,11 +307,7 @@ export function SettingsView() {
 			</div>
 			<div className="mx-auto max-w-3xl space-y-4 px-6 pb-10 pt-2">
 				<Section icon={KeyRound} title="AI 계정 · 남은 사용량" action={
-					<IconButton icon={RefreshCw} label="로그인과 사용량 다시 확인" className={checking ? '[&_svg]:animate-spin' : ''} onClick={async () => {
-						setChecking(true);
-						await attempt(hub.refreshProviders(), '확인하지 못했습니다');
-						setChecking(false);
-					}} />
+					<IconButton icon={RefreshCw} label="로그인과 사용량 다시 확인" className={checking ? '[&_svg]:animate-spin' : ''} onClick={() => void refreshUsage()} />
 				}>
 					<div className="grid gap-3 md:grid-cols-2">
 						{providers.map(provider => (

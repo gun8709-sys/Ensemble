@@ -2814,7 +2814,7 @@
 		const box = el('div', 'usage-detail');
 		const windows = usageWindows(provider);
 		if (!windows.length) {
-			box.appendChild(el('p', 'muted', '아직 사용량 정보가 없습니다. ' + provider.label + ' 세션에 한 번 일을 시키면 남은 양이 보입니다.'));
+			box.appendChild(el('p', 'muted', provider.usageError || '아직 사용량 정보가 없습니다. 새로고침 단추를 누르거나 ' + provider.label + ' 세션에 일을 시키면 남은 양이 보입니다.'));
 			return box;
 		}
 		for (const window of windows) {
@@ -2835,11 +2835,44 @@
 		if (provider.credits) {
 			box.appendChild(el('p', 'usage-note', '남은 크레딧 ' + provider.credits));
 		}
+		if (provider.usageError) {
+			box.appendChild(el('p', 'usage-note warn', provider.usageError));
+		}
 		if (provider.at) {
 			const minutes = Math.max(0, Math.round((Date.now() - provider.at) / 60000));
-			box.appendChild(el('p', 'usage-note', (minutes < 1 ? '방금' : minutes < 60 ? minutes + '분 전' : Math.floor(minutes / 60) + '시간 전') + ' ' + provider.label + ' 기준 · ' + provider.label + ' 로 일할 때마다 갱신'));
+			box.appendChild(el('p', 'usage-note', (minutes < 1 ? '방금' : minutes < 60 ? minutes + '분 전' : Math.floor(minutes / 60) + '시간 전') + ' 받은 값 · 10분마다, ' + provider.label + ' 로 일할 때마다 새로 받음'));
 		}
 		return box;
+	}
+
+	// 사용량 새로고침: 단추가 맨 위 띠·설정에 함께 있어도 한 번만 묻고, 묻는 동안은 모든 단추가 돈다.
+	let usageRefreshing = null;
+	function refreshUsage() {
+		if (usageRefreshing) {
+			return usageRefreshing;
+		}
+		usageRefreshing = api('/api/providers/refresh', {}, 60000).then(result => {
+			if (result && Array.isArray(result.providers) && state.snapshot) {
+				state.snapshot.providers = result.providers;
+			}
+			// 돌고 끝났는데 값이 그대로면 고장 난 줄 안다. 직접 묻지 못한 AI 는 까닭을 알린다.
+			const failed = result && Array.isArray(result.providers) ? result.providers.filter(provider => provider.usageError) : [];
+			if (failed.length) {
+				toast(failed.map(provider => provider.label + ': ' + provider.usageError).join(' · '));
+			}
+		}).catch(error => {
+			toast((error && error.message) || '사용량을 새로 받지 못했습니다.');
+		}).finally(() => {
+			usageRefreshing = null;
+			redrawUsage();
+		});
+		redrawUsage();
+		return usageRefreshing;
+	}
+	/** 화면에 있는 사용량 띠(맨 위·설정의 자세히)를 모두 다시 그린다. */
+	function redrawUsage() {
+		drawTopUsage();
+		root.querySelectorAll('.usage-strip.detailed').forEach(box => drawUsage(box, true));
 	}
 
 	/**
@@ -2939,6 +2972,25 @@
 				card.appendChild(usageDetail(provider));
 			}
 			box.appendChild(card);
+		}
+		if (providers.length) {
+			// 새로고침: PC 가 Claude·Codex 에 지금 다시 묻는다 (그 밖에는 10분마다·일할 때마다 새로 받는다).
+			// 단추는 그림만 (설명은 길게 누르면). 맨 위 띠에는 테두리 없이 작게, 설정의 자세히에는 테두리 단추로.
+			const busy = !!usageRefreshing;
+			const refresh = el('button', 'usage-refresh' + (top ? ' compact' : '') + (busy ? ' busy' : ''));
+			refresh.type = 'button';
+			refresh.dataset.kind = 'refresh';
+			refresh.setAttribute('aria-busy', busy ? 'true' : 'false');
+			tip(refresh, busy ? 'AI 사용량을 받는 중' : 'AI 사용량 지금 새로 받기');
+			refresh.appendChild(svgIcon('rotate'));
+			refresh.addEventListener('click', event => {
+				event.stopPropagation();
+				refreshUsage();
+			});
+			if (focused === 'refresh') {
+				refocus = refresh;
+			}
+			box.appendChild(refresh);
 		}
 		if (refocus) {
 			refocus.focus({ preventScroll: true }); // 1분 타이머·스냅숏 갱신으로 다시 그려도 보던 자리로 끌어올리지 않는다

@@ -2,14 +2,14 @@
 // 짧게는 % 로 보이고, 마우스를 올리거나 누르면 자세히 보인다. 보여 주는 내용은 AI 마다 다르다.
 
 import { AlertTriangle, CheckCircle2, Copy, KeyRound, Download, FoldVertical, RefreshCw, SquareTerminal, Clock } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { IProviderStatus, ISessionHubSession, IUsageWindow } from '@core/sessionHub';
 import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatNumber, formatPercent, formatTokens, formatUntil } from '../lib/format';
 import { autoCompactChoices, autoCompactLabel, changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, setState, toast, useStore } from '../lib/store';
 import { Hovercard, Tip } from './Floating';
-import { Bar, Chip, Dialog, KindGlyph, levelColor, Ring } from './ui';
+import { Bar, Chip, Dialog, IconButton, KindGlyph, levelColor, Ring } from './ui';
 
 /** 1분마다 다시 그린다 (남은 시간 표시). */
 function useMinuteTick(): number {
@@ -40,6 +40,50 @@ export function useProvider(kind: string): IProviderStatus | undefined {
 
 export function openLoginGuide(kind: string): void {
 	setState({ loginGuide: kind });
+}
+
+// ---- 사용량 새로고침 ----
+// 단추가 여러 곳(맨 위 띠·자세히·설정)에 있어도 한 번만 묻고, 묻는 동안은 모든 단추가 함께 돈다.
+
+let refreshing: Promise<void> | undefined;
+const refreshListeners = new Set<() => void>();
+
+function emitRefreshing(): void {
+	refreshListeners.forEach(listener => listener());
+}
+
+/** AI 별 남은 사용량과 로그인을 지금 공급자에 다시 묻는다. 새 값은 providers 알림으로 들어온다. */
+export function refreshUsage(): Promise<void> {
+	if (!refreshing) {
+		refreshing = attempt(hub.refreshProviders(), '사용량을 새로 받지 못했습니다').then(providers => {
+			// 단추가 돌고 끝났는데 값이 그대로면 고장 난 줄 안다. 직접 묻지 못한 AI 는 까닭을 알린다.
+			const failed = (providers ?? []).filter(provider => provider.usageError);
+			if (failed.length) {
+				toast(failed.map(provider => `${provider.label}: ${provider.usageError}`).join(' · '), 'error');
+			}
+		}).finally(() => {
+			refreshing = undefined;
+			emitRefreshing();
+		});
+		emitRefreshing();
+	}
+	return refreshing;
+}
+
+export function useUsageRefreshing(): boolean {
+	return useSyncExternalStore(listener => {
+		refreshListeners.add(listener);
+		return () => refreshListeners.delete(listener);
+	}, () => !!refreshing);
+}
+
+/** 사용량 새로고침 단추. */
+export function UsageRefreshButton({ placement }: { placement?: 'top' | 'bottom' }) {
+	const busy = useUsageRefreshing();
+	return (
+		<IconButton icon={RefreshCw} label={busy ? 'AI 사용량을 받는 중…' : 'AI 사용량 지금 새로 받기 (Claude·Codex 에 직접 물어봄)'} placement={placement} aria-busy={busy}
+			className={cx('no-drag', busy && 'text-accent [&_svg]:animate-spin')} onClick={() => void refreshUsage()} />
+	);
 }
 
 // ---- 남은 사용량 ----
@@ -77,17 +121,31 @@ export function ProviderDetail({ provider }: { provider: IProviderStatus }) {
 					))}
 					{limits?.overage && <div className="rounded-md bg-warn-soft px-2 py-1 text-[11.5px] text-warn">한도를 넘어 추가 사용량으로 쓰는 중입니다.</div>}
 					{limits?.credits && <div className="text-[11.5px] text-muted">남은 크레딧 {limits.credits}</div>}
-					<div className="text-[11px] text-faint">
-						{formatAgo(limits?.at, now)} {provider.kind === 'codex' ? 'Codex 기록' : 'Claude 응답'} 기준
-						{provider.kind === 'codex' ? ' · Codex 로 일할 때마다 갱신' : ' · Claude 로 일할 때마다 갱신'}
+					{provider.usageError && <div className="rounded-md bg-warn-soft px-2 py-1 text-[11.5px] text-warn">{provider.usageError}</div>}
+					<div className="flex items-center gap-2 text-[11px] text-faint">
+						<span className="flex-1">{formatAgo(limits?.at, now)} 받은 값 · 10분마다, {provider.label} 로 일할 때마다 새로 받음</span>
+						<RefreshLink />
 					</div>
 				</div>
 			) : (
-				<div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
-					아직 사용량 정보가 없습니다. {provider.label} 세션에 한 번 일을 시키면 남은 양이 보입니다.
+				<div className="flex items-center gap-2 rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
+					<span className="flex-1">{provider.usageError ?? `아직 사용량 정보가 없습니다. 새로고침을 누르거나 ${provider.label} 세션에 일을 시키면 남은 양이 보입니다.`}</span>
+					<RefreshLink />
 				</div>
 			)}
 		</div>
+	);
+}
+
+/** 자세히 보기 안의 작은 새로고침 단추 (그림만, 설명은 마우스를 올리면). */
+function RefreshLink() {
+	const busy = useUsageRefreshing();
+	return (
+		<Tip label={busy ? 'AI 사용량을 받는 중…' : 'AI 사용량 지금 새로 받기'}>
+			<button type="button" onClick={() => void refreshUsage()} aria-busy={busy} aria-label="AI 사용량 지금 새로 받기" className={cx('inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-sunken hover:text-fg', busy && 'text-accent')}>
+				<RefreshCw size={12} className={busy ? 'animate-spin' : ''} />
+			</button>
+		</Tip>
 	);
 }
 
@@ -148,6 +206,7 @@ export function ProviderStrip() {
 	return (
 		<div className="flex items-center gap-1">
 			{providers.map(provider => <ProviderBadge key={provider.kind} provider={provider} />)}
+			<UsageRefreshButton placement="bottom" />
 		</div>
 	);
 }

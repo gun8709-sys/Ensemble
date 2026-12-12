@@ -247,6 +247,57 @@ export async function runCliOnce(command: string, args: readonly string[], timeo
 	});
 }
 
+/**
+ * JSON-RPC 로 말하는 CLI 서버(예: `codex app-server`)를 잠깐 띄워 요청 하나의 결과만 받고 끈다.
+ * initialize → initialized 알림 → 요청 순서로 보낸다. 오류 응답·시간 초과·먼저 끝남은 오류로.
+ */
+export async function askCliServer(command: string, args: readonly string[], method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+	const launch = await cliLaunch(command, args);
+	return new Promise((resolve, reject) => {
+		const child = spawnCli(launch, os.homedir(), createAgentEnvironment({}));
+		let settled = false;
+		const finish = (error: Error | undefined, value?: unknown) => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			clearTimeout(timer);
+			child.stdin?.end();
+			killTree(child);
+			if (error) {
+				reject(error);
+			} else {
+				resolve(value);
+			}
+		};
+		const timer = setTimeout(() => finish(new Error(`${basename(command)} 응답이 없습니다.`)), timeoutMs);
+		const send = (message: Record<string, unknown>) => child.stdin?.write(`${JSON.stringify(message)}\n`);
+		child.stdin?.on('error', () => { /* 먼저 끝났다. close 에서 알린다. */ });
+		child.stderr?.resume();
+		attachLineReader(child, line => {
+			let message: Json;
+			try {
+				message = JSON.parse(line);
+			} catch {
+				return;
+			}
+			if (message['id'] === 1) {
+				if (message['error']) {
+					finish(new Error(`${basename(command)} 시작 실패: ${message['error']?.['message'] ?? '알 수 없음'}`));
+					return;
+				}
+				send({ method: 'initialized' });
+				send({ id: 2, method, params });
+			} else if (message['id'] === 2) {
+				finish(message['error'] ? new Error(`${method} 실패: ${message['error']?.['message'] ?? '알 수 없음'}`) : undefined, message['result']);
+			}
+		});
+		child.on('error', error => finish(error));
+		child.on('close', code => finish(new Error(`${basename(command)} 이(가) 답하기 전에 끝났습니다 (${code}).`)));
+		send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'ensemble', title: 'Ensemble', version: '1.0.0' } } });
+	});
+}
+
 function killTree(child: ChildProcess): void {
 	if (child.exitCode !== null || child.pid === undefined) {
 		return;

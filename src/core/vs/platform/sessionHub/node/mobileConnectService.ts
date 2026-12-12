@@ -66,6 +66,8 @@ export interface IMobileHub {
 	resumeStalled(): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
 	getProviders?(): Promise<IProviderStatus[]>;
+	/** 남은 사용량을 지금 공급자에 다시 묻는다 (휴대폰의 사용량 새로고침 단추). */
+	refreshProviders?(): Promise<IProviderStatus[]>;
 	readonly onDidChangeProviders?: Event<readonly IProviderStatus[]>;
 }
 
@@ -80,6 +82,8 @@ export interface IMobileProvider {
 	readonly at?: number;
 	readonly overage?: boolean;
 	readonly credits?: string;
+	/** 남은 사용량을 마지막에 직접 묻지 못한 까닭 (있으면 휴대폰이 알린다). */
+	readonly usageError?: string;
 }
 
 export function mobileProvider(provider: IProviderStatus): IMobileProvider {
@@ -94,6 +98,7 @@ export function mobileProvider(provider: IProviderStatus): IMobileProvider {
 		at: limits?.at,
 		overage: limits?.overage,
 		credits: limits?.credits,
+		usageError: provider.usageError,
 	};
 }
 
@@ -1352,6 +1357,12 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			case '/api/resume-stalled':
 				// 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류)을 모두 깨워 이어서 하게 한다.
 				return hub.resumeStalled();
+			case '/api/providers/refresh':
+				// AI 별 남은 사용량을 지금 Claude·Codex 에 다시 묻고 새 값을 돌려준다 (사용량 띠의 새로고침 단추).
+				if (!hub.refreshProviders) {
+					throw new RequestError(404, '이 PC 는 사용량 새로고침을 하지 못합니다.');
+				}
+				return { providers: (await hub.refreshProviders()).map(mobileProvider) };
 			case '/api/delete-session': {
 				// 세션을 지운다. deleteHistory 를 보냈을 때만 대화 기록·첨부 파일까지 지우고, 아니면 PC 에 남긴다.
 				const sessionId = text('sessionId');

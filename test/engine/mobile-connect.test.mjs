@@ -477,6 +477,23 @@ describe('휴대폰에서 세션 다루기', () => {
 		const overviewProviders = (await api(mobile, phone.token, '/api/overview')).json.providers;
 		assert.ok(Array.isArray(overviewProviders), '관리 화면 자료(overview)에 AI 사용량(providers)이 들어 있다');
 		assert.deepEqual(overviewProviders.map(provider => provider.kind), pcProviders.map(provider => provider.kind));
+		// 사용량 새로고침 단추: PC 가 공급자에 다시 묻고 새 값을 돌려준다 (실제 Claude·Codex 에는 묻지 않게 바꿔 둔다)
+		const realRefresh = hub.core.refreshProviders;
+		let refreshed = 0;
+		hub.core.refreshProviders = async () => {
+			refreshed++;
+			return pcProviders.map(provider => ({ ...provider, usageError: provider.kind === 'codex' ? '직접 묻지 못했습니다.' : undefined, limits: { windows: [{ id: 'five_hour', label: '5시간', usedPercent: 12, resetsAt: 1_800_000_000_000 }], at: 1_790_000_000_000 } }));
+		};
+		try {
+			const fresh = (await api(mobile, phone.token, '/api/providers/refresh', {})).json;
+			assert.equal(refreshed, 1, 'PC 가 공급자에 다시 물었다');
+			assert.deepEqual(fresh.providers.map(provider => provider.kind), pcProviders.map(provider => provider.kind));
+			assert.deepEqual(fresh.providers.map(provider => provider.windows[0].usedPercent), pcProviders.map(() => 12), '새로 받은 사용량을 돌려준다');
+			assert.ok(fresh.providers.every(provider => !('loginCommand' in provider)), '휴대폰에 보이는 값만 보낸다');
+			assert.deepEqual(fresh.providers.map(provider => [provider.kind, provider.usageError]), [['claude', undefined], ['codex', '직접 묻지 못했습니다.']], '직접 묻지 못한 까닭도 보내 휴대폰이 알린다');
+		} finally {
+			hub.core.refreshProviders = realRefresh;
+		}
 
 		await hub.agentFor(sessionId).reply('빌드는 통과했습니다.');
 		await untilSettled(hub.core, sessionId);

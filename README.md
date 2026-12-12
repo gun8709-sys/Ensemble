@@ -63,9 +63,12 @@ pnpm test       # 엔진 시험 (src/core 를 .test-out 으로 옮긴 뒤 node -
 
 - 로그인: 켤 때와 10분마다 `claude auth status`, `codex login status` 로 확인합니다. 계정 정보(이메일)는 담지 않습니다.
   로그인이 안 되어 있으면 관리창 머리와 대화 입력창 위에 안내 단추가 뜹니다.
-- 남은 사용량
-  - Claude: 일할 때 오는 `rate_limit_event` 의 창별 사용률(5시간·1주 등).
-  - Codex: Codex 가 남기는 대화 기록(`~/.codex/sessions/…/rollout-*.jsonl`)의 마지막 `token_count` (5시간·1주, 크레딧).
+- 남은 사용량: 켤 때·10분마다·새로고침 단추(PC 맨 위 띠·자세히·설정, 휴대폰 맨 위 띠·메뉴)로 공급자에 직접 묻고, 그 사이에는 일하며 받은 값으로 고칩니다.
+  같은 AI 에 직접 묻는 것은 30초에 한 번까지입니다. 직접 묻지 못하면 까닭(토큰 만료·HTTP 상태 등)을 알리고 일하며 받은 마지막 값을 보입니다.
+  - Claude: Claude Code 로그인 저장 파일(`~/.claude/.credentials.json`)의 토큰으로 사용량 조회(Claude Code 의 `/usage` 와 같은 곳)에 묻습니다.
+    토큰은 그 조회에만 쓰고 로그에 남기지 않으며, 새로 받지 않습니다(만료되면 Claude 세션이 일할 때 Claude Code 가 새로 받습니다).
+    저장 파일이 없는 환경(맥 키체인·API 키 로그인)은 묻지 않습니다. 일할 때는 `rate_limit_event` 의 창별 사용률로 고칩니다.
+  - Codex: `codex app-server` 를 잠깐 띄워 `account/rateLimits/read` 로 묻습니다. 안 되면 Codex 가 남기는 대화 기록(`~/.codex/sessions/…/rollout-*.jsonl`)의 마지막 `token_count` (5시간·1주, 크레딧)를 봅니다.
   - 받은 값은 `sessionHub/providers.json` 에 남겨 다시 켜도 보입니다.
 - Codex 모델: `codex debug models` 로 이 계정에서 쓸 수 있는 모델을 받아 새 세션 창과 대화 머리에서 고릅니다.
   Codex 설정(`~/.codex/config.toml`)의 모델을 이 계정에서 쓸 수 없으면 목록의 첫 모델을 기본으로 넘기고, 그 사실을 모델 고르기 옆에 알립니다.
