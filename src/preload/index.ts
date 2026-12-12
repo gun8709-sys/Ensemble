@@ -90,6 +90,7 @@ const bridge: IEnsembleBridge = {
 		copyText: text => ipcRenderer.send('native:copyText', text),
 		setTheme: theme => ipcRenderer.send('native:setTheme', theme),
 		restart: () => ipcRenderer.send('native:restart'),
+		setWindowControls: enabled => ipcRenderer.send('native:setWindowControls', enabled),
 		getStartup: () => ipcRenderer.invoke('native:getStartup'),
 		setStartup: change => ipcRenderer.invoke('native:setStartup', change),
 		fileUrl: path => `ensemble-file:///${encodeURI(path.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')}`,

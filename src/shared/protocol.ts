@@ -102,6 +102,8 @@ export interface INativeApi {
 	setTheme(theme: 'system' | 'light' | 'dark'): void;
 	/** 앱을 다시 시작한다 (받아 둔 패치를 쓰려고). */
 	restart(): void;
+	/** 창 단추(최소화·최대화·닫기)를 켜거나 막는다. 그림·영상을 크게 보는 동안 막는다. 옛 다리에는 없을 수 있다. */
+	setWindowControls?(enabled: boolean): void;
 	getStartup(): Promise<IStartupSettings>;
 	setStartup(change: { readonly autoStart?: boolean; readonly trayMode?: boolean }): Promise<IStartupSettings>;
 }

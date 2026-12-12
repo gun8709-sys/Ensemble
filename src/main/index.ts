@@ -408,6 +408,33 @@ function start(): void {
 		engineRestarts = 0;
 	}
 
+	/** 창 단추(최소화·최대화·닫기)를 막은 창. 그림·영상을 크게 볼 때 그 위에 떠 있는 창 단추가 잘못 눌리지 않게 한다. */
+	const lockedControls = new WeakSet<BrowserWindow>();
+
+	function titleBarOverlay(window: BrowserWindow): Electron.TitleBarOverlayOptions {
+		const dark = nativeTheme.shouldUseDarkColors;
+		// 막은 동안은 단추 그림을 투명하게 해 숨긴다. 최소화·최대화 자리는 누르기가 화면으로 가지만,
+		// 닫기 자리(오른쪽 끝 46×36)는 막혀도 누르기를 먹으므로 그림 보기 창은 그 자리를 비워 둔다.
+		const symbolColor = lockedControls.has(window) ? '#00000000' : dark ? '#d4d4d8' : '#3f3f46';
+		return { color: '#00000000', symbolColor, height: 36 };
+	}
+
+	/** 창 단추를 켜거나 막는다. 막아도 앱을 끝내거나 다시 시작할 때는 풀린다 (before-quit·화면 다시 읽기). */
+	function setWindowControls(window: BrowserWindow, enabled: boolean): void {
+		if (window.isDestroyed() || enabled === !lockedControls.has(window)) {
+			return;
+		}
+		if (enabled) {
+			lockedControls.delete(window);
+		} else {
+			lockedControls.add(window);
+		}
+		window.setMinimizable(enabled);
+		window.setMaximizable(enabled);
+		window.setClosable(enabled);
+		window.setTitleBarOverlay(titleBarOverlay(window));
+	}
+
 	function createWindow(place?: { bounds: Electron.Rectangle; show: boolean }): BrowserWindow {
 		windowCode = code;
 		const window = new BrowserWindow({
@@ -430,6 +457,12 @@ function start(): void {
 				additionalArguments: [`--ensemble-version=${code.version}`],
 			},
 		});
+		// 화면을 다시 읽거나 화면이 죽으면 그림 보기도 사라지므로 창 단추를 되살린다.
+		window.webContents.on('did-start-loading', () => setWindowControls(window, true));
+		window.webContents.on('did-navigate', () => setWindowControls(window, true));
+		window.webContents.on('render-process-gone', () => setWindowControls(window, true));
+		// 화면이 멈추면 그림 보기를 닫을 수 없으니 창 단추를 되살려 창을 끌 수 있게 한다.
+		window.on('unresponsive', () => setWindowControls(window, true));
 		window.once('ready-to-show', () => {
 			if (place ? place.show : !startHidden) {
 				window.show();
@@ -601,6 +634,12 @@ function start(): void {
 			}
 		});
 		ipcMain.on('native:restart', () => relaunch());
+		ipcMain.on('native:setWindowControls', (event, enabled: unknown) => {
+			const window = BrowserWindow.fromWebContents(event.sender);
+			if (window && !window.isDestroyed()) {
+				setWindowControls(window, enabled !== false);
+			}
+		});
 		ipcMain.on('native:notify', (_event, title: string, body: string) => {
 			if (!Notification.isSupported()) {
 				return;
@@ -630,6 +669,10 @@ function start(): void {
 
 	app.on('before-quit', event => {
 		exiting = true;
+		// 닫기를 막아 둔 창은 끝낼 때 닫히지 않으므로 먼저 푼다.
+		for (const window of BrowserWindow.getAllWindows()) {
+			setWindowControls(window, true);
+		}
 		if (!engine) {
 			return;
 		}
@@ -666,7 +709,7 @@ function start(): void {
 		updateTray();
 		nativeTheme.on('updated', () => {
 			if (mainWindow && !mainWindow.isDestroyed()) {
-				mainWindow.setTitleBarOverlay({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#d4d4d8' : '#3f3f46', height: 36 });
+				mainWindow.setTitleBarOverlay(titleBarOverlay(mainWindow));
 			}
 		});
 	});

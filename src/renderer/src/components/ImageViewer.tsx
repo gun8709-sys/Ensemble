@@ -100,6 +100,12 @@ function Viewer({ images, index }: IViewerState) {
 		}
 	}, [natural, fitZoom]);
 
+	// 보는 동안 창 단추(최소화·최대화·닫기)를 막는다. 그 단추는 늘 맨 위에 떠 있어 보기 창 단추와 헷갈려 눌린다.
+	useEffect(() => {
+		native?.setWindowControls?.(false);
+		return () => native?.setWindowControls?.(true);
+	}, []);
+
 	const go = useCallback((step: number) => {
 		if (images.length > 1) {
 			set({ images, index: (index + step + images.length) % images.length });
@@ -218,8 +224,8 @@ function Viewer({ images, index }: IViewerState) {
 			exit={{ opacity: 0 }}
 			transition={{ duration: 0.16, ease: EASE }}
 		>
-			{/* 오른쪽 위 150px 은 창 단추(최소화·최대화·닫기) 자리라 늘 그 위에 떠 있다. 단추를 그 왼쪽에 두고, 윗줄은 창 끌기 띠로 쓴다. */}
-			<div className={`drag flex h-12 shrink-0 items-center gap-2 pl-4 ${native ? 'pr-[154px]' : 'pr-4'} [&_button]:text-white/75 [&_button:hover]:bg-white/10 [&_button:hover]:text-white`}>
+			{/* 보는 동안 창 단추(최소화·최대화·닫기)는 막고 숨긴다. 막힌 닫기 자리(오른쪽 끝 46px)만 비우고 단추를 오른쪽 위에 둔다. 윗줄 빈 곳은 창 끌기 띠다. */}
+			<div className={`drag flex h-12 shrink-0 items-center gap-2 pl-4 ${native?.setWindowControls ? 'pr-[52px]' : native ? 'pr-[154px]' : 'pr-4'} [&_button]:text-white/75 [&_button:hover]:bg-white/10 [&_button:hover]:text-white`}>
 				<div className="min-w-0 flex-1 truncate text-[13px] text-white/85" title={image.path ?? name}>
 					{name}
 					{images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} / {images.length}</span>}
