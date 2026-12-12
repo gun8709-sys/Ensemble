@@ -353,7 +353,7 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 	const busy = session.state === 'busy';
 	const now = useNow(1000, busy);
 	return (
-		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-[150px]">
+		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-4">
 			<StateDot state={session.state} questions={session.pendingQuestions} />
 			<KindGlyph kind={session.kind} size={15} />
 			<button type="button" onDoubleClick={() => void renameSession(session)} className="min-w-0 truncate text-[14px] font-semibold">{session.name}</button>

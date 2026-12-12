@@ -72,7 +72,7 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 	const shown = tasks.filter(task => showRemoved || !task.removedFromBoard);
 	return (
 		<div className="flex min-w-0 flex-1 flex-col">
-			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-[150px]">
+			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-4">
 				<div className="flex items-center gap-2 text-[15px] font-semibold"><KanbanSquare size={17} className="text-accent" />AI일감</div>
 				<span className="text-[12px] text-faint">{shown.length}</span>
 				<div className="flex-1" />
@@ -326,7 +326,7 @@ function TaskDetail({ task }: { task: ITask }) {
 	const sessions = useStore(state => state.snapshot?.sessions);
 	return (
 		<motion.aside initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={{ duration: 0.26, ease: EASE }} className="flex w-[min(720px,55%)] shrink-0 flex-col border-l border-line bg-panel">
-			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 pr-[150px]">
+			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
 				<span className="font-mono text-[12px] text-muted">{task.issueKey}</span>
 				<div className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{task.title}</div>
 				<IconButton icon={X} label="닫기" onClick={() => navigate({ name: 'tasks' })} />

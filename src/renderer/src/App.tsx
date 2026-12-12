@@ -1,10 +1,11 @@
-// 앱 틀: 왼쪽 그림 단추 줄, 가운데 화면, 알림 띠와 대화상자.
+// 앱 틀: 왼쪽 그림 단추 줄, 맨 위 상태 띠(모든 화면에 고정), 가운데 화면, 알림 띠와 대화상자.
 
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Inbox, Info, KanbanSquare, LayoutGrid, MessagesSquare, Settings, TriangleAlert, Unplug } from 'lucide-react';
 import { useEffect } from 'react';
 import { Tip } from './components/Floating';
 import { PromptHost } from './components/Prompt';
+import { StatusBar } from './components/StatusBar';
 import { EASE } from './components/ui';
 import { LoginGuideDialog } from './components/Usage';
 import { connected, native } from './lib/engine';
@@ -228,20 +229,24 @@ export function App() {
 			<div className="app-backdrop" aria-hidden />
 			<div className="relative z-[1] flex h-full">
 				<Rail route={route} />
-				<main className="relative min-w-0 flex-1 overflow-hidden">
-					<AnimatePresence mode="wait" initial={false}>
-						<motion.div
-							key={route.name}
-							className="absolute inset-0"
-							initial={{ opacity: 0, y: 6 }}
-							animate={{ opacity: 1, y: 0 }}
-							exit={{ opacity: 0, y: -4, transition: { duration: 0.1 } }}
-							transition={{ duration: 0.2, ease: EASE }}
-						>
-							<Screen route={route} />
-						</motion.div>
-					</AnimatePresence>
-				</main>
+				<div className="flex min-w-0 flex-1 flex-col">
+					{/* 상태 띠는 화면을 바꿔도 그대로 위에 고정된다 */}
+					<StatusBar />
+					<main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+						<AnimatePresence mode="wait" initial={false}>
+							<motion.div
+								key={route.name}
+								className="absolute inset-0"
+								initial={{ opacity: 0, y: 6 }}
+								animate={{ opacity: 1, y: 0 }}
+								exit={{ opacity: 0, y: -4, transition: { duration: 0.1 } }}
+								transition={{ duration: 0.2, ease: EASE }}
+							>
+								<Screen route={route} />
+							</motion.div>
+						</AnimatePresence>
+					</main>
+				</div>
 			</div>
 			<Toasts />
 			<NewSessionDialog />
