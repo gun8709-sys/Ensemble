@@ -126,6 +126,27 @@ export interface ISessionHubSession {
 	readonly stalled?: boolean;
 	/** 사용 한도에 걸려 멈췄다. 이때(ms) 한도가 풀리면 하던 일을 알아서 이어서 한다. */
 	readonly limitResumeAt?: number;
+	/** 사용자가 리뷰어로 지정한 세션이면 그 역할. 늘 깨어 있고, 오래 쉬어도 정리되지 않으며, 지시 배정·도우미 대상이 아니다. */
+	readonly reviewer?: ISessionReviewer;
+}
+
+/**
+ * 리뷰어 지정. 앙상블이 세션 버스에 공지로 걸어 버스의 모든 세션이 알게 한다 (지정·바뀜·해제 때 메시지, 새로 시작하는 세션은 시작 안내문).
+ * 리뷰어 세션은 role 을 자기 일로 삼는다 (시스템 지시에 고정).
+ */
+export interface ISessionReviewer {
+	/** 리뷰어가 할 일 (사용자가 쓴 역할. 예: "코드 리뷰어: 정확성·회귀·시험 누락을 본다"). */
+	readonly role: string;
+	/** 리뷰를 받아야 하는 작업 (예: "코드를 고친 뒤 끝났다고 보고하거나 커밋하기 전"). 다른 세션들이 받는 공지에 들어간다. */
+	readonly scope: string;
+	/** 지정한 때 (ms). */
+	readonly since: number;
+}
+
+/** 리뷰어 지정·고치기 (updateSession). null 이면 해제. */
+export interface IReviewerOptions {
+	readonly role: string;
+	readonly scope: string;
 }
 
 /** 멈춘 일을 깨운 결과. */
@@ -343,6 +364,8 @@ export interface IUpdateSessionOptions {
 	readonly keepAwake?: boolean;
 	readonly hidden?: boolean;
 	readonly issueKey?: string | null;
+	/** 리뷰어로 지정하거나 역할·대상 작업을 고친다. null 이면 리뷰어 지정을 푼다. */
+	readonly reviewer?: IReviewerOptions | null;
 }
 
 export interface ISessionPlacement {

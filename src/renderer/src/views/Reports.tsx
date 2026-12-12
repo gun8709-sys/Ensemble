@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertOctagon, ArrowUpRight, Bot, CheckCircle2, ChevronDown, FileText, Film, Image as ImageIcon, Inbox, MessageCircleQuestion, Megaphone, Music, Reply } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ISessionReport } from '@core/sessionHub';
 import { Tip } from '../components/Floating';
 import { Markdown } from '../components/Markdown';
@@ -68,20 +68,26 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 	};
 	// 길어서 접히는 보고만 펼치기·접기를 한다.
 	const foldable = Boolean(report.long || report.text.length > 260);
-	// 글을 끌어 고르는 중에 누른 것은 펼치기·접기로 보지 않는다(복사하려고 고른 글이 풀리지 않게).
-	const selecting = () => Boolean(window.getSelection()?.toString());
+	// 누른 채 끌어서(글 고르기) 뗀 것은 펼치기·접기로 보지 않는다. 다른 카드에 남은 선택과는 상관없이 이 누름의 움직임만 본다.
+	const pressAt = useRef<{ x: number; y: number } | undefined>(undefined);
+	const onPress = (event: React.PointerEvent) => { pressAt.current = { x: event.clientX, y: event.clientY }; };
+	const dragged = (event: React.MouseEvent) => {
+		const start = pressAt.current;
+		pressAt.current = undefined;
+		return Boolean(start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4);
+	};
+	const onFoldClick = (event: React.MouseEvent) => { if (!dragged(event)) { void toggle(); } };
 	return (
 		<motion.div layout="position" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.24, ease: EASE }} className={cx('group rounded-xl border px-3 py-2.5 transition-colors', open ? 'border-accent/40 bg-panel' : 'border-line bg-panel/50 hover:bg-panel')}>
-			{/* 제목 줄: 길게 접히는 보고는 눌러 펼치고 접는다. 대화는 오른쪽 화살표로 연다. */}
+			{/* 제목 줄: 길게 접히는 보고는 눌러 펼치고 접는다. 세션 이름과 오른쪽 화살표는 대화를 연다. */}
 			<div
 				className={cx('flex items-center gap-1.5 text-[11.5px]', foldable && 'cursor-pointer')}
-				onClick={foldable ? () => { if (!selecting()) { void toggle(); } } : undefined}
+				onPointerDown={foldable ? onPress : undefined}
+				onClick={foldable ? onFoldClick : undefined}
 			>
 				<Icon size={13} className={cx('shrink-0', kind.color)} />
 				{report.sessionName ? (
-					foldable
-						? <span className="truncate font-semibold text-fg">{report.sessionName}</span>
-						: <button type="button" onClick={() => report.sessionId && openChat(report.sessionId)} className="truncate font-semibold text-fg hover:text-accent">{report.sessionName}</button>
+					<button type="button" onClick={event => { event.stopPropagation(); if (report.sessionId) { openChat(report.sessionId); } }} className="truncate font-semibold text-fg hover:text-accent">{report.sessionName}</button>
 				) : (
 					<span className="font-semibold">{kind.label}</span>
 				)}
@@ -106,7 +112,8 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 			{/* 본문: 접혀 있을 때만 눌러 펼친다. 펼친 뒤에는 눌러도 접히지 않아 글을 골라 복사할 수 있다. */}
 			<div
 				className={cx('mt-1 text-[12.5px]', open ? 'selectable cursor-text' : foldable && 'cursor-pointer', !open && (dense ? 'line-clamp-3' : 'line-clamp-6'))}
-				onClick={foldable && !open ? () => { if (!selecting()) { void toggle(); } } : undefined}
+				onPointerDown={foldable && !open ? onPress : undefined}
+				onClick={foldable && !open ? onFoldClick : undefined}
 			>
 				<Markdown text={open && body !== undefined ? body : report.text} />
 			</div>

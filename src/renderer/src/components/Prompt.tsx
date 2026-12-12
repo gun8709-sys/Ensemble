@@ -2,6 +2,7 @@
 
 import { AlertTriangle, Pencil } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ReviewerDialogHost } from './ReviewerDialog';
 import { Dialog } from './ui';
 
 type Request =
@@ -70,6 +71,9 @@ export function PromptHost() {
 	};
 
 	return (
+		<>
+		{/* 리뷰어 지정 창도 여기서 함께 띄운다 (앱 어디서든 openReviewerDialog 로 연다) */}
+		<ReviewerDialogHost />
 		<Dialog open={!!request} onClose={() => close()} title={request?.title ?? ''} icon={request?.kind === 'confirm' && request.danger ? AlertTriangle : Pencil} width="max-w-md">
 			{request?.kind === 'text' && (
 				<form onSubmit={event => { event.preventDefault(); close(value.trim()); }} className="space-y-3">
@@ -99,5 +103,6 @@ export function PromptHost() {
 				</div>
 			)}
 		</Dialog>
+		</>
 	);
 }

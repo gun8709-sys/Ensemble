@@ -24,6 +24,8 @@ export interface IBusMessage {
 	readonly toName: string;
 	readonly text: string;
 	readonly replyTo: string | null;
+	/** 버스 공지가 보낸 메시지면 { notice: 공지 ID, version }. */
+	readonly meta?: Record<string, unknown>;
 }
 
 export interface IBusSessionInfo {

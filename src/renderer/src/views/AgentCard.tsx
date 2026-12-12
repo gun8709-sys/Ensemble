@@ -3,13 +3,14 @@
 import { motion } from 'motion/react';
 import {
 	AlarmClock, ArrowUpRight, Check, CheckCircle2, Circle, Clock, Eye, EyeOff, FolderOpen, Hourglass, Loader2, MessageCircle, MessageCircleQuestion, MessageSquarePlus,
-	Moon, MoreHorizontal, Pencil, Pin, PinOff, Send, Square, Sun, Trash2, XCircle, Zap,
+	Moon, MoreHorizontal, Pencil, Pin, PinOff, Send, ShieldCheck, ShieldOff, Square, Sun, Trash2, XCircle, Zap,
 } from 'lucide-react';
 import { memo, useState } from 'react';
 import type { ISessionHubSession } from '@core/sessionHub';
 import { describeWork } from '@core/sessionWork';
 import { Menu, Tip } from '../components/Floating';
 import { confirmWithOption, type IConfirmOption, promptText } from '../components/Prompt';
+import { clearReviewer, openReviewerDialog } from '../components/ReviewerDialog';
 import { Markdown } from '../components/Markdown';
 import { Bar, Chip, EASE, IconButton, KindGlyph, StateDot } from '../components/ui';
 import { ContextMeter } from '../components/Usage';
@@ -67,8 +68,13 @@ export function sessionMenu(session: ISessionHubSession) {
 			? { icon: Moon, label: '재우기 (프로세스 끄기)', onSelect: () => void attempt(hub.sleep(session.id)), disabled: session.state === 'busy' }
 			: { icon: Sun, label: '깨우기', onSelect: () => void attempt(hub.wake(session.id)) },
 		session.keepAwake
-			? { icon: PinOff, label: '늘 깨어 있기 끄기', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: false })) }
+			? { icon: PinOff, label: session.reviewer ? '늘 깨어 있기 끄기 (리뷰어는 늘 깨어 있음)' : '늘 깨어 있기 끄기', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: false })), disabled: !!session.reviewer }
 			: { icon: Pin, label: '늘 깨어 있기', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: true })) },
+		// 리뷰어: 사용자가 정한 역할만 하고 늘 깨어 있으며 정리되지 않는다. 세션 버스 공지로 모든 세션에 알린다
+		session.reviewer
+			? { icon: ShieldCheck, label: '리뷰어 역할 고치기', onSelect: () => openReviewerDialog(session) }
+			: { icon: ShieldCheck, label: '리뷰어로 지정…', onSelect: () => openReviewerDialog(session), disabled: !!session.helperOf || session.hidden },
+		...(session.reviewer ? [{ icon: ShieldOff, label: '리뷰어 지정 풀기', onSelect: () => void clearReviewer(session) }] : []),
 		session.hidden
 			? { icon: Eye, label: '관리창에 보이기', onSelect: () => void attempt(hub.updateSession(session.id, { hidden: false })) }
 			: { icon: EyeOff, label: '관리창에서 숨기기', onSelect: () => void attempt(hub.updateSession(session.id, { hidden: true })) },
@@ -171,7 +177,9 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 				<button type="button" onClick={() => openChat(session.id)} className="min-w-0 truncate text-left text-[13px] font-semibold hover:text-accent">
 					{session.name}
 				</button>
-				{session.keepAwake && <Tip label="늘 깨어 있음"><Pin size={11} className="shrink-0 text-faint" /></Tip>}
+				{session.reviewer
+					? <Tip label={<span className="whitespace-pre-line">{`리뷰어 · ${session.reviewer.role}\n리뷰 받을 작업: ${session.reviewer.scope}`}</span>}><span className="inline-flex shrink-0"><Chip tone="accent"><ShieldCheck size={11} />리뷰어</Chip></span></Tip>
+					: session.keepAwake && <Tip label="늘 깨어 있음"><Pin size={11} className="shrink-0 text-faint" /></Tip>}
 				{session.origin === 'helper' && <Chip tone="accent">도우미</Chip>}
 				{session.issueKey && <Chip>{session.issueKey}</Chip>}
 				<span className="flex-1" />

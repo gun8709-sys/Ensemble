@@ -18,7 +18,7 @@ import {
 import {
 	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
-	ISessionReport, ISessionReportDetail, ISessionUsage, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind,
+	ISessionReport, ISessionReportDetail, ISessionReviewer, ISessionUsage, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind,
 	SessionSetting, SessionState, TaskEventInit, TaskStatus,
 } from '../common/sessionHub.js';
 import { trustedMimeType } from '../common/attachmentTypes.js';
@@ -97,6 +97,11 @@ interface IStoredSession {
 	idleFinishedKey?: string;
 	/** 에이전트에게 아직 넘기지 못하고 줄 서 있던 메시지. 다시 켜도 차례대로 넘긴다. */
 	queued?: IQueuedMessage[];
+	/**
+	 * 사용자가 리뷰어로 지정한 세션이면 그 역할 (ISessionReviewer). 버스 공지 reviewer:<id> 로 다른 세션에 알린다.
+	 * prevKeepAwake·prevNameLocked: 지정하기 전 설정 — 풀 때 되돌린다.
+	 */
+	reviewer?: ISessionReviewer & { prevKeepAwake?: boolean; prevNameLocked?: boolean };
 }
 
 /** 에이전트에게 넘기려고 줄 세운 메시지. */
@@ -111,6 +116,8 @@ interface IStoredState {
 	sessions: IStoredSession[];
 	recentFolders: string[];
 	idleCleanupMs?: number;
+	/** 이 앙상블이 세션 버스에 건 리뷰어 공지의 세션 ID (내렸다고 확인할 때까지). 버스가 끊긴 동안 지운 리뷰어의 공지를 다시 붙을 때 내린다. */
+	reviewerNotices?: string[];
 }
 
 interface IPendingPermission {
@@ -334,6 +341,8 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private readonly runtimes = new Map<string, IRuntime>();
 	private groups: ISessionHubGroup[] = [];
 	private recentFolders: string[] = [];
+	/** 이 앙상블이 버스에 건 리뷰어 공지 (세션 ID). 내렸다고 확인하면 뺀다. */
+	private reviewerNotices = new Set<string>();
 	private readonly slashCommands = new Map<string, readonly string[]>();
 	private readonly ready: Promise<void>;
 	private readonly ownedPath: string;
@@ -425,6 +434,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			if (typeof stored.idleCleanupMs === 'number' && stored.idleCleanupMs >= 0) {
 				this.idleCleanupMs = stored.idleCleanupMs;
 			}
+			this.reviewerNotices = new Set((Array.isArray(stored.reviewerNotices) ? stored.reviewerNotices : []).filter(id => typeof id === 'string'));
 			const sessions = (Array.isArray(stored.sessions) ? stored.sessions : [])
 				.filter(session => session && typeof session.id === 'string')
 				.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
@@ -597,6 +607,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
+			reviewerNotices: this.reviewerNotices.size ? [...this.reviewerNotices] : undefined,
 		};
 		try {
 			this.writeStored(this.ownedPath, JSON.stringify(state, undefined, '\t'));
@@ -725,6 +736,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			helperOf: record.helperOf, helperTask: record.helperTask, origin: record.origin,
 			stalled: this.isStalled(runtime) || undefined,
 			limitResumeAt: record.limitStop ? this.limitResumeAt(record.limitStop) : undefined,
+			reviewer: record.reviewer ? { role: record.reviewer.role, scope: record.reviewer.scope, since: record.reviewer.since } : undefined,
 		};
 	}
 
@@ -1408,6 +1420,13 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		await this.ready;
 		const runtime = this.runtime(sessionId);
 		const record = runtime.record;
+		if (options.keepAwake === false && record.reviewer && options.reviewer === undefined) {
+			throw new Error('리뷰어로 지정한 세션은 늘 깨어 있습니다. 끄려면 먼저 리뷰어 지정을 푸세요.');
+		}
+		if (options.reviewer && record.hidden && options.hidden !== false) {
+			throw new Error('숨긴 세션은 리뷰어로 지정할 수 없습니다.');
+		}
+		const renamed = options.name !== undefined && !!options.name.trim() && options.name.trim() !== record.name;
 		let restart = false;
 		let saveNow = false;
 		if (options.name !== undefined && options.name.trim() && options.name.trim() !== record.name) {
@@ -1450,6 +1469,10 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			}
 		}
 		if (options.hidden !== undefined && options.hidden !== record.hidden) {
+			if (options.hidden && record.reviewer) {
+				// 숨긴 세션은 버스에서 빠져 리뷰 요청을 받지 못한다. 리뷰어 지정을 먼저 푼다
+				await this.setReviewer(runtime, null);
+			}
 			record.hidden = options.hidden;
 			if (record.hidden) {
 				runtime.process?.stop();
@@ -1463,6 +1486,13 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			} else {
 				this.scheduleIdle(runtime);
 			}
+		}
+		if (options.reviewer !== undefined) {
+			await this.setReviewer(runtime, options.reviewer);
+			saveNow = true;
+		} else if (renamed && record.reviewer) {
+			// 리뷰어 이름이 바뀌면 공지도 새 이름으로 (다른 세션들이 이름으로 찾을 수 있게)
+			this.publishReviewerNotice(runtime);
 		}
 		if (changedSettings.length && runtime.process) {
 			// 쉬는 중이면 프로세스를 새 설정으로 다시 띄운다. 일하는 중이면 되는 것만 바로 바꾸고 나머지는 차례 뒤로 미룬다.
@@ -1549,6 +1579,9 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		runtime.listener?.dispose();
 		runtime.process?.dispose();
 		this.runtimes.delete(sessionId);
+		if (runtime.record.reviewer) {
+			this.clearReviewerNotice(sessionId, `리뷰어 "${runtime.record.name}" 세션(ID ${sessionId})이 지워졌습니다. 이 리뷰어에게 리뷰를 요청하던 규칙은 더 따르지 않아도 됩니다.`);
+		}
 		if (this.bus?.connected) {
 			this.bus.request('unregister', { sessionId, forget: true }).catch(() => { /* 무시 */ });
 		}
@@ -1650,6 +1683,17 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (runtime.record.helperOf) {
 			const requester = this.runtimes.get(runtime.record.helperOf);
 			lines.push('', `이 세션은 "${requester?.record.name ?? '다른 세션'}" 세션의 도우미입니다. 맡은 일만 하고, 끝나면 결과를 마지막 메시지에 빠짐없이 정리하세요 (짧게 쓰기의 예외). 앙상블이 그 글을 일을 맡긴 세션에 전합니다.`);
+		}
+		const reviewer = runtime.record.reviewer;
+		if (reviewer) {
+			lines.push(
+				'', '이 세션은 사용자가 지정한 리뷰어입니다. 아래 역할을 이 세션의 일로 삼습니다.',
+				`역할: ${reviewer.role}`,
+				`리뷰를 받아야 하는 작업: ${reviewer.scope}`,
+				'다른 세션들은 세션 버스 공지로 이 사실을 알고, 그 작업을 하면 session_send 로 이 세션에 리뷰를 요청합니다.',
+				'요청이 오면 역할대로 검토하고 요청한 세션에 session_send 로 결과를 답하세요 (리뷰 결과는 짧게 쓰기의 예외). 지적을 고친 뒤 다시 요청이 오면 재검토합니다.',
+				'요청이 없을 때는 기다립니다. 이 세션은 늘 깨어 있고, 오래 쉬어도 정리되지 않습니다.',
+			);
 		}
 		return lines.join('\n');
 	}
@@ -2379,10 +2423,13 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	 * 다른 세션이 보낸 글을 받는다. keepWork: 지금 하는 일을 새 지시로 바꾸지 않는다 (도우미 결과).
 	 * raw: 글을 그대로 넘긴다 (세션 메시지 머리말을 붙이지 않는다).
 	 */
-	private async receiveFromSession(to: IRuntime, from: { id: string; name: string }, text: string, options: { readonly keepWork?: boolean; readonly raw?: boolean; readonly journal?: boolean } = {}): Promise<void> {
+	private async receiveFromSession(to: IRuntime, from: { id: string; name: string }, text: string, options: { readonly keepWork?: boolean; readonly raw?: boolean; readonly journal?: boolean; readonly keepAwaiting?: boolean } = {}): Promise<void> {
 		await this.loadEntries(to);
 		await this.addEntry(to, { id: this.newEntryId(), ts: Date.now(), type: 'user', text, from });
-		to.record.awaitingPeerAt = undefined;
+		// keepAwaiting: 버스 공지처럼 기다리던 상대의 답이 아닌 글은 «답을 기다림» 을 풀지 않는다
+		if (!options.keepAwaiting) {
+			to.record.awaitingPeerAt = undefined;
+		}
 		if (!options.keepWork) {
 			this.newInstruction(to, `${from.name}의 요청: ${oneLine(text, 140)}`);
 			to.record.instructedBy = { id: from.id, name: from.name };
@@ -2413,8 +2460,147 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			this.bus.request('unregister', { sessionId: record.id }).catch(() => { /* 무시 */ });
 			return;
 		}
-		this.bus.request('register', { role: 'owner', sessionId: record.id, name: record.name, kind: record.kind, cwd: record.cwd, state: this.busState(runtime) })
+		// noticesInPrompt: 앙상블 세션은 깨어날 때 session-chat MCP 의 시작 안내문으로 버스 공지를 받는다 (등록만으로 메시지를 받아 깨어나지 않게)
+		this.bus.request('register', { role: 'owner', sessionId: record.id, name: record.name, kind: record.kind, cwd: record.cwd, state: this.busState(runtime), noticesInPrompt: true })
 			.catch(error => this.options.log(`버스 등록 실패: ${error}`));
+	}
+
+	// ---- 리뷰어 ----
+
+	/**
+	 * 리뷰어로 지정하거나(역할·대상 작업을 고치거나) 푼다.
+	 * 지정한 세션은 늘 깨어 있고(keepAwake), 하는 일에 맞춰 이름이 바뀌지 않으며, 오래 쉬어도 정리되지 않고, 지시 배정·도우미 대상에서 빠진다.
+	 * 역할은 그 세션의 시스템 지시에 고정되고(instructions), 지정·바뀜·해제는 그 세션에 메시지로 알린다.
+	 * 다른 세션들은 세션 버스 공지 reviewer:<id> 로 안다 (지정·바뀜·해제 때 메시지, 새로 시작하는 세션은 session-chat MCP 의 시작 안내문).
+	 */
+	private async setReviewer(runtime: IRuntime, options: { readonly role: string; readonly scope: string } | null): Promise<void> {
+		const record = runtime.record;
+		if (!options) {
+			if (!record.reviewer) {
+				return;
+			}
+			// 지정하기 전 설정으로 되돌린다 (늘 깨어 있기·하는 일에 맞춘 이름 바꾸기)
+			const previous = record.reviewer;
+			record.reviewer = undefined;
+			record.keepAwake = previous.prevKeepAwake ?? false;
+			record.nameLocked = previous.prevNameLocked;
+			if (!record.keepAwake) {
+				this.scheduleIdle(runtime);
+			}
+			this.clearReviewerNotice(record.id, `"${record.name}" 세션(ID ${record.id})의 리뷰어 지정이 풀렸습니다. 이 리뷰어에게 리뷰를 요청하던 규칙은 더 따르지 않아도 됩니다.`);
+			await this.tellSession(runtime, '[리뷰어 해제] 사용자가 이 세션의 리뷰어 지정을 풀었습니다. 이제 보통 세션입니다. 이 안내에는 한 줄로만 답하세요.');
+			return;
+		}
+		const role = options.role.trim().slice(0, 4000);
+		const scope = options.scope.trim().slice(0, 2000);
+		if (!role) {
+			throw new Error('리뷰어가 할 일(역할)을 적어 주세요.');
+		}
+		if (!scope) {
+			throw new Error('리뷰를 받아야 하는 작업을 적어 주세요.');
+		}
+		if (record.helperOf) {
+			throw new Error('도우미 세션은 리뷰어로 지정할 수 없습니다. 보통 세션을 고르거나 새 세션을 만들어 지정하세요.');
+		}
+		const first = !record.reviewer;
+		if (!first && record.reviewer!.role === role && record.reviewer!.scope === scope) {
+			return;
+		}
+		record.reviewer = {
+			role, scope, since: record.reviewer?.since ?? Date.now(),
+			prevKeepAwake: first ? record.keepAwake : record.reviewer!.prevKeepAwake,
+			prevNameLocked: first ? record.nameLocked : record.reviewer!.prevNameLocked,
+		};
+		// 하는 일에 맞춰 이름이 바뀌면 공지가 자꾸 바뀐다. 리뷰어 이름은 사용자가 바꿀 때만 바뀐다
+		record.nameLocked = true;
+		if (!record.keepAwake) {
+			record.keepAwake = true;
+			this.clearIdleTimer(runtime);
+		}
+		this.publishReviewerNotice(runtime);
+		await this.tellSession(runtime, [
+			`[리뷰어 ${first ? '지정' : '역할 바뀜'}] 사용자가 이 세션을 리뷰어로 정했습니다.`,
+			`역할: ${role}`,
+			`리뷰를 받아야 하는 작업: ${scope}`,
+			'세션 버스에 공지로 걸려 다른 세션들이 압니다. 그 작업을 한 세션은 끝났다고 보고하거나 커밋하기 전에 session_send 로 이 세션에 리뷰를 요청합니다.',
+			'요청이 오면 역할대로 검토하고, 요청한 세션에 session_send 로 결과를 답하세요. 지적을 고친 뒤 다시 요청이 오면 재검토합니다.',
+			'이 세션은 늘 깨어 있고 오래 쉬어도 정리되지 않으며, 지시 배정·도우미 대상에서 빠집니다. 이 안내에는 한 줄로만 답하고 요청을 기다리세요.',
+		].join('\n'));
+	}
+
+	/** 앙상블이 세션에 직접 보내는 안내 (사용자 지시처럼 대화에 남고, 쉬고 있으면 깨워서 전한다). */
+	private async tellSession(runtime: IRuntime, text: string): Promise<void> {
+		await this.loadEntries(runtime);
+		await this.addEntry(runtime, { id: this.newEntryId(), ts: Date.now(), type: 'user', text, broadcast: true });
+		await this.deliver(runtime, text, []).catch(error => this.notice(runtime, 'error', (error as Error).message));
+	}
+
+	/** 다른 세션들이 받는 리뷰어 공지. 같은 내용으로 다시 걸면 버스가 다시 보내지 않는다. */
+	private reviewerNotice(record: IStoredSession): { title: string; text: string } | undefined {
+		const reviewer = record.reviewer;
+		if (!reviewer) {
+			return undefined;
+		}
+		return {
+			title: `리뷰어 — ${record.name}`,
+			text: [
+				`사용자가 "${record.name}" 세션(ID ${record.id})을 리뷰어로 정했습니다.`,
+				`리뷰를 받아야 하는 작업: ${reviewer.scope}`,
+				`이 작업을 했으면 끝났다고 보고하거나 커밋하기 전에 session_send 로 이 리뷰어(to="${record.id}")에게 리뷰를 요청하세요.`,
+				'요청에는 ① 작업 폴더 절대 경로(git 이면 브랜치·기준 커밋, 아니면 고친 파일 목록) ② 바꾼 내용과 의도 한두 줄 ③ 특히 봐 줬으면 하는 부분을 적습니다.',
+				'리뷰 결과는 같은 버스로 답장이 옵니다. 지적을 고친 뒤 다시 요청하면 재검토합니다.',
+				`리뷰어의 역할: ${reviewer.role}`,
+			].join('\n'),
+		};
+	}
+
+	private publishReviewerNotice(runtime: IRuntime): void {
+		const record = runtime.record;
+		const notice = this.reviewerNotice(record);
+		if (!notice || record.hidden) {
+			return;
+		}
+		// 건 공지는 내렸다고 확인할 때까지 기억한다 (버스가 끊긴 동안 리뷰어를 지워도 다시 붙을 때 내린다)
+		if (!this.reviewerNotices.has(record.id)) {
+			this.reviewerNotices.add(record.id);
+			this.changed(true);
+		}
+		if (!this.bus?.connected) {
+			return; // 버스가 없으면 붙을 때 syncReviewerNotices 가 다시 건다
+		}
+		this.bus.request('notice', { noticeId: `reviewer:${record.id}`, title: notice.title, text: notice.text, from: record.id, exclude: [record.id] })
+			.catch(error => this.options.log(`리뷰어 공지 실패 (세션 버스가 옛 판이면 버스를 다시 시작하세요): ${error}`));
+	}
+
+	private clearReviewerNotice(sessionId: string, text?: string): void {
+		if (!this.bus?.connected) {
+			return; // reviewerNotices 에 남아 있어 다시 붙을 때 내린다
+		}
+		this.bus.request('noticeClear', { noticeId: `reviewer:${sessionId}`, text })
+			.then(() => {
+				if (this.reviewerNotices.delete(sessionId)) {
+					this.changed(true);
+				}
+			}, () => { /* 옛 데몬: 공지 기능 없음 */ });
+	}
+
+	/**
+	 * 버스에 붙을 때: 이 앙상블의 리뷰어 공지를 다시 걸고(같은 내용이면 아무에게도 다시 가지 않는다),
+	 * 이 앙상블이 걸었는데 지금은 리뷰어가 아닌(풀렸거나 지워졌거나 숨긴) 공지를 내린다. 다른 앱이 건 공지는 건드리지 않는다.
+	 */
+	private syncReviewerNotices(): void {
+		for (const runtime of this.runtimes.values()) {
+			if (runtime.record.reviewer && !runtime.record.hidden) {
+				this.publishReviewerNotice(runtime);
+			}
+		}
+		for (const sessionId of [...this.reviewerNotices]) {
+			const runtime = this.runtimes.get(sessionId);
+			if (!runtime?.record.reviewer || runtime.record.hidden) {
+				const name = runtime?.record.name;
+				this.clearReviewerNotice(sessionId, name ? `"${name}" 세션의 리뷰어 지정이 풀렸습니다. 이 리뷰어에게 리뷰를 요청하던 규칙은 더 따르지 않아도 됩니다.` : `리뷰어 세션(ID ${sessionId})이 지워졌습니다. 이 리뷰어에게 리뷰를 요청하던 규칙은 더 따르지 않아도 됩니다.`);
+			}
+		}
 	}
 
 	private async attachBus(autoStart: boolean): Promise<void> {
@@ -2440,6 +2626,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			for (const runtime of this.runtimes.values()) {
 				this.syncBusSession(runtime);
 			}
+			this.syncReviewerNotices();
 			this.onBusSessions(sessions);
 		} catch (error) {
 			bus.dispose();
@@ -2466,6 +2653,18 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private onBusMessage(message: IBusMessage): void {
 		const runtime = this.runtimes.get(message.to);
 		if (!runtime) {
+			return;
+		}
+		// 버스 공지(리뷰어 지정 등)
+		if (typeof message.meta?.['notice'] === 'string') {
+			// 쉬는 세션은 깨우지 않는다 — 깨어날 때 session-chat MCP 의 시작 안내문으로 받는다
+			if (!runtime.process?.alive) {
+				return;
+			}
+			// 깨어 있는 세션: 새 지시가 아니다 — 하던 일·일감 기록·답 기다림(awaitingPeerAt)을 그대로 두고, 답장하지 말라고 감싸서 전한다
+			const text = `[세션 버스 공지 — 답장하지 않아도 됩니다] 사용자가 정한 규칙입니다. 앞으로 따르고, 하던 일이 있으면 그대로 이어서 하세요.\n\n${message.text}`;
+			this.receiveFromSession(runtime, { id: message.from.id, name: '세션 버스 공지' }, text, { keepWork: true, raw: true, journal: false, keepAwaiting: true })
+				.catch(error => this.options.log(`버스 공지 처리 실패: ${error}`));
 			return;
 		}
 		// 다른 세션이 버스로 보낸 메시지: 쉬고 있어도 같은 대화에서 깨어나 이어 간다.
@@ -2739,7 +2938,8 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	// ---- 알아서 맡기기 ----
 
 	private dispatchCandidates(): IDispatchCandidate[] {
-		return [...this.runtimes.values()].map(runtime => {
+		// 리뷰어는 지시 배정·오래 쉰 세션 정리 대상이 아니다 (사용자가 정한 역할만 한다)
+		return [...this.runtimes.values()].filter(runtime => !runtime.record.reviewer).map(runtime => {
 			const record = runtime.record;
 			return {
 				id: record.id, name: record.name, kind: record.kind, baseName: record.baseName, issueKey: record.issueKey, state: runtime.state,
@@ -2989,7 +3189,8 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 	/** 도우미로 쓸 수 있는지 볼 세션들. */
 	private helperCandidates() {
-		return [...this.runtimes.values()].map(runtime => {
+		// 리뷰어는 도우미로 쓰지 않는다 (리뷰 요청을 기다리는 세션)
+		return [...this.runtimes.values()].filter(runtime => !runtime.record.reviewer).map(runtime => {
 			const record = runtime.record;
 			return {
 				id: record.id, kind: record.kind, cwd: record.cwd, state: runtime.state, hidden: record.hidden,
