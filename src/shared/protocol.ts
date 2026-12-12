@@ -10,7 +10,7 @@ export const HUB_METHODS = [
 	'createGroup', 'renameGroup', 'deleteGroup', 'reorderGroups',
 	'sendMessage', 'interrupt', 'wake', 'sleep', 'answerQuestion', 'sendBetweenSessions',
 	'startBus', 'stopBus',
-	'getTasks', 'getTaskEvents', 'recordTaskEvent', 'setTaskStatus', 'removeTaskFromBoard', 'deleteTask', 'resumeStalled',
+	'getTasks', 'getTaskEvents', 'recordTaskEvent', 'setTaskStatus', 'removeTaskFromBoard', 'deleteTask', 'finishTask', 'resumeStalled',
 	'getProviders', 'refreshProviders',
 	'getReports', 'getReport', 'getPendingQuestions',
 	'broadcast', 'planDispatch', 'dispatch', 'setIdleCleanup', 'hurry', 'askNow',

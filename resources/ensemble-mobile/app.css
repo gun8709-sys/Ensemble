@@ -4427,6 +4427,12 @@ a.agent-main:active {
 	font-weight: 600;
 }
 
+/* 끝 카드의 완료까지 하기 (진행 중인 일감) */
+.tf-report.tf-finish {
+	border-color: var(--accent);
+	font-weight: 600;
+}
+
 .tf-report svg {
 	flex: none;
 	width: 15px;

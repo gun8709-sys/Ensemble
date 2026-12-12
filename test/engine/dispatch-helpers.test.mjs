@@ -580,6 +580,12 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		await agent.reply('리뷰어를 맡았습니다.');
 		await untilSettled(hub.core, session.id);
 
+		// 일감 완료까지 하기: 고를 일감이 없거나 모르는 일감이면 까닭과 함께 거절한다
+		assert.equal((await api('/api/finish-task', { issueKey: ' ' })).status, 400);
+		const unknownTask = await api('/api/finish-task', { issueKey: 'AI-999' });
+		assert.equal(unknownTask.status, 400);
+		assert.match(unknownTask.json.error, /일감을 찾지 못했습니다/);
+
 		const refused = await api('/api/dispatch', { text: '로그인 화면 고쳐 줘', sessionId: session.id });
 		assert.equal(refused.status, 400);
 		assert.match(refused.json.error, /리뷰어라 리뷰 말고 다른 일은 맡길 수 없습니다/);

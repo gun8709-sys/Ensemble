@@ -1,0 +1,95 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// 일감 화면의 «완료까지 하기»: 멈춘 일감을 그 일감을 하던 세션에 끝까지 하라고 시킨다.
+// 든 세션이 있으면 그 세션에, 모두 떠났으면 마지막으로 일한 세션을 일감으로 되돌려 보낸다. 그 세션이 다른 일을 하는 중이면 거절한다.
+
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { openHub, removeDir, until, untilSettled } from './helpers.mjs';
+
+const WORK_STATUS = 'mcp__session-chat__work_status';
+
+describe('일감 완료까지 하기', () => {
+
+	let hub;
+
+	before(async () => {
+		hub = await openHub();
+	});
+
+	after(async () => {
+		await hub.close();
+		await removeDir(hub.dir);
+	});
+
+	const sessionOf = async id => (await hub.core.getSnapshot()).sessions.find(session => session.id === id);
+	const taskOf = async key => (await hub.core.getTasks()).find(task => task.issueKey === key);
+
+	/** 세션에 일을 시키고 단계 하나를 남긴 채 차례를 끝낸다 (일감이 진행 중에 멈춘 모양). */
+	async function stalledTask(name, instruction) {
+		const session = await hub.core.createSession({ kind: 'claude', name });
+		await hub.core.sendMessage(session.id, instruction, []);
+		const agent = hub.agentFor(session.id);
+		agent.emit({ type: 'tool-start', id: `w${Math.random()}`, name: WORK_STATUS, title: '작업 알림', rawInput: { task: instruction, steps: [{ text: '고치기', status: 'done' }, { text: '커밋', status: 'active' }] } });
+		const key = await until(async () => (await sessionOf(session.id))?.issueKey, '일감 생김');
+		await agent.reply('고쳤습니다. 커밋은 리뷰 뒤에 하겠습니다.');
+		await untilSettled(hub.core, session.id);
+		return { session, agent, key };
+	}
+
+	test('든 세션에 남은 일을 끝내고 완료로 기록하라고 보낸다', async () => {
+		const { session, agent, key } = await stalledTask('로그인', '로그인 토큰 만료 버그 고쳐줘');
+		assert.equal((await taskOf(key)).status, 'doing');
+		const before = agent.sent.length;
+		const result = await hub.core.finishTask(key);
+		assert.deepEqual(result, { sessionId: session.id, sessionName: (await sessionOf(session.id)).name });
+		await until(() => agent.sent.length > before, '완료 요청 전달');
+		const sent = agent.sent.at(-1).text;
+		assert.match(sent, new RegExp(`^\\[${key} 완료 요청\\] 사용자가 일감 ${key}`));
+		assert.match(sent, /% 에서 멈춰 있습니다/);
+		assert.match(sent, /완료\(--status done\)로 기록하세요/);
+		const history = await hub.core.getHistory(session.id);
+		assert.equal(history.at(-1).broadcast, true, '열린 질문의 답으로 보지 않게 관리창 지시로 남는다');
+		const events = await hub.core.getTaskEvents(key);
+		assert.ok(events.some(event => event.kind === 'message' && event.actor === 'user' && event.summary.startsWith(`[${key} 완료 요청]`)), '일감 흐름에 사용자 지시로 남는다');
+		await agent.reply('커밋까지 마쳤습니다.');
+		await untilSettled(hub.core, session.id);
+
+		await hub.core.setTaskStatus(key, 'done');
+		await assert.rejects(hub.core.finishTask(key), /이미 완료되었습니다/);
+		await assert.rejects(hub.core.finishTask('AI-999'), /일감을 찾지 못했습니다/);
+	});
+
+	test('모두 떠난 일감은 마지막 세션을 되돌려 보내고, 그 세션이 다른 일을 하는 중이면 거절한다', async () => {
+		const first = await stalledTask('결제', '결제 오류 고쳐줘');
+		const second = await stalledTask('알림', '알림이 두 번 오는 버그 고쳐줘');
+		// 결제 세션이 알림 일감으로 옮겨 가 결제 일감은 든 세션이 없다
+		await hub.core.sendMessage(first.session.id, `${second.key} 도 같이 봐줘`, []);
+		await until(async () => (await sessionOf(first.session.id)).issueKey === second.key, '다른 일감으로 옮김');
+		await first.agent.reply('같이 보겠습니다.');
+		await untilSettled(hub.core, first.session.id);
+		await assert.rejects(hub.core.finishTask(first.key), new RegExp(`다른 일\\(${second.key}\\)을 하고 있어 맡기지 않았습니다`));
+
+		// 옮겨 간 일감이 끝나면 결제 세션을 결제 일감으로 되돌려 보낸다
+		await hub.core.setTaskStatus(second.key, 'done');
+		const before = first.agent.sent.length;
+		const result = await hub.core.finishTask(first.key);
+		assert.equal(result.sessionId, first.session.id);
+		assert.equal((await sessionOf(first.session.id)).issueKey, first.key, '일감으로 되돌아온다');
+		await until(() => first.agent.sent.length > before, '완료 요청 전달');
+		assert.match(first.agent.sent.at(-1).text, new RegExp(`^\\[${first.key} 완료 요청\\]`));
+		await first.agent.reply('결제 일감을 마저 끝냈습니다.');
+		await untilSettled(hub.core, first.session.id);
+	});
+
+	test('숨긴 세션에는 보내지 않는다', async () => {
+		const { session, agent, key } = await stalledTask('숨길 세션', '설정 화면 글자 크기 고쳐줘');
+		await hub.core.updateSession(session.id, { hidden: true });
+		const before = agent.sent.length;
+		await assert.rejects(hub.core.finishTask(key), /일감을 하던 세션이 숨겨져 있습니다/);
+		assert.equal(agent.sent.length, before, '숨긴 세션은 깨우지 않는다');
+	});
+});

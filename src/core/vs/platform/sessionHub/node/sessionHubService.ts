@@ -2931,6 +2931,63 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		await this.journal.setStatus(issueKey, status);
 	}
 
+	/**
+	 * 멈춘 일감을 완료까지 하라고 시킨다 (일감 화면의 «완료까지 하기»).
+	 * 받는 세션: 지금 이 일감을 든 세션 (도우미보다 맡은 세션, 그중 최근에 일한 세션). 든 세션이 없으면 이 일감에서 마지막으로 일한 세션을 일감으로 되돌린다.
+	 * 그 세션이 다른 일감을 하는 중이거나 리뷰어면 맡기지 않고 까닭을 알린다.
+	 */
+	async finishTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }> {
+		await this.ready;
+		await this.journal.ensureLoaded();
+		const key = issueKey.trim();
+		const status = key ? this.journal.statusOf(key) : undefined;
+		if (status === undefined) {
+			throw new Error(`${key || '그'} 일감을 찾지 못했습니다.`);
+		}
+		if (status === 'done') {
+			throw new Error(`${key} 일감은 이미 완료되었습니다.`);
+		}
+		const task = (await this.getTasks()).find(item => item.issueKey === key);
+		// 숨긴 세션은 사용자가 볼 수 없는 곳에서 일하게 되므로 고르지 않는다 (맡기기·이어 하기와 같다)
+		const holders = [...this.runtimes.values()].filter(runtime => runtime.record.issueKey === key);
+		let runtime = holders
+			.filter(candidate => !candidate.record.hidden)
+			.sort((a, b) => Number(!!a.record.helperOf) - Number(!!b.record.helperOf) || (b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
+		if (!runtime) {
+			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id));
+			const lastId = [...known].reverse().find(id => !this.runtimes.get(id)!.record.hidden);
+			if (!lastId) {
+				throw new Error(holders.length || known.length
+					? `${key} 일감을 하던 세션이 숨겨져 있습니다. 관리창에서 다시 보이게 한 뒤 누르세요.`
+					: `${key} 일감을 하던 세션이 남아 있지 않습니다. 새 세션에 이 일감을 이어 하라고 맡기세요.`);
+			}
+			runtime = this.runtime(lastId);
+			const refusal = this.reviewerRefusal(runtime);
+			if (refusal) {
+				throw new Error(refusal);
+			}
+			const other = runtime.record.issueKey;
+			if (runtime.state === 'busy' || (other && this.journal.statusOf(other) !== 'done')) {
+				throw new Error(`이 일감을 하던 "${runtime.record.name}" 세션이 지금 다른 일${other ? `(${other})` : ''}을 하고 있어 맡기지 않았습니다. 그 일이 끝난 뒤 다시 누르세요.`);
+			}
+		}
+		const title = task?.title ? ` 「${oneLine(task.title, 80)}」` : '';
+		const progress = task?.progress !== undefined ? ` 지금 ${task.progress}% 에서 멈춰 있습니다.` : '';
+		const text = [
+			`[${key} 완료 요청] 사용자가 일감 ${key}${title} 을(를) 완료까지 끝내 달라고 했습니다.${progress}`,
+			'- 남은 일(리뷰 받기·지적 반영·시험·커밋·패치·배포 등)을 마저 하세요. 다른 세션의 답이나 리뷰를 기다리던 중이면 그 세션에 다시 물어 이어 가세요.',
+			'- 사용자의 결정이 필요하면 질문으로 묻고, 막혀서 끝낼 수 없으면 무엇이 막혔는지 보고하세요.',
+			'- 다 끝나면 한 일을 보고하고, 이 일감을 완료(--status done)로 기록하세요.',
+		].join('\n');
+		// 열린 질문의 답으로 보지 않게 관리창 지시로 보낸다. 일감을 떠난 세션은 먼저 이 일감으로 되돌린다
+		if (runtime.record.issueKey !== key) {
+			this.adoptMentionedTask(runtime, text);
+		}
+		await this.submit(runtime, text, [], { broadcast: true });
+		this.addReport({ kind: 'instruction', text: `${key} 완료까지 하기${title}`, targets: [runtime.record.name] });
+		return { sessionId: runtime.record.id, sessionName: runtime.record.name };
+	}
+
 	removeTaskFromBoard(issueKey: string, removed: boolean): Promise<void> {
 		return this.journal.setRemoved(issueKey, removed);
 	}

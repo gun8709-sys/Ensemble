@@ -561,6 +561,8 @@ export interface ISessionHubService {
 	removeTaskFromBoard(issueKey: string, removed: boolean): Promise<void>;
 	/** 잘못 만들어진 일감을 지운다. 보드·목록에서 사라지고, 그 일감을 든 세션은 일감에서 풀린다. 지운 번호는 다시 쓰지 않는다. */
 	deleteTask(issueKey: string): Promise<void>;
+	/** 멈춘 일감을 완료까지 하라고 그 일감을 하던 세션에 시킨다. 받은 세션을 돌려준다. 맡길 세션이 없거나 다른 일을 하는 중이면 까닭과 함께 거절한다. */
+	finishTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }>;
 	/** 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류로 차례가 끝나지 못함)을 모두 깨워 하던 일을 이어서 하게 한다. */
 	resumeStalled(): Promise<IResumeStalledResult>;
 
