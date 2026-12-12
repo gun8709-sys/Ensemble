@@ -119,7 +119,10 @@ export function resolveCommand(name: string): Promise<string | undefined> {
 	return pending;
 }
 
-/** 에이전트에게 넘길 환경. 편집기 내부용 변수와 중첩 실행 표시는 뺀다. */
+/**
+ * 에이전트에게 넘길 환경. 편집기 내부용 변수와 중첩 실행 표시는 뺀다.
+ * 앙상블이 띄우는 Claude 는 스스로 업데이트하지 않는다 (DISABLE_AUTOUPDATER). 언제 올릴지는 앙상블이 정한다 (common/cliUpdate).
+ */
 export function createAgentEnvironment(extra: Record<string, string>): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
@@ -128,7 +131,7 @@ export function createAgentEnvironment(extra: Record<string, string>): NodeJS.Pr
 		}
 		env[key] = value;
 	}
-	return { ...env, ...extra };
+	return { ...env, DISABLE_AUTOUPDATER: '1', ...extra };
 }
 
 /** 실제로 띄울 프로그램과 인수. */
@@ -220,11 +223,22 @@ function spawnCli(launch: ICliLaunch, cwd: string, env: NodeJS.ProcessEnv): Chil
 	return spawn(launch.file, [...launch.args], { cwd, env, windowsHide: true, windowsVerbatimArguments: launch.viaCmd, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
-/** CLI 를 한 번 돌려 출력을 받는다 (로그인 확인 같은 짧은 명령용). */
-export async function runCliOnce(command: string, args: readonly string[], timeoutMs: number): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
+/**
+ * CLI 를 한 번 돌려 출력을 받는다 (로그인 확인 같은 짧은 명령용).
+ * envOverride 에서 값이 undefined 인 이름은 환경에서 뺀다 (예: 업데이트 명령에서 DISABLE_AUTOUPDATER).
+ */
+export async function runCliOnce(command: string, args: readonly string[], timeoutMs: number, envOverride?: Readonly<Record<string, string | undefined>>): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
 	const launch = await cliLaunch(command, args);
+	const env = createAgentEnvironment({});
+	for (const [key, value] of Object.entries(envOverride ?? {})) {
+		if (value === undefined) {
+			delete env[key];
+		} else {
+			env[key] = value;
+		}
+	}
 	return new Promise((resolve, reject) => {
-		const child = spawnCli(launch, os.homedir(), createAgentEnvironment({}));
+		const child = spawnCli(launch, os.homedir(), env);
 		let stdout = '';
 		let stderr = '';
 		child.stdout?.setEncoding('utf8');

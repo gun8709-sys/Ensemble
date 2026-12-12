@@ -35,6 +35,8 @@ import { IBusMessage, IBusSessionInfo, SessionHubBusClient } from './sessionHubB
 import { DurableAppender, writeFileDurable } from './durableFiles.js';
 import { TaskJournal } from './taskJournal.js';
 import { CODEX_UPDATE_COMMAND, CodexModelCatalog, codexEffortChoices, EFFORT_ORDER, codexModelChoices, codexModelLabel, codexModelNotice, defaultCodexModel, ICodexCatalog, loadCodexCatalog, looksUnsupportedModel, needsNewerCli, resolveCodexChoice } from './codexModels.js';
+import { CliUpdater } from './cliUpdater.js';
+import { ICliUpdatePolicy } from '../common/cliUpdate.js';
 import { limitResetFromText, looksLimited, looksLoggedOut, ProviderMonitor } from './providerStatus.js';
 import { agentRoom, IResourceSample, RESOURCE_CEILING, resourceLine } from '../common/resourceBudget.js';
 import { measureSystemResources } from './systemResources.js';
@@ -135,6 +137,8 @@ interface IStoredState {
 	folderSettings?: Partial<IFolderSettings>;
 	/** 이 앙상블이 세션 버스에 건 리뷰어 공지의 세션 ID (내렸다고 확인할 때까지). 버스가 끊긴 동안 지운 리뷰어의 공지를 다시 붙을 때 내린다. */
 	reviewerNotices?: string[];
+	/** Claude·Codex CLI 자동 업데이트 조건과 지난 결과 (CliUpdater). */
+	cliUpdates?: unknown;
 }
 
 interface IPendingPermission {
@@ -229,6 +233,8 @@ export interface ISessionHubCoreOptions {
 	readonly idleTimeoutMs: number;
 	/** 오래 쉰 세션을 찾아 정리하는 주기. 0 이면 스스로 돌지 않는다 (시험은 cleanupIdleSessions 를 직접 부른다). */
 	readonly cleanupCheckMs?: number;
+	/** Claude·Codex CLI 자동 업데이트 조건을 보는 주기. 없거나 0 이면 스스로 보지 않는다 (시험·시험 앙상블은 CLI 를 바꾸지 않게 끈다). */
+	readonly cliUpdateCheckMs?: number;
 	/** 사용 한도로 멈춘 세션의 한도가 풀렸는지 보는 주기. 기본 1분. 0 이면 스스로 돌지 않는다. */
 	readonly limitCheckMs?: number;
 	/** 한도가 풀리는 때에서 이만큼 더 기다린 뒤 이어서 한다. 기본 1분. */
@@ -415,6 +421,10 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private lastResources: { readonly at: number; readonly sample: IResourceSample } | undefined;
 	private pumpingHelpers = false;
 	private limitTimer: ReturnType<typeof setInterval> | undefined;
+	private cliUpdateTimer: ReturnType<typeof setInterval> | undefined;
+	private cliUpdateFirst: ReturnType<typeof setTimeout> | undefined;
+	/** Claude·Codex CLI 자동 업데이트 (조건: common/cliUpdate). */
+	private readonly cliUpdater: CliUpdater;
 
 	private readonly snapshotScheduler = this._register(new RunOnceScheduler(() => this._onDidChangeSnapshot.fire(this.snapshot()), 40));
 	private readonly saveScheduler = this._register(new RunOnceScheduler(() => this.saveNow(), 300));
@@ -435,6 +445,19 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		this.providers = this._register(new ProviderMonitor(options.dataDir, options.log));
 		this.onDidChangeProviders = this.providers.onDidChange;
 		this.codexModels = new CodexModelCatalog(options.codexModels ?? (options.checkProviders ? loadCodexCatalog : undefined));
+		this.cliUpdater = new CliUpdater({
+			log: options.log,
+			// 그 AI 로 일하는 세션(줄 선 메시지가 있는 세션 포함)이 있으면 올리지 않는다.
+			busy: kind => [...this.runtimes.values()].some(runtime => runtime.record.kind === kind && (runtime.state === 'busy' || runtime.queued.length > 0)),
+			changed: () => this.changed(),
+			auto: !!options.cliUpdateCheckMs,
+			// 새 Codex 의 모델 목록과 버전 안내를 바로 새로 받는다.
+			updated: kind => {
+				if (kind === SessionKind.Codex) {
+					void this.codexModels.ensure(true).then(() => this.changed(false), () => undefined);
+				}
+			},
+		});
 		this.ready = this.load();
 		if (options.checkProviders) {
 			this.providers.start();
@@ -478,6 +501,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				this.idleCleanupMs = stored.idleCleanupMs;
 			}
 			this.usageRouting = normalizeUsageRouting(stored.usageRouting);
+			this.cliUpdater.restore(stored.cliUpdates);
 			this.folderSettings = normalizeFolderSettings(stored.folderSettings);
 			this.reviewerNotices = new Set((Array.isArray(stored.reviewerNotices) ? stored.reviewerNotices : []).filter(id => typeof id === 'string'));
 			const sessions = (Array.isArray(stored.sessions) ? stored.sessions : [])
@@ -517,6 +541,13 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			this.cleanupTimer = setInterval(() => {
 				this.cleanupIdleSessions().catch(error => this.options.log(`쉬는 세션 정리 실패: ${error}`));
 			}, this.options.cleanupCheckMs);
+		}
+		if (this.options.cliUpdateCheckMs) {
+			// 켠 직후에는 세션을 깨우느라 바쁘니 조금 뒤부터 본다. 시계는 프로세스를 붙들지 않는다.
+			this.cliUpdateFirst = setTimeout(() => this.cliUpdater.tick(), 2 * 60_000);
+			this.cliUpdateFirst.unref?.();
+			this.cliUpdateTimer = setInterval(() => this.cliUpdater.tick(), this.options.cliUpdateCheckMs);
+			this.cliUpdateTimer.unref?.();
 		}
 		const limitCheckMs = this.options.limitCheckMs ?? 60_000;
 		if (limitCheckMs) {
@@ -609,6 +640,11 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (!this.runtimes.has(runtime.record.id) || runtime.record.kind === SessionKind.Codex || runtime.process?.alive || runtime.state === 'busy') {
 			return;
 		}
+		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
+			// CLI 를 바꾸는 중이다. 끝난 뒤 다시 깨운다.
+			void this.cliUpdater.whenIdle(runtime.record.kind).then(() => this.wakeQuietly(runtime));
+			return;
+		}
 		try {
 			this.ensureProcess(runtime);
 			this.setState(runtime, 'awake');
@@ -655,6 +691,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
 			reviewerNotices: this.reviewerNotices.size ? [...this.reviewerNotices] : undefined,
+			cliUpdates: this.cliUpdater.toStored(),
 		};
 		try {
 			this.writeStored(this.ownedPath, JSON.stringify(state, undefined, '\t'));
@@ -839,6 +876,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			idleCleanupMs: this.idleCleanupMs,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
+			cliUpdates: this.cliUpdater.states(),
 		};
 	}
 
@@ -2440,6 +2478,12 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 	/** 에이전트에게 메시지를 넘긴다. 쉬고 있으면 깨우고, Codex 가 작업 중이면 줄을 세운다. */
 	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
+		// 그 AI 의 CLI 파일을 바꾸는 중이면 끝난 뒤 띄운다 (바뀌는 중인 파일을 띄우지 않게). 기다리는 동안 대화에 알린다.
+		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
+			this.touch(runtime, 'CLI 업데이트가 끝나면 넘깁니다');
+			await this.notice(runtime, 'info', `${runtime.record.kind === SessionKind.Codex ? 'Codex' : 'Claude'} CLI 를 새 버전으로 바꾸는 중입니다. 끝나면 이 메시지를 넘깁니다.`);
+			await this.cliUpdater.whenIdle(runtime.record.kind);
+		}
 		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
 			runtime.queued.push({ text, attachments });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
@@ -2617,6 +2661,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (runtime.record.kind === SessionKind.Codex || runtime.process?.alive) {
 			return; // Codex 는 메시지를 보낼 때마다 프로세스가 뜬다.
 		}
+		await this.cliUpdater.whenIdle(runtime.record.kind);
 		try {
 			this.ensureProcess(runtime);
 			this.setState(runtime, 'awake');
@@ -3495,6 +3540,16 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		};
 	}
 
+	async setCliUpdatePolicy(kind: SessionKind, policy: ICliUpdatePolicy): Promise<void> {
+		await this.ready;
+		this.cliUpdater.setPolicy(kind, policy);
+	}
+
+	async updateCliNow(kind: SessionKind): Promise<void> {
+		await this.ready;
+		await this.cliUpdater.updateNow(kind);
+	}
+
 	async setIdleCleanup(ms: number): Promise<void> {
 		await this.ready;
 		this.idleCleanupMs = Number.isFinite(ms) && ms > 0 ? Math.max(60_000, Math.round(ms)) : 0;
@@ -4007,6 +4062,12 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		if (this.limitTimer) {
 			clearInterval(this.limitTimer);
+		}
+		if (this.cliUpdateTimer) {
+			clearInterval(this.cliUpdateTimer);
+		}
+		if (this.cliUpdateFirst) {
+			clearTimeout(this.cliUpdateFirst);
 		}
 		if (this.helperPump) {
 			clearInterval(this.helperPump);

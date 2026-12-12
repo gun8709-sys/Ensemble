@@ -37,6 +37,8 @@ const hub = new SessionHubCore({
 	// 시험 실행에서는 다른 앱과 같이 쓰는 세션 버스에 붙지 않을 수 있다.
 	autoAttachBus: process.env['ENSEMBLE_NO_BUS'] !== '1',
 	checkProviders: true,
+	// Claude·Codex CLI 자동 업데이트는 5분마다 조건을 본다. 시험 앙상블(ENSEMBLE_TRY)은 이 PC 의 CLI 를 바꾸지 않게 끈다.
+	cliUpdateCheckMs: process.env['ENSEMBLE_TRY'] === '1' ? 0 : 5 * 60 * 1000,
 	log,
 });
 

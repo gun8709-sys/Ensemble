@@ -5,6 +5,7 @@
 
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
+import { ICliUpdatePolicy } from './cliUpdate.js';
 import { IReportFile } from './reportFiles.js';
 import { DispatchRoute, IDispatchPlan, IFolderSettings, IUsageRouting } from './sessionDispatch.js';
 import { ISessionWork, IWorkStep } from './sessionWork.js';
@@ -198,6 +199,31 @@ export interface ISessionHubSnapshot {
 	readonly usageRouting: IUsageRouting;
 	/** 앙상블이 만드는 에이전트의 기본 폴더와 주제별 작업 폴더. */
 	readonly folderSettings: IFolderSettings;
+	/** Claude·Codex CLI 자동 업데이트 조건과 상태 (common/cliUpdate). */
+	readonly cliUpdates: readonly ICliUpdateState[];
+}
+
+/** CLI 하나(Claude 또는 Codex)의 자동 업데이트 조건과 지금 상태. */
+export interface ICliUpdateState {
+	readonly kind: SessionKind;
+	readonly label: string;
+	readonly policy: ICliUpdatePolicy;
+	/** 설치된 버전 (모르면 없음). */
+	readonly version?: string;
+	/** 마지막으로 확인한 최신 버전 (Codex 는 npm, Claude 는 업데이트 결과로 안다). */
+	readonly latest?: string;
+	/** 마지막으로 확인(또는 업데이트)한 때. */
+	readonly checkedAt?: number;
+	/** 마지막으로 실제로 올린 때. */
+	readonly updatedAt?: number;
+	/** 지금 확인·업데이트하는 중. */
+	readonly running: boolean;
+	/** 마지막 결과 한 줄 (예: "2.1.330 → 2.1.346 로 올림", "최신입니다"). */
+	readonly message?: string;
+	/** 마지막 결과가 실패였다. */
+	readonly failed?: boolean;
+	/** 아직 올리지 않고 기다리는 까닭 (예: 일하는 세션이 끝나면 올림). */
+	readonly waiting?: string;
 }
 
 // ---- 대화 기록 ----
@@ -597,6 +623,10 @@ export interface ISessionHubService {
 	dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments?: readonly ISessionAttachment[]): Promise<IDispatchResult>;
 	/** 쉰 지 이만큼 지난 세션을 정리한다. 0 이면 끈다. */
 	setIdleCleanup(ms: number): Promise<void>;
+	/** CLI 자동 업데이트 조건을 바꾼다. */
+	setCliUpdatePolicy(kind: SessionKind, policy: ICliUpdatePolicy): Promise<void>;
+	/** 조건과 상관없이 지금 확인하고, 새 버전이 있으면 올린다 (그 AI 로 일하는 세션이 있으면 거절). */
+	updateCliNow(kind: SessionKind): Promise<void>;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정을 바꾼다 (준 것만). */
 	setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 	/** 기본 폴더와 주제별 작업 폴더를 바꾼다 (통째로). 없는 폴더면 오류. */
