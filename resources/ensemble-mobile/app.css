@@ -5484,3 +5484,121 @@ button.top-stat:active {
 	color: var(--muted);
 	word-break: break-all;
 }
+
+/* ---- 작업 중인 세션을 한눈에 (관리 카드·세션 목록) ----
+   작업 중: 노란 테두리·옅은 노란 바탕·테두리를 도는 빛·숨 쉬는 점·꽉 찬 '작업 중' 표.
+   답 필요: 파란 바탕. 쉬는 세션은 바탕을 낮춰 일하는 세션이 앞으로 나와 보이게 한다. */
+@property --busy-spin {
+	syntax: '<angle>';
+	initial-value: 0deg;
+	inherits: false;
+}
+
+.agent.idle {
+	background: var(--bg);
+}
+
+.agent.busy {
+	position: relative;
+	border-color: color-mix(in srgb, var(--busy) 55%, var(--border));
+	border-left-color: var(--busy);
+	background: color-mix(in srgb, var(--busy) 9%, var(--surface));
+	box-shadow: 0 2px 12px color-mix(in srgb, var(--busy) 22%, transparent);
+}
+
+/* PC 관리창 카드처럼 테두리를 따라 도는 빛 */
+.agent.busy::before {
+	content: "";
+	position: absolute;
+	inset: -1px;
+	border-radius: inherit;
+	padding: 2px;
+	background: conic-gradient(from var(--busy-spin), transparent 0 60%, color-mix(in srgb, var(--busy) 60%, transparent) 78%, var(--busy) 92%, transparent 100%);
+	-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+	-webkit-mask-composite: xor;
+	mask-composite: exclude;
+	animation: busy-spin 2.4s linear infinite;
+	pointer-events: none;
+}
+
+.agent.waiting {
+	border-color: color-mix(in srgb, var(--question) 45%, var(--border));
+	border-left-color: var(--question);
+	background: color-mix(in srgb, var(--question) 8%, var(--surface));
+}
+
+/* 작업 중 표: 글자색만이 아니라 꽉 찬 바탕으로 */
+.agent.busy .pill.busy {
+	background: var(--busy);
+	color: #2A2000;
+}
+
+.dot.busy {
+	animation: busy-breathe 1.6s ease-in-out infinite;
+}
+
+/* 세션 목록 줄 */
+.row.busy {
+	background: color-mix(in srgb, var(--busy) 10%, transparent);
+	box-shadow: inset 4px 0 0 var(--busy);
+}
+
+.row.waiting {
+	background: color-mix(in srgb, var(--question) 9%, transparent);
+	box-shadow: inset 4px 0 0 var(--question);
+}
+
+.row.busy .row-name {
+	color: var(--text);
+}
+
+.working {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 1px 8px 1px 6px;
+	border-radius: 999px;
+	background: var(--busy);
+	color: #2A2000;
+	font-variant-numeric: tabular-nums;
+}
+
+.working-spin {
+	width: 9px;
+	height: 9px;
+	border: 2px solid currentColor;
+	border-right-color: transparent;
+	border-radius: 50%;
+	animation: busy-turn 0.9s linear infinite;
+}
+
+@keyframes busy-spin {
+	to { --busy-spin: 360deg; }
+}
+
+@keyframes busy-turn {
+	to { transform: rotate(360deg); }
+}
+
+@keyframes busy-breathe {
+	0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--busy) 30%, transparent); }
+	50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--busy) 0%, transparent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.agent.busy::before,
+	.dot.busy,
+	.working-spin {
+		animation: none;
+	}
+}
+
+/* 지시 대상으로 고른 작업 중 카드: 고른 표시(강조 테두리)를 지우지 않는다 */
+.agent.busy.selected {
+	box-shadow: 0 0 0 2px var(--accent), 0 2px 12px color-mix(in srgb, var(--busy) 22%, transparent);
+}
+
+/* 넓은 화면 왼쪽 목록에서 고른 줄도 작업 중이면 노란 바탕을 남긴다 (띠는 고름 표시 그대로) */
+.side-list .row.on.busy {
+	background: color-mix(in srgb, var(--busy) 10%, var(--surface));
+}

@@ -1225,7 +1225,9 @@
 	}
 
 	function sessionRow(session) {
-		const row = el('a', 'row' + (session.id === state.sessionId ? ' on' : ''));
+		// 작업 중·답 필요 세션은 줄 전체에 색을 깔아 목록에서 바로 보이게 한다.
+		const live = session.pendingQuestions ? ' waiting' : session.state === 'busy' ? ' busy' : '';
+		const row = el('a', 'row' + live + (session.id === state.sessionId ? ' on' : ''));
 		row.href = '#/s/' + session.id;
 		row.appendChild(el('span', 'dot ' + session.state));
 		const body = el('div', 'row-body');
@@ -1246,7 +1248,13 @@
 		if (session.pendingQuestions) {
 			bottom.appendChild(el('span', 'badge', '답 필요 ' + session.pendingQuestions));
 		} else if (session.state === 'busy') {
-			bottom.appendChild(el('span', 'working', '작업 중'));
+			const working = el('span', 'working');
+			working.appendChild(el('span', 'working-spin'));
+			working.appendChild(document.createTextNode(session.turnStartedAt ? '작업 중 · ' : '작업 중'));
+			if (session.turnStartedAt) {
+				working.appendChild(since(session.turnStartedAt));
+			}
+			bottom.appendChild(working);
 		}
 		body.appendChild(bottom);
 		row.appendChild(body);
