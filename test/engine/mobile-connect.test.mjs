@@ -929,7 +929,7 @@ describe('NAS 중계를 거친 접속 (기존 앙상블의 중계 스크립트 �
 		assert.equal(paired.status, 200, paired.text);
 		assert.equal(paired.fingerprint, mobile.fingerprint, '중계를 거쳐도 PC 의 인증서 그대로다 (중계는 내용을 읽지 못한다)');
 		const info = paired.json.relay;
-		assert.deepEqual(info, { host: '127.0.0.1', port: relayPort, pc: pcId, device: paired.json.deviceId, key: relayClient.deviceKey(secret, pcId, paired.json.deviceId) });
+		assert.deepEqual(info, { host: '127.0.0.1', lanHost: '127.0.0.1', port: relayPort, pc: pcId, device: paired.json.deviceId, key: relayClient.deviceKey(secret, pcId, paired.json.deviceId) });
 		const device = (await mobile.core.getStatus()).devices[0];
 		assert.equal(device.via, 'relay');
 
@@ -938,6 +938,9 @@ describe('NAS 중계를 거친 접속 (기존 앙상블의 중계 스크립트 �
 		const ping = await call(mobile.port, '/remote/ping', { tunnel: await phoneTunnel(pcId, info.device, info.key), token: paired.json.token, body: {} });
 		assert.equal(ping.status, 200);
 		assert.equal(ping.json.ok, true);
+		const refreshed = await call(mobile.port, '/remote/relay', { token: paired.json.token, body: {} });
+		assert.equal(refreshed.status, 200);
+		assert.deepEqual(refreshed.json, info);
 		const snapshot = await call(mobile.port, '/remote/api', { tunnel: await phoneTunnel(pcId, info.device, info.key), token: paired.json.token, body: { url: '/api/snapshot' } });
 		assert.equal(snapshot.json.computer, 'TEST-PC');
 

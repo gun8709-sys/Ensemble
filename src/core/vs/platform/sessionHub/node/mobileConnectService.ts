@@ -973,7 +973,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			return undefined;
 		}
 		const pc = relayId(relay.secret);
-		return { host: relay.host, port: relay.port, pc, device: deviceId, key: deviceKey(relay.secret, pc, deviceId) };
+		return { host: relay.host, lanHost: relay.lanHost, port: relay.port, pc, device: deviceId, key: deviceKey(relay.secret, pc, deviceId) };
 	}
 
 	private async pair(body: Record<string, unknown>, relayed: boolean): Promise<{ token: string; deviceId: string; computer: string; relay: object | null }> {

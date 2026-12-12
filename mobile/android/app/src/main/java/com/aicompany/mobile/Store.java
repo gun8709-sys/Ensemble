@@ -33,11 +33,19 @@ final class Store {
     }
     /** NAS 중계 접속 정보(이 기기 전용 키). PC가 페어링 때나 같은 Wi-Fi 접속 때 알려 준다. 없으면 null을 저장해 지운다. */
     static void saveRelay(Context c, org.json.JSONObject r) {
-        if (r == null || r.optString("host").isEmpty() || r.optString("key").length() != 64) { prefs(c).edit().remove("relayHost").remove("relayPort").remove("relayPc").remove("relayDevice").remove("relayKey").apply(); return; }
-        prefs(c).edit().putString("relayHost", r.optString("host")).putInt("relayPort", r.optInt("port", 47821)).putString("relayPc", r.optString("pc")).putString("relayDevice", r.optString("device")).putString("relayKey", r.optString("key")).apply();
+        SharedPreferences.Editor editor = prefs(c).edit();
+        if (r == null || r.optString("host").isEmpty() || r.optString("key").length() != 64) {
+            editor.remove("relayHost").remove("relayLanHost").remove("relayPort")
+                    .remove("relayPc").remove("relayDevice").remove("relayKey").apply();
+            return;
+        }
+        editor.putString("relayHost", r.optString("host")).putString("relayLanHost", r.optString("lanHost"))
+                .putInt("relayPort", r.optInt("port", 47821)).putString("relayPc", r.optString("pc"))
+                .putString("relayDevice", r.optString("device")).putString("relayKey", r.optString("key")).apply();
     }
     static boolean hasRelay(Context c) { return !prefs(c).getString("relayHost", "").isEmpty() && prefs(c).getString("relayKey", "").length() == 64; }
     static String relayHost(Context c) { return prefs(c).getString("relayHost", ""); }
+    static String relayLanHost(Context c) { return prefs(c).getString("relayLanHost", ""); }
     static int relayPort(Context c) { return prefs(c).getInt("relayPort", 47821); }
     static String relayPc(Context c) { return prefs(c).getString("relayPc", ""); }
     static String relayDevice(Context c) { return prefs(c).getString("relayDevice", ""); }

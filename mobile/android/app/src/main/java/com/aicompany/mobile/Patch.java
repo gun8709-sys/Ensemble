@@ -208,9 +208,8 @@ final class Patch {
         String nonce = PatchFormat.hex(n), pcId = Store.relayPc(c), device = Store.relayDevice(c);
         long seconds = System.currentTimeMillis() / 1000;
         String hello = "ENS1 PPAT " + pcId + " " + device + " " + seconds + " " + nonce + " " + Tunnel.hmac(Store.relayKey(c), "ppat|" + pcId + "|" + device + "|" + seconds + "|" + nonce) + "\n";
-        Socket s = new Socket();
+        Socket s = connectRelay(Store.relayLanHost(c), Store.relayHost(c), Store.relayPort(c));
         try {
-            s.connect(new InetSocketAddress(Store.relayHost(c), Store.relayPort(c)), 8000);
             s.setSoTimeout(30000);
             s.getOutputStream().write(hello.getBytes(StandardCharsets.UTF_8));
             InputStream in = new BufferedInputStream(s.getInputStream());
@@ -227,6 +226,29 @@ final class Patch {
             return new Channel(s, in, manifest);
         } catch (Exception e) {
             try { s.close(); } catch (Exception ignored) {}
+            throw e;
+        }
+    }
+
+    /** 집 Wi-Fi에서는 내부 주소로 붙고, 닿지 않으면 외부 주소로 다시 시도한다. */
+    private static Socket connectRelay(String lanHost, String host, int port) throws IOException {
+        if (!lanHost.isEmpty() && !lanHost.equalsIgnoreCase(host)) {
+            try {
+                return connect(lanHost, port, 2000);
+            } catch (IOException ignored) {
+                // 외부 네트워크에서는 내부 주소에 닿지 않을 수 있다.
+            }
+        }
+        return connect(host, port, 8000);
+    }
+
+    private static Socket connect(String host, int port, int timeout) throws IOException {
+        Socket socket = new Socket();
+        try {
+            socket.connect(new InetSocketAddress(host, port), timeout);
+            return socket;
+        } catch (IOException e) {
+            try { socket.close(); } catch (IOException closeError) { e.addSuppressed(closeError); }
             throw e;
         }
     }
