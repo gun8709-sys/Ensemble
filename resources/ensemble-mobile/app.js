@@ -499,7 +499,7 @@
 		return seconds < 60 ? seconds + '초' : Math.floor(seconds / 60) + '분 ' + (seconds % 60) + '초';
 	}
 
-	const STATE_LABEL = { busy: '작업 중', awake: '대기', idle: '쉬는 중', error: '오류' };
+	const STATE_LABEL = { busy: '작업 중', awake: '대기', idle: '쉬는 중', error: '오류', left: '이 일감에서 떠남' };
 	const KIND_LABEL = { 'claude': 'Claude', 'codex': 'Codex' };
 
 	let toastTimer = 0;
@@ -5238,7 +5238,8 @@
 	async function deleteTaskFromPhone(issueKey) {
 		const loaded = taskPage && taskPage.issueKey === issueKey && taskPage.data ? taskPage.data.task : undefined;
 		const task = loaded || (state.tasks || []).find(item => item.issueKey === issueKey);
-		const holders = task && task.sessions && task.sessions.length ? ' 이 일감을 든 세션 ' + task.sessions.length + '개는 일감에서 풀립니다 (세션은 남습니다).' : '';
+		const holding = task && task.sessions ? task.sessions.filter(session => session.state !== 'left').length : 0;
+		const holders = holding ? ' 이 일감을 든 세션 ' + holding + '개는 일감에서 풀립니다 (세션은 남습니다).' : '';
 		if (!await ask('일감 지우기', issueKey + (task && task.title ? ' ' + task.title : '') + ' 일감을 지울까요? 보드와 목록에서 사라지고 되돌릴 수 없습니다.' + holders, '지우기')) {
 			return;
 		}

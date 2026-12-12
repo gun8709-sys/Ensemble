@@ -731,6 +731,12 @@ describe('휴대폰에서 세션 다루기', () => {
 			leaked: false,
 		});
 		assert.equal((await api(mobile, phone.token, '/api/task', { issueKey: 'NONE-9' })).status, 404);
+
+		// 이 일감에서 떠난 세션(지금 이 일감을 들고 있지 않음)은 다른 일로 바빠도 '떠남'으로 보이고, 든 세션은 제 상태로 보인다.
+		const holder = await hub.core.createSession({ kind: 'claude', name: '일감 든 세션', issueKey: 'MOB-1' });
+		const chips = (await api(mobile, phone.token, '/api/tasks')).json.tasks.find(task => task.issueKey === 'MOB-1').sessions;
+		assert.deepStrictEqual(chips.map(session => [session.name, session.state === 'left', session.pendingQuestions]), [['일감 시험', true, 0], ['일감 든 세션', false, 0]]);
+		await hub.core.deleteSession(holder.id, true);
 	});
 
 	test('대화 화면에서 모델·생각 깊이·권한·자동 압축을 바꾸고, 하던 일에 적용됐는지 받는다', async () => {

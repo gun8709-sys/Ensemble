@@ -211,14 +211,18 @@ function mobileTaskEvent(event: ITaskEvent, reportId: string | undefined): objec
 	return { ...rest, evidence: shownEvidence, reportId };
 }
 
-/** 휴대폰 일감 보드의 카드 하나. 담당 세션은 이름과 상태를 붙여 준다. */
+/**
+ * 휴대폰 일감 보드의 카드 하나. 담당 세션은 이름과 상태를 붙여 준다.
+ * 이 일감에서 떠난 세션(지금 다른 일감을 하거나 일감이 없음)은 상태를 'left' 로 보낸다. 다른 일을 하느라 바빠도 이 일감의 "작업 중"으로 보이지 않게.
+ */
 function mobileTask(task: ITask, sessions: ReadonlyMap<string, ISessionHubSession>): object {
 	const { sessionIds, lastEvent, ...rest } = task;
 	return {
 		...rest,
 		lastEvent: lastEvent ? { kind: lastEvent.kind, summary: clip(lastEvent.summary), ts: lastEvent.ts, fromSessionId: lastEvent.fromSessionId, vcs: lastEvent.vcs } : undefined,
 		sessions: sessionIds.map(id => sessions.get(id)).filter(session => !!session).map(session => ({
-			id: session.id, name: session.name, state: session.state, pendingQuestions: session.pendingQuestions,
+			id: session.id, name: session.name, state: session.issueKey === task.issueKey ? session.state : 'left',
+			pendingQuestions: session.issueKey === task.issueKey ? session.pendingQuestions : 0,
 		})),
 	};
 }

@@ -457,6 +457,128 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
+	test('보고를 마친 세션이 끝나지 않은 일감에서 새 일을 받아 새 이름을 알리면 새 일감으로 나뉜다. 이어지는 지시·단계가 남은 보고는 나누지 않는다', async () => {
+		const hub = await openHub();
+		try {
+			const { core } = hub;
+			const session = await core.createSession({ kind: 'claude', cwd: hub.dir });
+			const work = (id, task, alias) => hub.agentFor(session.id).emit({ type: 'tool-start', id, name: WORK_STATUS, title: '작업 알림', rawInput: { task, alias } });
+			const keyOf = async id => (await core.getSnapshot()).sessions.find(item => item.id === id)?.issueKey;
+			// 단계를 알리지 않고 보고했다: 보고 때는 끝나지 않는다
+			await core.sendMessage(session.id, '앱 충돌 고쳐줘', []);
+			work('w1', '앱 충돌 원인 찾는 중', '충돌 수정');
+			await until(async () => (await core.getTaskEvents('AI-1')).length > 0, '일감 AI-1 생김');
+			await hub.agentFor(session.id).reply('충돌을 고쳤습니다.');
+			await untilSettled(core, session.id);
+			// 이어지는 지시: 이름을 그대로 두면 같은 일감에 남는다
+			await core.sendMessage(session.id, '고친 내용 설명도 붙여줘', []);
+			work('w2', '고친 내용 설명 쓰는 중', '충돌 수정');
+			await hub.agentFor(session.id).reply('설명을 붙였습니다.');
+			await untilSettled(core, session.id);
+			const kept = [await keyOf(session.id), (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status];
+			// 상관없는 새 일: 새 이름을 알리면 앞 일감은 끝나고 새 일감이 생긴다
+			await core.sendMessage(session.id, '휴대폰 입력창이 너무 커요', []);
+			work('w3', '입력창 높이 오류 찾는 중', '입력창 높이 수정');
+			await until(async () => await keyOf(session.id) === 'AI-2', '새 일감 AI-2');
+			await hub.agentFor(session.id).reply('입력창 높이를 고쳤습니다.');
+			await untilSettled(core, session.id);
+			const first = await core.getTaskEvents('AI-1');
+			const second = await core.getTaskEvents('AI-2');
+			const closed = first.at(-1);
+
+			// 알린 단계가 남은 채 보고한 세션(리뷰를 기다리는 중 등)은 새 이름을 알려도 나누지 않는다
+			const waiting = await core.createSession({ kind: 'claude', cwd: hub.dir });
+			await core.sendMessage(waiting.id, '저장소 나눠줘', []);
+			hub.agentFor(waiting.id).emit({ type: 'tool-start', id: 'v1', name: WORK_STATUS, title: '작업 알림', rawInput: { task: '저장소 나누기', alias: '저장소 나누기', steps: [{ text: '나누기', status: 'done' }, { text: '리뷰 받기', status: 'active' }] } });
+			const waitingKey = await until(() => keyOf(waiting.id), '저장소 일감 생김');
+			await hub.agentFor(waiting.id).reply('리뷰를 기다립니다.');
+			await untilSettled(core, waiting.id);
+			await core.sendMessage(waiting.id, '리뷰 지적 고쳐줘', []);
+			hub.agentFor(waiting.id).emit({ type: 'tool-start', id: 'v2', name: WORK_STATUS, title: '작업 알림', rawInput: { task: '리뷰 지적 고치는 중', alias: '리뷰 지적 반영' } });
+			await hub.agentFor(waiting.id).reply('고쳤습니다.');
+			await untilSettled(core, waiting.id);
+
+			assert.deepStrictEqual({
+				kept,
+				closed: [closed.kind, closed.status, closed.actor, closed.progress, closed.summary, closed.agentCount],
+				first: first.map(item => item.kind),
+				second: [second[0].kind, second[0].evidence, second[0].purpose, second.map(item => item.kind)],
+				status: (await core.getTasks()).filter(item => item.issueKey !== waitingKey).map(item => [item.issueKey, item.status]).sort(),
+				waiting: [await keyOf(waiting.id), (await core.getTasks()).find(item => item.issueKey === waitingKey)?.status],
+			}, {
+				kept: ['AI-1', 'doing'],
+				closed: ['status', 'done', 'system', 100, '보고를 마친 뒤 새 일("입력창 높이 수정")을 받아 끝난 것으로 봄', 1],
+				// 새 일의 지시는 받은 때 아직 앞 일감에 묶여 있어 앞 일감에 남고, 새 일감의 목적이 된다.
+				first: ['born', 'work', 'report', 'message', 'work', 'report', 'message', 'status'],
+				second: ['born', 'AI-1 다음 일', '휴대폰 입력창이 너무 커요', ['born', 'work', 'report']],
+				status: [['AI-1', 'done'], ['AI-2', 'doing']],
+				waiting: [waitingKey, 'doing'],
+			});
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
+	test('이름을 고정한 세션은 앞서 알린 작업 이름과 견주고, 새 일 지시 뒤 일하는 중에 덧붙인 말은 나누기를 막지 않는다', async () => {
+		const hub = await openHub();
+		try {
+			const { core } = hub;
+			const keyOf = async id => (await core.getSnapshot()).sessions.find(item => item.id === id)?.issueKey;
+			const statusOf = async key => (await core.getTasks()).find(item => item.issueKey === key)?.status;
+			// 사용자가 이름을 고정한 세션: 같은 alias 로 이어지면 남고, 다른 alias 로 새 일을 하면 나뉜다
+			const locked = await core.createSession({ kind: 'claude', cwd: hub.dir });
+			await core.updateSession(locked.id, { name: '내가 지은 이름' });
+			const work = (id, task, alias) => hub.agentFor(locked.id).emit({ type: 'tool-start', id, name: WORK_STATUS, title: '작업 알림', rawInput: { task, alias } });
+			await core.sendMessage(locked.id, '앱 충돌 고쳐줘', []);
+			work('w1', '앱 충돌 원인 찾는 중', '충돌 수정');
+			const lockedKey = await until(() => keyOf(locked.id), '일감 생김');
+			await hub.agentFor(locked.id).reply('충돌을 고쳤습니다.');
+			await untilSettled(core, locked.id);
+			await core.sendMessage(locked.id, '고친 내용 설명도 붙여줘', []);
+			work('w2', '고친 내용 설명 쓰는 중', '충돌 수정');
+			await hub.agentFor(locked.id).reply('설명을 붙였습니다.');
+			await untilSettled(core, locked.id);
+			const kept = [await keyOf(locked.id) === lockedKey, await statusOf(lockedKey)];
+			await core.sendMessage(locked.id, '결제 문서 정리해줘', []);
+			work('w3', '결제 문서 정리 중', '결제 문서');
+			await until(async () => (await keyOf(locked.id)) !== lockedKey && !!(await keyOf(locked.id)), '고정 이름 세션의 새 일감');
+			await hub.agentFor(locked.id).reply('정리했습니다.');
+			await untilSettled(core, locked.id);
+			const lockedSplit = [await statusOf(lockedKey), (await core.getTaskEvents(lockedKey)).at(-1).sessionName, (await core.getSnapshot()).sessions.find(item => item.id === locked.id).name];
+
+			// 새 일을 지시한 뒤 일하는 중에 한마디 덧붙여도, 새 이름을 알리면 나뉜다
+			const plain = await core.createSession({ kind: 'claude', cwd: hub.dir });
+			const emit = (id, task, alias) => hub.agentFor(plain.id).emit({ type: 'tool-start', id, name: WORK_STATUS, title: '작업 알림', rawInput: { task, alias } });
+			await core.sendMessage(plain.id, '로그인 오류 고쳐줘', []);
+			emit('p1', '로그인 오류 찾는 중', '로그인 수정');
+			const plainKey = await until(() => keyOf(plain.id), '로그인 일감 생김');
+			await hub.agentFor(plain.id).reply('로그인을 고쳤습니다.');
+			await untilSettled(core, plain.id);
+			await core.sendMessage(plain.id, '휴대폰 입력창이 너무 커요', []);
+			const busy = (await core.getSnapshot()).sessions.find(item => item.id === plain.id).state;
+			await core.sendMessage(plain.id, '참고로 관리창 입력창도요', []);
+			emit('p2', '입력창 높이 오류 찾는 중', '입력창 높이 수정');
+			await until(async () => (await keyOf(plain.id)) !== plainKey && !!(await keyOf(plain.id)), '입력창 새 일감');
+			await hub.agentFor(plain.id).reply('입력창 높이를 고쳤습니다.');
+			await untilSettled(core, plain.id);
+
+			assert.deepStrictEqual({
+				kept,
+				lockedSplit,
+				plain: [busy, await statusOf(plainKey), (await core.getTaskEvents(plainKey)).at(-1).summary],
+			}, {
+				kept: [true, 'doing'],
+				// 옛 일감의 끝 사건에는 옛 이름이 남고, 고정한 세션 이름은 바뀌지 않는다
+				lockedSplit: ['done', '내가 지은 이름', '내가 지은 이름'],
+				plain: ['busy', 'done', '보고를 마친 뒤 새 일("입력창 높이 수정")을 받아 끝난 것으로 봄'],
+			});
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
 	test('질문에 한 답은 일감에 답으로 한 번만 남고, 새 지시로 또 남지 않는다', async () => {
 		const hub = await openHub();
 		try {

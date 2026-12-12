@@ -215,8 +215,10 @@ function FlowGraph({ events, units }: { events: readonly ITaskEvent[]; units: Re
 
 function Feedback({ task }: { task: ITask }) {
 	const [text, setText, clear] = useDraft(`feedback:${task.issueKey}`);
-	const target = task.sessionIds[task.sessionIds.length - 1];
 	const sessions = useStore(state => state.snapshot?.sessions);
+	// 지금도 이 일감을 든 세션 가운데 마지막 세션. 모두 떠났으면(다른 일감으로 옮김) 마지막으로 일한 세션.
+	const holder = [...task.sessionIds].reverse().find(id => sessions?.find(item => item.id === id)?.issueKey === task.issueKey);
+	const target = holder ?? task.sessionIds[task.sessionIds.length - 1];
 	const session = sessions?.find(item => item.id === target);
 	if (!session) {
 		return null;
@@ -353,7 +355,13 @@ function TaskDetail({ task }: { task: ITask }) {
 				<div className="flex flex-wrap gap-1">
 					{task.sessionIds.map(id => {
 						const session = sessions?.find(item => item.id === id);
-						return session ? <button key={id} type="button" onClick={() => openChat(id)} className="rounded-md bg-sunken px-1.5 py-0.5 text-[11px] text-muted hover:text-fg">{session.name}</button> : null;
+						if (!session) {
+							return null;
+						}
+						// 이 일감에서 떠난 세션(지금 다른 일감을 하거나 일감이 없음)은 흐리게 보인다.
+						const left = session.issueKey !== task.issueKey;
+						const chip = <button key={id} type="button" onClick={() => openChat(id)} className={cx('rounded-md bg-sunken px-1.5 py-0.5 text-[11px] text-muted hover:text-fg', left && 'opacity-50')}>{session.name}</button>;
+						return left ? <Tip key={id} label={`이 일감에서 떠남${session.issueKey ? ` · 지금 ${session.issueKey}` : ''}`}>{chip}</Tip> : chip;
 					})}
 				</div>
 				<Feedback task={task} />

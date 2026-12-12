@@ -95,6 +95,16 @@ interface IStoredSession {
 	instructedBy?: { id: string; name: string };
 	/** 오래 쉬어서 앙상블이 끝낸 일감. 지시 없이 일이 이어지면(스스로 깨어남 등) 다시 연다. */
 	idleFinishedKey?: string;
+	/**
+	 * 이 일감에서 보고로 차례를 마친 뒤 일감 키 없이 받은 지시. 이 지시로 에이전트가 새 작업 이름(alias)을 알리면
+	 * 앞 일감은 끝난 것으로 보고 새 일감으로 나눈다 (splitAfterReport). 이어지는 지시면 같은 일감에 남는다.
+	 */
+	afterReportKey?: string;
+	/**
+	 * 에이전트가 work_status 로 마지막에 알린 작업 이름(alias, 다듬은 값). 이름을 고정한 세션은 세션 이름이 alias 를 따르지 않아,
+	 * 이어지는 지시인지(같은 alias) 볼 때 세션 이름 대신 이것과 비교한다.
+	 */
+	lastAlias?: string;
 	/** 에이전트에게 아직 넘기지 못하고 줄 서 있던 메시지. 다시 켜도 차례대로 넘긴다. */
 	queued?: IQueuedMessage[];
 	/**
@@ -936,6 +946,10 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (isWorkStatusTool(toolName)) {
 			const status = parseWorkStatus(input);
 			if (status) {
+				if (status.alias) {
+					this.splitAfterReport(runtime, status.alias);
+					runtime.record.lastAlias = normalizeAlias(status.alias) || runtime.record.lastAlias;
+				}
 				this.noteWork(runtime, status.task, status.steps);
 				this.setWork(runtime, { task: status.task, steps: status.steps, taskAt: Date.now() });
 				// 이름은 하는 일에 맞춘다. 에이전트가 별칭을 주지 않으면 이번 지시에서 처음 알린 작업으로 짓는다.
@@ -998,12 +1012,13 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		const work = record.work;
 		const steps = work && (work.taskAt ?? -1) >= (work.instructionAt ?? 0) ? work.steps : undefined;
 		const progress = stepProgress(steps);
-		const helping = [...this.runtimes.values()].some(other => other.record.helperOf === record.id && (other.state === 'busy' || other.pendingQuestions.size > 0));
+		const helping = this.helpersWorking(record.id);
 		const finishing = progress === 100 && !record.helperOf && !helping;
 		const title = oneLine(text, 60);
 		// 오래 쉬어서 앙상블이 끝낸 일감인데 지시 없이 일이 이어졌다 (스스로 깨어남·긴 작업의 알림 등). 끝남을 거두고 다시 연다
 		const reopen = !!record.issueKey && record.idleFinishedKey === record.issueKey && this.journal.statusOf(record.issueKey) === 'done';
 		record.idleFinishedKey = undefined;
+		record.afterReportKey = undefined;
 		void this.recordTask(runtime, title, issueKey => [
 			...(reopen ? [{ ...this.taskEventBase(runtime, issueKey), kind: 'status' as const, summary: '끝난 것으로 본 뒤 일이 이어져 다시 엶', status: 'doing' as const, actor: 'system' as const }] : []),
 			{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: oneLine(text), progress, actor: 'agent', durationMs, evidence: reportId },
@@ -1160,6 +1175,68 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		this.changed(true, true);
 		this.appendTaskEvent({ ...this.taskEventBase(runtime, key), kind: 'assign', summary: `${record.name} 세션이 이어받음`, actor: 'system' });
 		return true;
+	}
+
+	/**
+	 * 보고로 차례를 마친 세션이 일감 키 없이 지시를 받고, 그 일로 새 작업 이름(alias)을 알렸다: 앞 일과 다른 새 일이다.
+	 * 앞 일감(진행 중, 앙상블이 지은 AI-번호)은 "보고를 마친 뒤 새 일을 받아" 끝난 것으로 보고, 새 일은 새 일감으로 남긴다.
+	 * 단계를 알리지 않아 보고 때 끝나지 않은 일감이 30분 쉬기 전에 새 일을 받으면, 두 일이 한 일감에 뭉쳐 끝나지 않았다.
+	 * 앞서 알린 작업 이름과 같은 이름을 알리면(이어지는 지시) 나누지 않는다. 앞서 알린 이름이 없으면 세션 이름과 비교하는데,
+	 * 이름을 고정한 세션은 세션 이름이 작업 이름을 따르지 않아 견줄 것이 없으므로 나누지 않는다.
+	 * 도우미는 맡긴 세션의 일감을 따르므로 나누지 않는다. 이 함수는 새 이름을 세션 이름에 붙이기(setAlias) 전에 불린다.
+	 */
+	private splitAfterReport(runtime: IRuntime, alias: string): void {
+		const record = runtime.record;
+		const formerKey = record.issueKey;
+		const name = normalizeAlias(alias);
+		const previous = record.lastAlias ?? (record.nameLocked ? undefined : record.name);
+		if (!formerKey || record.afterReportKey !== formerKey || record.helperOf || !name || !previous || name === previous) {
+			return;
+		}
+		// 옛 일감 흐름에는 옛 이름을 남긴다 (큐가 돌 때는 세션 이름이 이미 새 작업 이름으로 바뀌어 있다).
+		const formerName = record.name;
+		record.afterReportKey = undefined;
+		if (!isLocalTaskKey(formerKey) || this.journal.statusOf(formerKey) !== 'doing' || this.helpersWorking(record.id)) {
+			return;
+		}
+		// 앞서 맡긴 기록이 앞 일감에 다 남은 뒤에 끝내고 풀어야, 뒤이은 작업 사건이 새 일감에 남는다 (recordTask 와 같은 차례).
+		runtime.taskQueue = runtime.taskQueue.then(async () => {
+			if (record.issueKey !== formerKey || this.journal.statusOf(formerKey) !== 'doing') {
+				return;
+			}
+			const totals = await this.taskTotals(formerKey);
+			await this.journal.append({
+				...this.taskEventBase(runtime, formerKey), sessionName: formerName, kind: 'status', status: 'done', progress: 100, actor: 'system',
+				summary: `보고를 마친 뒤 새 일("${name}")을 받아 끝난 것으로 봄`, ...totals,
+			});
+			record.issueKey = undefined;
+			record.taskNote = `${formerKey} 다음 일`;
+			// 떠 있는 프로세스는 옛 일감 키(ENSEMBLE_ISSUE_KEY)를 들고 있다. 기록 스크립트는 session-tasks.json 을 먼저 보지만, 쉴 때 새로 띄운다.
+			if (runtime.process) {
+				runtime.restartWhenIdle = true;
+			}
+			this.syncBusSession(runtime);
+			this.changed(true, true);
+		}).catch(error => this.options.log(`일감 나누기 실패: ${error}`));
+	}
+
+	/**
+	 * 지난 차례를 글로 보고하며 마쳤고, 그 일에서 알린 단계가 없거나 모두 끝났다 (새 지시를 받기 전에 본다).
+	 * 단계가 남은 보고는 리뷰·도우미·사용자의 답을 기다리는 중이라 다음 말도 그 일의 것으로 본다.
+	 */
+	private reportedLastTurn(record: IStoredSession): boolean {
+		const work = record.work;
+		if (!work || work.reportOk !== true || (work.reportAt ?? -1) < (work.instructionAt ?? 0)) {
+			return false;
+		}
+		const steps = (work.taskAt ?? -1) >= (work.instructionAt ?? 0) ? work.steps : undefined;
+		const progress = stepProgress(steps);
+		return progress === undefined || progress >= 100;
+	}
+
+	/** 이 세션이 맡긴 도우미 가운데 아직 일하거나 답을 기다리는 것이 있다. */
+	private helpersWorking(sessionId: string): boolean {
+		return [...this.runtimes.values()].some(other => other.record.helperOf === sessionId && (other.state === 'busy' || other.pendingQuestions.size > 0));
 	}
 
 	/**
@@ -1685,6 +1762,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				'작업을 시작할 때와 단계가 바뀔 때 session-chat 의 work_status 도구로 지금 하는 일을 한 줄로 알리세요.',
 				'도구 이름이 아니라 작업 내용을 씁니다 (예: "결제 화면 오류 원인 찾는 중"). 단계가 여럿이면 steps 로 단계와 상태를 함께 보냅니다.',
 				'새 작업을 시작할 때는 alias 에 이 세션의 이름으로 쓸 작업 이름을 2~12자 명사구로 함께 주세요 (예: "결제 오류 수정"). 세션 이름이 그 작업 이름으로 바뀝니다.',
+				'같은 일에 이어지는 지시(고쳐 달라, 덧붙여 달라 등)에서는 alias 를 빼거나 앞서 준 이름을 그대로 주세요. 다른 이름을 주면 앙상블은 새 일로 보고 일감을 새로 엽니다.',
 				'짧은 질문에 바로 답할 때는 부르지 않아도 됩니다.',
 				'', '일이 크거나 사용자가 서두르라고 하면(예: "더 빨리") 나눌 수 있는 일을 session-chat 의 request_helpers 도구로 도우미 세션에 맡기세요.',
 				'도우미는 같은 작업 폴더에서 일하므로 서로 같은 파일을 고치지 않게 나누고, 맡긴 일과 끝낼 조건을 분명히 적습니다.',
@@ -2385,9 +2463,17 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			this.resolveTextQuestions(runtime, text);
 		}
 		// 일감 키를 말했으면 그 일감을 따른다 (관리창은 맡길 때 이미 따랐다). 아니면 끝난 일감·도우미 일에서 떠나 새 일감으로 한다.
+		// 이 일감에서 보고로 차례를 마친 뒤 온 지시인지 (newInstruction 이 지난 보고를 지우기 전에 본다).
+		// 관리창이 일감 키를 따라 옮긴 세션(dispatch 의 adoptMentionedTask)은 지난 보고가 다른 일감의 것이라 나누지 않는다.
+		// 일하는 중에 온 말, 알린 단계가 남은 채 한 보고(리뷰·도우미를 기다리는 중 등)는 그 일에 대한 말로 보고 나누지 않는다.
+		const reportedKey = runtime.state !== 'busy' && this.reportedLastTurn(record) && !mentionedTaskKeys(text).some(key => this.journal.statusOf(key) !== undefined) ? record.issueKey : undefined;
 		const adopted = !options.broadcast && this.adoptMentionedTask(runtime, text);
 		if (!answering && !adopted) {
 			await this.leaveFinishedWork(runtime, text);
+		}
+		// 일하는 중에 덧붙인 말은 지금 일(바로 앞 지시)에 대한 말이라, 그 지시로 세운 후보를 그대로 둔다.
+		if (!answering && runtime.state !== 'busy') {
+			record.afterReportKey = reportedKey && reportedKey === record.issueKey ? reportedKey : undefined;
 		}
 		if (!answering) {
 			const instruction = instructionSummary(text) ?? (prepared.length ? '첨부한 이미지 확인' : undefined);
@@ -2546,6 +2632,8 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (!options.keepWork) {
 			this.newInstruction(to, `${from.name}의 요청: ${oneLine(text, 140)}`);
 			to.record.instructedBy = { id: from.id, name: from.name };
+			// 다른 세션의 요청은 사용자가 준 새 일이 아니다. 앞서 세운 나누기 후보(보고 뒤 받은 사용자 지시)는 묵었다.
+			to.record.afterReportKey = undefined;
 		}
 		if (to.record.issueKey && options.journal !== false) {
 			this.appendTaskEvent({
