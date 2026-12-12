@@ -2819,9 +2819,14 @@
 
 	/**
 	 * 사용량 띠. AI 마다 5시간·1주처럼 큰 창 둘의 남은 % (로그인이 필요하면 그 안내).
-	 * detailed 면 늘 자세히, 아니면 누를 때 자세히를 펼친다 (관리 화면 위).
+	 * detailed 가 true 면 늘 자세히(설정 화면), 'top' 이면 모든 화면 맨 위의 짧은 띠(누르면 설정의 자세히로),
+	 * 아니면 누를 때 자세히를 펼친다.
 	 */
 	function drawUsage(box, detailed) {
+		const top = detailed === 'top';
+		if (top) {
+			detailed = false;
+		}
 		// 다시 그려도 키보드 포커스가 띠 안에 있었으면 같은 AI 의 머리 줄로 돌려준다
 		const focused = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.kind : undefined;
 		box.textContent = '';
@@ -2830,7 +2835,7 @@
 		state.usageOpen = state.usageOpen instanceof Set ? state.usageOpen : new Set();
 		let refocus = null;
 		for (const provider of providers) {
-			const open = detailed || state.usageOpen.has(provider.kind);
+			const open = detailed || (!top && state.usageOpen.has(provider.kind));
 			const card = el('div', 'usage-card');
 			const line = el('div', 'usage-line');
 			line.dataset.kind = provider.kind;
@@ -2856,7 +2861,31 @@
 				}
 			}
 			card.appendChild(line);
-			if (!detailed) {
+			if (top) {
+				// 맨 위 띠는 한 줄로만. 누르면 설정 화면의 자세한 사용량으로 간다.
+				line.setAttribute('role', 'button');
+				line.tabIndex = 0;
+				line.setAttribute('aria-label', provider.label + ' 남은 사용량. 눌러서 설정에서 자세히 보기');
+				const go = () => {
+					// 이미 메뉴면 주소가 그대로라 화면이 바뀌지 않는다. 그때는 자세한 사용량 칸으로 내려 준다.
+					const panel = location.hash === '#/menu' ? root.querySelector('.usage-panel') : null;
+					if (panel) {
+						panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+					} else {
+						location.hash = '#/menu';
+					}
+				};
+				if (focused === provider.kind) {
+					refocus = line;
+				}
+				line.addEventListener('click', go);
+				line.addEventListener('keydown', event => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+						go();
+					}
+				});
+			} else if (!detailed) {
 				// 머리 줄만 누를 수 있다 (펼친 자세히를 스크롤하려다 눌러도 접히지 않게). 넓은 화면 브라우저에서는 키보드로도
 				line.setAttribute('role', 'button');
 				line.tabIndex = 0;
@@ -2891,19 +2920,36 @@
 		}
 	}
 
-	/** 관리 화면이 떠 있는 동안 1분마다 사용량 띠를 다시 그린다 (남은 시간·«N분 전 기준»·초기화 지남 — PC 띠와 같다). */
-	let usageTimer = 0;
-	function tickUsage() {
-		clearInterval(usageTimer);
-		usageTimer = setInterval(() => {
-			if (!manage || !manage.usage || !manage.usage.isConnected) {
-				clearInterval(usageTimer);
-				usageTimer = 0;
-				return;
+	// ---- 맨 위 사용량 띠: PC 의 상태 띠처럼 모든 화면에서 머리 막대 바로 아래에 고정 ----
+	// 화면마다 root 를 비우고 다시 그리므로, root 가 바뀔 때마다 띠를 제자리(첫 .bar 다음, 없으면 맨 앞)에 다시 끼운다.
+	let topUsage = null;
+	function placeTopUsage() {
+		if (state.unpaired) {
+			if (topUsage) {
+				topUsage.remove();
 			}
-			drawUsage(manage.usage, false);
-		}, 60000);
+			return;
+		}
+		if (!topUsage) {
+			topUsage = el('div', 'usage-strip usage-top');
+			topUsage.setAttribute('role', 'region');
+			topUsage.setAttribute('aria-label', 'AI 별 남은 사용량');
+			drawTopUsage();
+		}
+		const bar = Array.from(root.children).find(child => child.classList.contains('bar') && child !== topUsage);
+		const placed = topUsage.parentNode === root && (bar ? topUsage.previousElementSibling === bar : root.firstElementChild === topUsage);
+		if (!placed) {
+			root.insertBefore(topUsage, bar ? bar.nextSibling : root.firstChild);
+		}
 	}
+	function drawTopUsage() {
+		if (topUsage) {
+			drawUsage(topUsage, 'top');
+		}
+	}
+	new MutationObserver(placeTopUsage).observe(root, { childList: true });
+	// 1분마다 다시 그린다 (남은 시간·초기화 지남 — PC 띠와 같다).
+	setInterval(drawTopUsage, 60000);
 
 	function renderManage() {
 		root.textContent = '';
@@ -2911,10 +2957,6 @@
 		root.appendChild(tabs('#/'));
 		root.appendChild(offlineBanner());
 		const main = el('main', 'list manage');
-		// AI 별 남은 사용량 띠 (PC 관리창 머리의 띠와 같은 값). 누르면 자세히
-		const usage = el('div', 'usage-strip');
-		usage.hidden = true;
-		main.appendChild(usage);
 		const stats = el('div', 'stats');
 		stats.setAttribute('role', 'toolbar');
 		stats.setAttribute('aria-label', '상태별로 거르기');
@@ -2972,8 +3014,7 @@
 		root.appendChild(main);
 		const command = buildCommand();
 		root.appendChild(command.box);
-		tickUsage();
-		manage = { main, usage, stats, stall, inboxSection, inboxTitle, inbox, agentTitle, pickAll, agents, externalSection, external, reports, command, questionNodes: new Map() };
+		manage = { main, stats, stall, inboxSection, inboxTitle, inbox, agentTitle, pickAll, agents, externalSection, external, reports, command, questionNodes: new Map() };
 		updateManage();
 	}
 
@@ -3012,7 +3053,6 @@
 				sub.textContent = snapshot.computer;
 			}
 		}
-		drawUsage(manage.usage, false);
 		drawStats();
 		drawStall();
 		drawInbox();
@@ -5542,7 +5582,7 @@
 
 		// AI 별 남은 사용량 (자세히)
 		if (snapshot && snapshot.providers && snapshot.providers.length) {
-			const usagePanel = el('section', 'panel');
+			const usagePanel = el('section', 'panel usage-panel');
 			usagePanel.appendChild(el('h3', null, 'AI 사용량'));
 			const usageBox = el('div', 'usage-strip detailed');
 			usagePanel.appendChild(usageBox);
@@ -6364,6 +6404,7 @@
 	}
 
 	function renderForSnapshot() {
+		drawTopUsage();
 		const hash = location.hash || '#/';
 		if (state.sessionId) {
 			updateChatHeader();

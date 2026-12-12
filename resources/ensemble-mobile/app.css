@@ -5085,6 +5085,47 @@ a.agent-main:active {
 	gap: 9px;
 	margin-top: 9px;
 }
+/* 모든 화면 맨 위(머리 막대 바로 아래)에 고정된 짧은 사용량 띠. 누르면 설정의 자세한 사용량으로 */
+.usage-strip.usage-top {
+	flex: none;
+	flex-wrap: wrap;
+	gap: 2px 14px;
+	margin: 0;
+	padding: 5px 14px;
+	border-bottom: 1px solid var(--border);
+	background: var(--side);
+}
+.usage-top .usage-card {
+	flex: 0 1 auto;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: none;
+}
+.usage-top .usage-line {
+	flex-wrap: nowrap;
+	gap: 7px;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.usage-top .usage-plan {
+	display: none;
+}
+.usage-top .usage-bar {
+	width: 26px;
+}
+.usage-top .usage-value {
+	font-size: 12px;
+}
+/* 좁은 휴대폰: 막대는 빼고 숫자만 (두 AI 가 한 줄에 들어가게) */
+@media (max-width: 420px) {
+	.usage-top .usage-bar {
+		display: none;
+	}
+	.usage-top .usage-item {
+		gap: 3px;
+	}
+}
 .usage-row-head {
 	display: flex;
 	align-items: baseline;
