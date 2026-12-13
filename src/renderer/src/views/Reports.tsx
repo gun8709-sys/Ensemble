@@ -1,8 +1,8 @@
 // 보고 흐름: 세션이 끝내고 남긴 보고, 멈춤, 질문, 관리창 지시, 앙상블이 한 일.
 
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertOctagon, ArrowUpRight, Bot, CheckCircle2, ChevronDown, FileText, Film, Image as ImageIcon, Inbox, MessageCircleQuestion, Megaphone, Music, Reply } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { AlertOctagon, ArrowUpRight, Bot, CheckCircle2, ChevronDown, FileText, Film, Image as ImageIcon, Inbox, MessageCircleQuestion, Megaphone, Music, Reply, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport } from '@core/sessionHub';
 import { Tip } from '../components/Floating';
 import { Markdown } from '../components/Markdown';
@@ -147,28 +147,97 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 
 type Filter = 'all' | 'done' | 'question' | 'instruction';
 
-export function ReportFeed({ dense }: { dense?: boolean }) {
-	const reports = useStore(state => state.reports);
-	const [filter, setFilter] = useState<Filter>('all');
-	const shown = reports.filter(report => filter === 'all'
+/** 검색할 때는 관리창이 받아 둔 최근 보고 말고도 앙상블이 남긴 보고(최대 이만큼)까지 찾는다. */
+const SEARCH_LIMIT = 300;
+
+function passes(report: ISessionReport, filter: Filter): boolean {
+	return filter === 'all'
 		|| (filter === 'done' && (report.kind === 'done' || report.kind === 'failed'))
 		|| (filter === 'question' && (report.kind === 'question' || report.kind === 'answer'))
-		|| (filter === 'instruction' && (report.kind === 'instruction' || report.kind === 'system'))).slice(0, dense ? 80 : 300);
+		|| (filter === 'instruction' && (report.kind === 'instruction' || report.kind === 'system'));
+}
+
+/** 검색어(띄어 쓴 낱말 모두)가 보고 글·세션 이름·지시 대상·파일 이름 어딘가에 다 들어 있는지. 대소문자는 가리지 않는다. */
+export function reportMatches(report: ISessionReport, words: readonly string[]): boolean {
+	if (!words.length) {
+		return true;
+	}
+	const haystack = [report.text, report.sessionName, KIND[report.kind]?.label, ...(report.targets ?? []), ...(report.files ?? []).map(file => file.name)]
+		.filter(Boolean).join('\n').toLowerCase();
+	return words.every(word => haystack.includes(word));
+}
+
+function searchWords(query: string): string[] {
+	return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function SearchBox({ value, onChange, className }: { value: string; onChange: (value: string) => void; className?: string }) {
+	return (
+		<div className={cx('flex h-8 items-center gap-1.5 rounded-lg bg-sunken px-2 text-muted focus-within:ring-1 focus-within:ring-accent', className)}>
+			<Search size={13} className="shrink-0" />
+			<input
+				value={value}
+				onChange={event => onChange(event.target.value)}
+				onKeyDown={event => { if (event.key === 'Escape') { onChange(''); } }}
+				placeholder="보고 찾기 (세션·글·파일)"
+				className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-faint"
+			/>
+			{value && <button type="button" onClick={() => onChange('')} className="shrink-0 text-faint hover:text-fg" aria-label="검색 지우기"><X size={13} /></button>}
+		</div>
+	);
+}
+
+/**
+ * 보고 흐름. 검색어가 있으면 오래된 보고까지 한 번 더 받아 함께 찾는다.
+ * wide: 보고 화면처럼 넓은 곳에서는 카드를 여러 줄로 깔아 가로 자리를 쓴다 (관리 화면 옆칸은 한 줄).
+ */
+export function ReportFeed({ dense, wide }: { dense?: boolean; wide?: boolean }) {
+	const reports = useStore(state => state.reports);
+	const [filter, setFilter] = useState<Filter>('all');
+	const [query, setQuery] = useState('');
+	const [older, setOlder] = useState<readonly ISessionReport[] | undefined>();
+	const words = useMemo(() => searchWords(query), [query]);
+	useEffect(() => {
+		if (words.length && !older) {
+			void hub.getReports(SEARCH_LIMIT).then(setOlder, () => setOlder([]));
+		} else if (!words.length && older) {
+			// 검색을 그치면 버린다. 다음 검색 때 새로 받아, 그사이 지워진 보고가 남지 않게.
+			setOlder(undefined);
+		}
+	}, [words.length, older]);
+	const shown = useMemo(() => {
+		// 검색할 때는 받아 둔 보고와 옛 보고를 합친다 (같은 보고는 한 번, 새것부터).
+		const pool = words.length && older ? [...new Map([...older, ...reports].map(report => [report.id, report])).values()].sort((a, b) => b.ts - a.ts) : reports;
+		return pool.filter(report => passes(report, filter) && reportMatches(report, words)).slice(0, dense && !words.length ? 80 : SEARCH_LIMIT);
+	}, [reports, older, words, filter, dense]);
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="flex items-center gap-2 px-2 pb-2">
+			<div className={cx('flex items-center gap-2 pb-2', wide ? 'px-0' : 'px-2')}>
 				<Segmented<Filter> value={filter} onChange={setFilter} options={[
 					{ value: 'all', label: '전체' },
 					{ value: 'done', label: <CheckCircle2 size={13} />, tip: '보고·멈춤' },
 					{ value: 'question', label: <MessageCircleQuestion size={13} />, tip: '질문·답' },
 					{ value: 'instruction', label: <Megaphone size={13} />, tip: '지시·앙상블' },
 				]} />
+				<SearchBox value={query} onChange={setQuery} className={wide ? 'w-80' : 'min-w-0 flex-1'} />
+				{words.length > 0 && <span className="shrink-0 text-[11.5px] text-faint">{older ? `${shown.length}개` : '찾는 중…'}</span>}
 			</div>
-			<div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-				<AnimatePresence initial={false}>
-					{shown.map(report => <ReportItem key={report.id} report={report} dense={dense} />)}
-				</AnimatePresence>
-				{!shown.length && <Empty icon={Inbox} title="보고가 없습니다">세션이 일을 마치면 여기에 보고가 쌓입니다.</Empty>}
+			<div className={cx('min-h-0 flex-1 overflow-y-auto', wide ? 'pb-4 pr-1' : 'space-y-2 pr-1')}>
+				{wide ? (
+					// 가로로 넓으면 여러 칸에 새것부터 왼쪽→오른쪽으로 깐다. 카드 높이는 저마다라 줄 위쪽에 맞춘다.
+					<div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,24rem),1fr))] items-start gap-3">
+						<AnimatePresence initial={false}>
+							{shown.map(report => <ReportItem key={report.id} report={report} dense={dense} />)}
+						</AnimatePresence>
+					</div>
+				) : (
+					<AnimatePresence initial={false}>
+						{shown.map(report => <ReportItem key={report.id} report={report} dense={dense} />)}
+					</AnimatePresence>
+				)}
+				{!shown.length && (words.length
+					? <Empty icon={Search} title="찾은 보고가 없습니다">{older ? '다른 낱말로 찾아 보세요. 오래된 보고는 최근 300개까지 찾습니다.' : '불러오는 중입니다.'}</Empty>
+					: <Empty icon={Inbox} title="보고가 없습니다">세션이 일을 마치면 여기에 보고가 쌓입니다.</Empty>)}
 			</div>
 		</div>
 	);
@@ -176,9 +245,9 @@ export function ReportFeed({ dense }: { dense?: boolean }) {
 
 export function ReportsView() {
 	return (
-		<div className="mx-auto flex h-full max-w-3xl flex-col px-6">
+		<div className="flex h-full min-w-0 flex-col px-6">
 			<div className="drag mb-1 flex h-12 shrink-0 items-center gap-2 text-[15px] font-semibold"><Inbox size={17} className="text-accent" /> 보고</div>
-			<ReportFeed />
+			<ReportFeed wide />
 		</div>
 	);
 }

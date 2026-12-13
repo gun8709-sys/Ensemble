@@ -24,7 +24,7 @@ import {
 	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
-import { layoutTaskFlow, measureTaskWork } from '../common/taskFlow.js';
+import { layoutTaskFlow, measureTaskWork, taskWorkSession } from '../common/taskFlow.js';
 import { taskReportEvents, taskReportId, taskReports } from '../common/taskReport.js';
 import { describeWork } from '../common/sessionWork.js';
 import type { IPcUpdateStatus } from '../common/pcUpdate.js';
@@ -248,6 +248,8 @@ function mobileTask(task: ITask, sessions: ReadonlyMap<string, ISessionHubSessio
 	return {
 		...rest,
 		lastEvent: lastEvent ? { kind: lastEvent.kind, summary: clip(lastEvent.summary), ts: lastEvent.ts, fromSessionId: lastEvent.fromSessionId, vcs: lastEvent.vcs } : undefined,
+		// 일감을 두 번 눌러 옮겨 갈 세션 (PC 와 같은 기준).
+		workSession: taskWorkSession(sessionIds, task.issueKey, sessions),
 		sessions: sessionIds.map(id => sessions.get(id)).filter(session => !!session).map(session => ({
 			id: session.id, name: session.name, state: session.issueKey === task.issueKey ? session.state : 'left',
 			pendingQuestions: session.issueKey === task.issueKey ? session.pendingQuestions : 0,

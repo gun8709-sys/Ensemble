@@ -163,6 +163,8 @@
 		home: '#/',
 		reports: null,
 		reportFilter: 'all',
+		/** 보고 검색어 (보고 화면·넓은 화면 왼쪽 목록이 같이 쓴다). */
+		reportQuery: '',
 		/** 보고 화면에서 뒤로 갈 곳과, 펼친 뒤 보여 줄 파일 번호. */
 		reportBack: '#/reports',
 		reportFocus: undefined,
@@ -2735,6 +2737,43 @@
 	const PHASE_LABEL = { waiting: '답 필요', busy: '작업 중', error: '오류', ready: '대기', idle: '쉬는 중' };
 	const PHASE_DOT = { waiting: 'question', busy: 'busy', error: 'error', ready: 'awake', idle: '' };
 	const FILTERS = [['all', '전체'], ['busy', '작업 중'], ['waiting', '답 필요'], ['ready', '대기'], ['idle', '쉬는 중'], ['error', '오류']];
+	/** 보고 검색어: 공백으로 나눈 낱말이 모두 들어 있는 보고만 (대소문자 무시). 글·세션 이름·지시 대상·파일 이름에서 찾는다. */
+	function reportMatches(report, query) {
+		const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+		if (!words.length) {
+			return true;
+		}
+		const hay = [report.text, report.sessionName].concat(report.targets || [], (report.files || []).map(file => file && file.name))
+			.filter(Boolean).join('\n').toLowerCase();
+		return words.every(word => hay.includes(word));
+	}
+
+	/** 거르기 칩과 검색어를 함께 적용한 보고. */
+	function shownReports(reports) {
+		return reports.filter(report => (state.reportFilter === 'all' || report.kind === state.reportFilter) && reportMatches(report, state.reportQuery));
+	}
+
+	/** 아무것도 안 보일 때의 안내. */
+	function noReportsText(reports) {
+		return !reports.length ? '아직 보고가 없습니다.' : (state.reportQuery || '').trim() ? '검색 결과가 없습니다.' : '이 종류의 보고가 없습니다.';
+	}
+
+	/** 보고 검색 칸. 칸은 한 번만 만들고, 입력하면 목록만 다시 그린다(포커스·커서가 남는다). */
+	function reportSearchBox(onInput) {
+		const box = el('div', 'report-search');
+		const input = el('input', 'report-search-input');
+		input.type = 'search';
+		input.placeholder = '보고 검색 (글·세션·파일)';
+		input.setAttribute('aria-label', '보고 검색');
+		input.value = state.reportQuery || '';
+		input.addEventListener('input', () => {
+			state.reportQuery = input.value;
+			onInput();
+		});
+		box.appendChild(input);
+		return box;
+	}
+
 	const REPORT_FILTERS = [['all', '전체'], ['done', '완료'], ['question', '질문'], ['failed', '실패'], ['instruction', '지시'], ['answer', '즉시 답'], ['system', '자동']];
 	const REPORT_MARK = { done: '✓', failed: '!', question: '?', instruction: '→', system: '✦', answer: '⚡' };
 	const ROUTE_LABEL = { continue: '그 일을 하던 세션', idle: '남는 세션', new: '새 세션', chosen: '직접 고른 세션' };
@@ -4987,7 +5026,22 @@
 		filters.setAttribute('aria-label', '보고 거르기');
 		const list = el('main', 'list report-list');
 		root.appendChild(filters);
+		// 검색 칸은 draw 가 다시 만들지 않는다 (입력 중 포커스가 날아가지 않게).
+		root.appendChild(reportSearchBox(() => drawList()));
 		root.appendChild(list);
+		const drawList = () => {
+			list.textContent = '';
+			if (!state.reports) {
+				list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
+				return;
+			}
+			const shown = shownReports(state.reports);
+			if (!shown.length) {
+				list.appendChild(el('p', 'boot', noReportsText(state.reports)));
+				return;
+			}
+			shown.forEach(report => list.appendChild(reportItem(report)));
+		};
 		const draw = () => {
 			filters.textContent = '';
 			for (const [id, label] of REPORT_FILTERS) {
@@ -4998,17 +5052,7 @@
 				chip.setAttribute('aria-pressed', String(state.reportFilter === id));
 				filters.appendChild(chip);
 			}
-			list.textContent = '';
-			if (!state.reports) {
-				list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
-				return;
-			}
-			const shown = state.reports.filter(report => state.reportFilter === 'all' || report.kind === state.reportFilter);
-			if (!shown.length) {
-				list.appendChild(el('p', 'boot', state.reports.length ? '이 종류의 보고가 없습니다.' : '아직 보고가 없습니다.'));
-				return;
-			}
-			shown.forEach(report => list.appendChild(reportItem(report)));
+			drawList();
 		};
 		reportsView = draw;
 		draw();
@@ -5233,12 +5277,52 @@
 		}
 	}
 
+	/** 일감 카드의 두 번 누르기로 볼 간격. */
+	const TASK_DOUBLE_TAP_MS = 250;
+	/** 일감별 첫 누름 뒤 기다리는 타이머 (두 번 누름 구분). */
+	const taskTapPending = new Map();
+
+	/** 일감의 지금 작업 세션 이름 (일감의 세션 목록에서 찾는다). */
+	function workSessionName(task) {
+		const id = task && task.workSession && task.workSession.id;
+		const found = id && task.sessions ? task.sessions.find(session => session.id === id) : null;
+		return found && found.name ? found.name : '세션';
+	}
+
+	/** 일감을 지금 작업하는(또는 마지막으로 일하고 쉬는) 세션의 대화로 간다. 없으면 알린다. */
+	function openWorkSession(task) {
+		if (task && task.workSession && task.workSession.id) {
+			location.hash = '#/s/' + task.workSession.id;
+			return;
+		}
+		toast('지금 이 일감을 맡은 세션이 없습니다. 마지막으로 일한 세션이 다른 일을 하거나 닫혔습니다.');
+	}
+
 	function taskCard(task) {
 		const card = el('div', 'task-card ' + task.status);
 		card.setAttribute('role', 'link');
 		card.tabIndex = 0;
 		const open = () => { location.hash = '#/t/' + encodeURIComponent(task.issueKey); };
-		card.addEventListener('click', open);
+		// 한 번 누르면 일감 흐름, 두 번 누르면 지금 작업 세션의 대화로 간다.
+		// 한 번 누름이 곧바로 화면을 바꾸면 두 번째 누름을 못 받으니, 잠깐(TASK_DOUBLE_TAP_MS) 기다렸다 두 번째가 없으면 연다.
+		// 기다림은 일감별로 둔다 (그사이 보드가 새로 그려져 카드가 바뀌어도 두 번 누름으로 본다).
+		// 그사이 다른 곳(세션 칩·뒤로 가기)으로 옮겼으면 열지 않는다.
+		card.addEventListener('click', () => {
+			const waiting = taskTapPending.get(task.issueKey);
+			if (waiting) {
+				clearTimeout(waiting);
+				taskTapPending.delete(task.issueKey);
+				openWorkSession(task);
+				return;
+			}
+			const from = location.hash;
+			taskTapPending.set(task.issueKey, setTimeout(() => {
+				taskTapPending.delete(task.issueKey);
+				if (location.hash === from) {
+					open();
+				}
+			}, TASK_DOUBLE_TAP_MS));
+		});
 		card.addEventListener('keydown', event => {
 			if (event.key === 'Enter') {
 				event.preventDefault();
@@ -5506,6 +5590,22 @@
 		const progress = progressBar(task.progress, task.status === 'done');
 		tip(progress, typeof task.progress === 'number' ? '완성도: 에이전트가 알린 단계 가운데 끝낸 비율' : '완성도: 에이전트가 아직 단계를 알리지 않았습니다');
 		hero.appendChild(progress);
+		if (task.workSession && task.workSession.id) {
+			// 지금 작업 세션: 누르면 그 대화로 간다.
+			// 완료된 일감은 세션이 새 일을 받을 때까지 일감 표시가 남으므로 '작업 중'이라 하지 않는다.
+			const done = task.status === 'done';
+			const working = !!task.workSession.working && !done;
+			const name = workSessionName(task);
+			const line = el('a', 'task-work-session' + (working ? ' working' : ''));
+			line.href = '#/s/' + task.workSession.id;
+			line.appendChild(el('span', 'dot ' + (working ? 'busy' : 'idle')));
+			line.appendChild(el('span', 'task-work-label', done ? '이 일감을 마친 세션' : '지금 작업 세션'));
+			line.appendChild(el('span', 'task-work-name', name));
+			line.appendChild(el('span', 'task-work-state', done ? '마친 세션' : working ? '작업 중' : '쉬는 중 · 마지막으로 일한 세션'));
+			line.appendChild(svgIcon('chevron'));
+			tip(line, name + ' 대화 열기');
+			hero.appendChild(line);
+		}
 		const facts = el('div', 'task-facts');
 		if (task.createdAt) {
 			facts.appendChild(iconChip('tchip', 'born', dayText(task.createdAt) + ' ' + clockText(task.createdAt), task.origin === 'dispatch' ? '생긴 때 · 관리창 지시에서' : '생긴 때'));
@@ -5852,6 +5952,12 @@
 		}
 		const old = side.querySelector('.side-list');
 		const scroll = old && side.dataset.mode === mode ? old.scrollTop : 0;
+		// 보고 목록을 이미 그려 두었으면 검색 칸은 두고 거르기 칩과 목록만 다시 그린다 (입력 중 포커스·커서가 남는다).
+		if (mode === 'reports' && side.dataset.mode === 'reports' && old && side.querySelector('.report-search')) {
+			drawSideReports(side.querySelector('.side-filters'), old);
+			old.scrollTop = scroll;
+			return;
+		}
 		side.dataset.mode = mode;
 		side.textContent = '';
 		const head = el('div', 'side-head');
@@ -5864,6 +5970,24 @@
 		} else {
 			head.appendChild(el('div', 'side-title', '보고'));
 			const filters = el('div', 'side-filters');
+			head.appendChild(filters);
+			head.appendChild(reportSearchBox(() => {
+				const current = side.querySelector('.side-list');
+				if (current) {
+					drawSideReports(null, current);
+				}
+			}));
+			side.appendChild(head);
+			drawSideReports(filters, list);
+		}
+		side.appendChild(list);
+		list.scrollTop = scroll;
+	}
+
+	/** 왼쪽 보고 목록: 거르기 칩(filters 를 주면)과 목록을 그린다. 검색 칸은 건드리지 않는다. */
+	function drawSideReports(filters, list) {
+		if (filters) {
+			filters.textContent = '';
 			for (const [id, label] of REPORT_FILTERS) {
 				const chip = button('stat small' + (state.reportFilter === id ? ' on' : ''), label, () => {
 					state.reportFilter = id;
@@ -5872,22 +5996,19 @@
 				chip.setAttribute('aria-pressed', String(state.reportFilter === id));
 				filters.appendChild(chip);
 			}
-			head.appendChild(filters);
-			side.appendChild(head);
-			const match = /^#\/r\/([\w-]{1,80})$/.exec(location.hash);
-			const reports = state.reports;
-			if (!reports) {
-				list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
-			} else {
-				const shown = reports.filter(report => state.reportFilter === 'all' || report.kind === state.reportFilter);
-				if (!shown.length) {
-					list.appendChild(el('p', 'boot', reports.length ? '이 종류의 보고가 없습니다.' : '아직 보고가 없습니다.'));
-				}
-				shown.forEach(report => list.appendChild(reportRow(report, !!match && match[1] === report.id)));
-			}
 		}
-		side.appendChild(list);
-		list.scrollTop = scroll;
+		list.textContent = '';
+		const match = /^#\/r\/([\w-]{1,80})$/.exec(location.hash);
+		const reports = state.reports;
+		if (!reports) {
+			list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
+			return;
+		}
+		const shown = shownReports(reports);
+		if (!shown.length) {
+			list.appendChild(el('p', 'boot', noReportsText(reports)));
+		}
+		shown.forEach(report => list.appendChild(reportRow(report, !!match && match[1] === report.id)));
 	}
 
 	/** 왼쪽 보고 목록의 한 줄: 누가, 언제, 앞부분. 누르면 오른쪽에 전문이 열린다. */

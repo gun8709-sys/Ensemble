@@ -2131,6 +2131,35 @@ textarea {
 	border-bottom: 1px solid var(--border);
 }
 
+/* 보고 검색 칸 (좁은 화면은 거르기 칩 아래, 넓은 화면은 왼쪽 목록 머리) */
+.report-search {
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--border);
+}
+
+.report-search-input {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 38px;
+	padding: 6px 12px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	font-size: 14px;
+}
+
+.report-search-input:focus {
+	border-color: var(--accent);
+	outline: none;
+}
+
+.side-head .report-search {
+	padding: 6px 0 2px;
+	border-bottom: 0;
+}
+
 .stat {
 	display: flex;
 	flex: none;
@@ -4024,6 +4053,9 @@ a.agent-main:active {
 	background: var(--surface);
 	cursor: pointer;
 	-webkit-tap-highlight-color: transparent;
+	/* 두 번 누르기를 확대로 먹지 않게 */
+	touch-action: manipulation;
+	user-select: none;
 }
 
 .task-card.doing { border-left-color: var(--busy); }
@@ -4186,6 +4218,57 @@ a.agent-main:active {
 
 .task-hero:empty {
 	display: none;
+}
+
+/* 일감 흐름 머리: 지금 작업 세션 (누르면 그 대화로) */
+.task-work-session {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 40px;
+	margin-top: 10px;
+	padding: 6px 10px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--side);
+	color: var(--text);
+	text-decoration: none;
+	font-size: 13.5px;
+}
+
+.task-work-session.working {
+	border-color: color-mix(in srgb, var(--busy) 45%, var(--border));
+}
+
+.task-work-label {
+	flex: none;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.task-work-name {
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.task-work-state {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.task-work-session svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted);
 }
 
 .task-hero-top {
@@ -5622,3 +5705,6 @@ button.top-stat:active {
 	margin-top: 10px;
 	color: var(--fg);
 }
+
+/* 줄 가운데 맞춤이라 기본 점의 위 여백을 뺀다 */
+.task-work-session .dot { margin-top: 0; }

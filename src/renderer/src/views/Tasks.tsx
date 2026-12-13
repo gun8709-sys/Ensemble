@@ -5,14 +5,14 @@ import {
 	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
 	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
-import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor } from '@core/taskFlow';
+import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor, taskWorkSession } from '@core/taskFlow';
 import { taskReports } from '@core/taskReport';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { Markdown } from '../components/Markdown';
-import { Bar, Chip, EASE, Empty, IconButton } from '../components/ui';
+import { Bar, Chip, EASE, Empty, IconButton, StateDot } from '../components/ui';
 import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
@@ -27,7 +27,43 @@ const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof Circle
 	{ status: 'done', label: '완료', icon: CheckCircle2, tone: 'text-ok' },
 ];
 
-function TaskCard({ task, active }: { task: ITask; active: boolean }) {
+/** 일감의 지금 작업 세션과 그 세션 (PC·휴대폰이 같은 기준: taskWorkSession). */
+function useWorkSession(task: ITask) {
+	const sessions = useStore(state => state.snapshot?.sessions);
+	return useMemo(() => {
+		const byId = new Map((sessions ?? []).map(session => [session.id, session]));
+		const work = taskWorkSession(task.sessionIds, task.issueKey, byId);
+		const session = work && byId.get(work.id);
+		return work && session ? { working: work.working, session } : undefined;
+	}, [sessions, task.sessionIds, task.issueKey]);
+}
+
+/** 자세히 칸이 닫혀 있을 때 첫 누름 뒤 두 번째 누름을 기다리는 시간 (휴대폰과 같다). */
+const DOUBLE_CLICK_MS = 250;
+
+function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; detailOpen: boolean }) {
+	const work = useWorkSession(task);
+	// 자세히 칸이 닫혀 있으면 첫 누름에 칸이 열리며 보드 폭이 바뀌어 카드가 커서 밑에서 비켜난다. 그러면 두 번째 누름이
+	// 카드에 닿지 않아 두 번 누르기가 안 된다. 그래서 칸이 닫혀 있을 때만 잠깐 기다렸다가 두 번째 누름이 없으면 연다.
+	const pendingOpen = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(pendingOpen.current), []);
+	const openDetail = () => navigate({ name: 'tasks', issueKey: task.issueKey });
+	const onClick = () => {
+		if (detailOpen) {
+			openDetail();
+		} else if (!pendingOpen.current) {
+			pendingOpen.current = setTimeout(() => { pendingOpen.current = undefined; openDetail(); }, DOUBLE_CLICK_MS);
+		}
+	};
+	const openWork = () => {
+		clearTimeout(pendingOpen.current);
+		pendingOpen.current = undefined;
+		if (work) {
+			openChat(work.session.id);
+		} else {
+			toast(`${task.issueKey} 을(를) 지금 작업하는 세션이 없습니다`);
+		}
+	};
 	return (
 		<motion.button
 			layout="position"
@@ -37,7 +73,9 @@ function TaskCard({ task, active }: { task: ITask; active: boolean }) {
 			onDragStart={event => {
 				(event as unknown as React.DragEvent).dataTransfer.setData('text/task', task.issueKey);
 			}}
-			onClick={() => navigate({ name: 'tasks', issueKey: task.issueKey })}
+			onClick={onClick}
+			onDoubleClick={openWork}
+			title={work ? `두 번 누르면 ${work.session.name} 대화로 갑니다` : undefined}
 			initial={{ opacity: 0, y: 6 }}
 			animate={{ opacity: 1, y: 0 }}
 			exit={{ opacity: 0, scale: 0.96 }}
@@ -57,6 +95,12 @@ function TaskCard({ task, active }: { task: ITask; active: boolean }) {
 				</div>
 			)}
 			<div className="mt-2 flex items-center gap-2.5 text-[10.5px] text-faint">
+				{work && (
+					<span className={cx('inline-flex min-w-0 items-center gap-1', work.working && task.status !== 'done' ? 'text-accent' : 'text-muted')}>
+						<span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', work.working && task.status !== 'done' ? 'bg-accent' : 'bg-faint')} />
+						<span className="max-w-[9rem] truncate">{work.session.name}</span>
+					</span>
+				)}
 				<Tip label="참여한 에이전트"><span className="inline-flex items-center gap-0.5"><Users size={11} />{task.agentCount}</span></Tip>
 				<Tip label={task.status === 'done' ? '총 작업 시간' : '지금까지 작업 시간'}><span className="inline-flex items-center gap-0.5"><Clock size={11} />{formatDuration(task.workMs)}</span></Tip>
 				{task.changes.length > 0 && <Tip label="올린 변경"><span className="inline-flex items-center gap-0.5"><GitCommitHorizontal size={11} />{task.changes.length}</span></Tip>}
@@ -103,7 +147,7 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 							</div>
 							<div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
 								<AnimatePresence initial={false}>
-									{items.map(task => <TaskCard key={task.issueKey} task={task} active={task.issueKey === activeKey} />)}
+									{items.map(task => <TaskCard key={task.issueKey} task={task} active={task.issueKey === activeKey} detailOpen={!!activeKey && tasks.some(item => item.issueKey === activeKey)} />)}
 								</AnimatePresence>
 							</div>
 						</div>
@@ -332,6 +376,26 @@ async function deleteTask(task: ITask): Promise<void> {
 	}
 }
 
+/** 작업 흐름 위의 "지금 작업 세션": 진행 중이면 그 세션, 아니면 마지막으로 일하고 쉬는 세션. 누르면 그 대화로 간다. */
+function WorkSessionLink({ task }: { task: ITask }) {
+	const work = useWorkSession(task);
+	if (!work) {
+		return null;
+	}
+	// 완료된 일감은 세션이 새 일을 받을 때까지 일감 표시가 남아 있으므로 '작업 중'이라 하지 않는다.
+	const done = task.status === 'done';
+	return (
+		<Tip label={done ? '이 일감을 마친 세션 · 눌러서 대화로 가기' : work.working ? '이 일감을 지금 작업하는 세션 · 눌러서 대화로 가기' : '마지막으로 이 일감을 한 세션 (지금 다른 일감 없이 쉬는 중) · 눌러서 대화로 가기'}>
+			<button type="button" onClick={() => openChat(work.session.id)} className={cx('inline-flex max-w-[60%] items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition-colors', work.working && !done ? 'border-accent/40 bg-accent-soft text-accent hover:border-accent' : 'border-line bg-sunken text-muted hover:text-fg')}>
+				<StateDot state={work.session.state} questions={work.session.pendingQuestions} />
+				<span className="shrink-0">{done ? '마친 세션' : work.working ? '작업 중' : '쉬는 중'}</span>
+				<span className="truncate text-fg">{work.session.name}</span>
+				<ArrowUpRight size={12} className="shrink-0" />
+			</button>
+		</Tip>
+	);
+}
+
 function TaskDetail({ task }: { task: ITask }) {
 	const [events, setEvents] = useState<ITaskEvent[] | undefined>();
 	const tasksVersion = useStore(state => state.tasks);
@@ -383,7 +447,11 @@ function TaskDetail({ task }: { task: ITask }) {
 				</div>
 				<Feedback task={task} />
 				<div>
-					<div className="mb-2 text-[12px] font-semibold">작업 흐름</div>
+					<div className="mb-2 flex items-center gap-2">
+						<div className="text-[12px] font-semibold">작업 흐름</div>
+						<span className="flex-1" />
+						<WorkSessionLink task={task} />
+					</div>
 					{events ? <FlowGraph events={events} units={units} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}
 				</div>
 				{work && work.units.length > 0 && (

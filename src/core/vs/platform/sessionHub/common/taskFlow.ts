@@ -101,6 +101,44 @@ export function taskProgress(events: readonly ITaskEvent[], status: TaskStatus):
 	return Math.min(95, Math.round(values.reduce((sum, value) => sum + value, 0) / values.length));
 }
 
+// ---- 지금 작업 세션 ----
+
+/** 일감을 눌러 옮겨 갈 세션. working 은 그 세션이 지금 이 일감을 들고 있는지 (아니면 마지막으로 일하고 쉬는 중). */
+export interface ITaskWorkSession {
+	readonly id: string;
+	readonly working: boolean;
+}
+
+/** taskWorkSession 이 보는 세션 값 (ISessionHubSession 의 일부). */
+export interface ITaskWorkCandidate {
+	readonly issueKey?: string | undefined;
+	readonly hidden?: boolean;
+	readonly helperOf?: string;
+	readonly lastActivityAt?: number;
+}
+
+/**
+ * 일감의 지금 작업 세션 (PC·휴대폰 일감 보드와 작업 흐름이 함께 쓴다). 엔진의 '완료까지 하기'와 같은 기준이다.
+ * - 후보: 이 일감에 남은 세션 가운데 살아 있고 숨기지 않은 세션 (숨긴 세션은 사용자가 볼 수 없는 곳이라 고르지 않는다).
+ * - 이 일감을 든 후보가 있으면 도우미 아닌 세션 먼저, 그다음 마지막으로 움직인 세션 (working).
+ * - 없으면 마지막으로 움직인 후보가 다른 일감 없이 쉬고 있을 때만 그 세션. 다른 일감을 하고 있거나 후보가 없으면 없다.
+ */
+export function taskWorkSession(sessionIds: readonly string[], issueKey: string, sessions: ReadonlyMap<string, ITaskWorkCandidate>): ITaskWorkSession | undefined {
+	const candidates = sessionIds.flatMap((id, order) => {
+		const session = sessions.get(id);
+		return session && !session.hidden ? [{ id, session, order }] : [];
+	});
+	type Candidate = typeof candidates[number];
+	const recent = (a: Candidate, b: Candidate) => (b.session.lastActivityAt ?? 0) - (a.session.lastActivityAt ?? 0) || b.order - a.order;
+	const holder = candidates.filter(candidate => candidate.session.issueKey === issueKey)
+		.sort((a, b) => Number(!!a.session.helperOf) - Number(!!b.session.helperOf) || recent(a, b))[0];
+	if (holder) {
+		return { id: holder.id, working: true };
+	}
+	const last = [...candidates].sort(recent)[0];
+	return last && !last.session.issueKey ? { id: last.id, working: false } : undefined;
+}
+
 // ---- 누가 ----
 
 /** 사건을 일으킨 쪽. 기록에 없으면 종류로 짐작한다. */
