@@ -4633,6 +4633,30 @@
 		window.open(entry ? entry.url : file.url, '_blank', 'noopener');
 	}
 
+	/**
+	 * 휴대폰의 다운로드 폴더에 파일로 저장한다. 휴대폰 앱은 자기 저장 기능으로(내 파일 › 다운로드),
+	 * 브라우저는 받아 둔 것(없으면 PC 에서 받아)을 내려받기로 넘긴다.
+	 */
+	function saveToDevice(file) {
+		if (bridge && bridge.saveFile) {
+			bridge.saveFile(location.origin + file.url, file.name);
+			return;
+		}
+		if (bridge && bridge.openFile) {
+			toast('휴대폰 앱을 새 버전으로 올리면 다운로드 폴더에 저장할 수 있습니다. 지금은 다른 앱으로 엽니다.');
+			openOutside(file);
+			return;
+		}
+		downloadFile(file).then(entry => {
+			const link = el('a');
+			link.href = entry.url;
+			link.download = file.name;
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
+		}, error => toast(error instanceof NetworkError ? 'PC에 닿지 않아 받지 못했습니다.' : (error && error.message) || '받지 못했습니다.'));
+	}
+
 	/** 보고 화면의 파일 하나. 받아 둔 것은 바로, 아니면 받거나 바로 재생한다. */
 	function fileView(file, index) {
 		const box = el('div', 'rfile ' + file.kind);
@@ -4805,6 +4829,8 @@
 			}
 			actions.appendChild(button(textual || html ? 'secondary' : 'primary', extension === 'pdf' ? 'PDF 열기' : '다른 앱으로 열기', () => openOutside(file)));
 		}
+		// 휴대폰의 다운로드 폴더에 파일로 남긴다 (앱 안에 받아 두는 것과 따로).
+		actions.appendChild(button('secondary rfile-download', '다운로드', () => saveToDevice(file)));
 		// 휴대폰에서 지우기 단추는 늘 맨 끝에 둔다.
 		const forgetNode = actions.querySelector('.rfile-forget');
 		if (forgetNode) {

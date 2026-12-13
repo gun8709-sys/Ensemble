@@ -876,7 +876,11 @@ public class MainActivity extends AppCompatActivity {
             try {
                 HttpsURLConnection c = Net.open(url, new Net.Pinned(Store.fingerprint(this)), 5000);
                 c.setRequestProperty("Authorization", "Bearer " + Store.token(this));
-                if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+                if (c.getResponseCode() != 200) {
+                    int status = c.getResponseCode();
+                    c.disconnect();
+                    throw new Exception("HTTP " + status);
+                }
                 File dir = new File(getCacheDir(), "shared");
                 dir.mkdirs();
                 File out = new File(dir, name.replaceAll("[\\\\/:*?\"<>|]", "_"));
@@ -895,6 +899,74 @@ public class MainActivity extends AppCompatActivity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(this, "파일을 받지 못했습니다: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    /**
+     * AI 가 답·보고에 올린 PC 파일을 휴대폰의 다운로드 폴더에 저장한다 (내 파일 › 다운로드).
+     * 같은 이름이 있으면 안드로이드가 "이름 (1)" 처럼 번호를 붙인다. 받다가 실패하면 반쯤 쓴 항목을 지운다.
+     */
+    /** 다운로드 폴더에 붙일 이름: 경로·제어 문자를 바꾸고, 앞뒤의 점·공백을 깎고, 너무 길면 확장자를 남기고 줄인다. */
+    private static String safeFileName(String name) {
+        String safe = (name == null ? "" : name).replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|]", "_").replaceAll("^[.\\s]+|[.\\s]+$", "");
+        if (safe.isEmpty()) safe = "파일";
+        if (safe.length() > 120) {
+            int dot = safe.lastIndexOf('.');
+            String ext = dot > 0 && safe.length() - dot <= 10 ? safe.substring(dot) : "";
+            safe = safe.substring(0, 120 - ext.length()) + ext;
+        }
+        return safe;
+    }
+
+    /** 다운로드 폴더에 받는 중인 주소 (같은 단추를 연달아 눌러 "이름 (1)" 이 생기지 않게). */
+    private final java.util.Set<String> saving = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    private void saveToDownloads(String url, String name) {
+        if (base == null || url == null) return;
+        boolean allowed = false;
+        for (String route : FILE_ROUTES) allowed |= url.startsWith(base + route);
+        if (!allowed) return;
+        String safe = safeFileName(name);
+        if (!saving.add(url)) {
+            Toast.makeText(this, safe + " 은(는) 이미 다운로드하는 중입니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, safe + " 다운로드 중…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            Uri saved = null;
+            HttpsURLConnection c = null;
+            try {
+                c = Net.open(url, new Net.Pinned(Store.fingerprint(this)), 5000);
+                c.setRequestProperty("Authorization", "Bearer " + Store.token(this));
+                if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+                String ext = MimeTypeMap.getFileExtensionFromUrl(Uri.encode(safe));
+                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext == null ? "" : ext.toLowerCase());
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safe);
+                values.put(android.provider.MediaStore.Downloads.MIME_TYPE, mime == null ? "application/octet-stream" : mime);
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+                saved = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (saved == null) throw new Exception("다운로드 폴더에 저장하지 못했습니다.");
+                try (InputStream in = c.getInputStream(); java.io.OutputStream out = getContentResolver().openOutputStream(saved)) {
+                    if (out == null) throw new Exception("다운로드 폴더에 쓰지 못했습니다.");
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                android.content.ContentValues done = new android.content.ContentValues();
+                done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(saved, done, null, null);
+                String finalName = savedName(saved, safe);
+                runOnUiThread(() -> Toast.makeText(this, "다운로드 폴더에 저장했습니다: " + finalName, Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                if (saved != null) {
+                    try { getContentResolver().delete(saved, null, null); } catch (Exception ignored) {}
+                }
+                runOnUiThread(() -> Toast.makeText(this, "다운로드하지 못했습니다: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                if (c != null) c.disconnect();
+                saving.remove(url);
             }
         }).start();
     }
@@ -926,6 +998,8 @@ public class MainActivity extends AppCompatActivity {
         /** 화면이 연달아 PC에 닿지 못하면 부른다. 뒤에서 길을 다시 고른다. */
         @JavascriptInterface public void reconnect() { runOnUiThread(() -> connect(true)); }
         @JavascriptInterface public void openFile(String url, String name) { runOnUiThread(() -> download(url, name)); }
+        /** AI 가 올린 파일을 휴대폰의 다운로드 폴더에 저장한다. */
+        @JavascriptInterface public void saveFile(String url, String name) { runOnUiThread(() -> saveToDownloads(url, name)); }
         /** 작업 알림 설정: 방식(off|app|periodic)·알림 허용·확인 간격·알릴 일·조용한 시간·마지막 확인. */
         @JavascriptInterface public String notifyState() { return Notify.state(MainActivity.this).toString(); }
         /** 작업 알림의 더 고르는 설정(있는 값만 바꾼다): {"interval":30,"done":true,"ask":true,"error":false,"quiet":true,"quietFrom":23,"quietTo":7}. */
