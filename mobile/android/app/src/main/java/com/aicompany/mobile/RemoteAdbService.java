@@ -9,14 +9,25 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import javax.net.ssl.SSLSocket;
 import org.json.JSONObject;
@@ -107,7 +118,7 @@ public final class RemoteAdbService extends Service {
             case "waiting": return "PC 대기 중";
             case "active": return "adb 사용 중";
             case "pc-off": return "PC 에서 꺼 둠";
-            case "adb-off": return "휴대폰 adbd(5555)에 못 붙음";
+            case "adb-off": return "휴대폰 adb 가 꺼져 있음";
             case "error": return "오류";
             default: return "꺼짐";
         }
@@ -339,7 +350,8 @@ public final class RemoteAdbService extends Service {
 
     /** 대기 단계와 adb 잇기. 끝난 까닭을 돌려준다. */
     private Outcome serve(Socket s, boolean adbOff) throws Exception {
-        update(adbOff ? "adb-off" : "waiting", adbOff ? "휴대폰에서 adb tcpip 5555 를 한 번 켜 주세요." : "");
+        update(adbOff ? "adb-off" : "waiting", adbOff ? "휴대폰 개발자 옵션에서 무선 디버깅을 켜 주세요 (또는 adb tcpip 5555)." : "");
+        prepareAdbd();
         s.setSoTimeout(IDLE_TIMEOUT_MS);
         InputStream in = s.getInputStream();
         OutputStream out = s.getOutputStream();
@@ -355,14 +367,11 @@ public final class RemoteAdbService extends Service {
                 out.write("PONG\n".getBytes(StandardCharsets.UTF_8));
                 out.flush();
             } else if (line.equals("OPEN")) {
-                Socket local = new Socket();
-                try {
-                    local.connect(new InetSocketAddress("127.0.0.1", ADB_PORT), 3000);
-                } catch (Exception e) {
-                    closeQuietly(local);
-                    out.write("ERR adb tcpip 5555 가 꺼져 있음\n".getBytes(StandardCharsets.UTF_8));
+                Socket local = connectAdbd();
+                if (local == null) {
+                    out.write("ERR 휴대폰 adb 가 꺼져 있음 (무선 디버깅 또는 adb tcpip 5555)\n".getBytes(StandardCharsets.UTF_8));
                     out.flush();
-                    update("adb-off", "휴대폰에서 adb tcpip 5555 를 한 번 켜 주세요 (휴대폰을 다시 켜면 풀림).");
+                    update("adb-off", "휴대폰 개발자 옵션에서 무선 디버깅을 켜 주세요 (또는 adb tcpip 5555).");
                     return Outcome.ADB_OFF;
                 }
                 out.write("OK\n".getBytes(StandardCharsets.UTF_8));
@@ -379,6 +388,174 @@ public final class RemoteAdbService extends Service {
             // 모르는 줄은 무시한다 (새 PC 가 보내는 것일 수 있다).
         }
         return Outcome.DONE;
+    }
+
+    /** 이 휴대폰 무선 디버깅 포트로 알아 둔 것 (켤 때마다 바뀌므로 대기에 들어갈 때 미리 찾아 두고, 안 붙으면 다시 찾는다). */
+    private static volatile int lastTlsPort;
+    private static volatile long lastDiscoveryMs;
+    private static final long REDISCOVER_MS = 5 * 60_000;
+    /** 못 찾았을 때 다시 찾기까지 쉬는 시간 (사무실처럼 adb 기기가 많은 Wi-Fi 에서 OPEN 이 10초를 넘기지 않게). */
+    private static final long MISS_RETRY_MS = 30_000;
+    /** 한 번 찾은 이 휴대폰의 무선 디버깅 서비스 이름 ("adb-<일련번호>-…"). 다음에는 이것부터 푼다. */
+    private static volatile String ownServiceName = "";
+
+    private static boolean discoveredRecently() {
+        long age = System.currentTimeMillis() - lastDiscoveryMs;
+        return age < (lastTlsPort > 0 ? REDISCOVER_MS : MISS_RETRY_MS);
+    }
+
+    /** 대기에 들어갈 때 포트를 미리 찾아 둔다 (OPEN 이 오면 곧바로 답하려고). */
+    private void prepareAdbd() {
+        if (systemPort("service.adb.tls.port") > 0) return;
+        if (discoveredRecently()) return;
+        int p = discoverOwnTlsPort(2500);
+        lastDiscoveryMs = System.currentTimeMillis();
+        lastTlsPort = p;
+    }
+
+    /**
+     * 이 휴대폰의 adbd 에 붙는다. 무선 디버깅(안드로이드 11+, 포트가 켤 때마다 바뀜)을 먼저, 없으면 adb tcpip 5555.
+     * 무선 디버깅 포트는 TLS adb 라 PC 의 adb 가 이 휴대폰과 "adb pair" 로 한 번 페어링되어 있어야 한다. 못 붙으면 null.
+     */
+    private Socket connectAdbd() {
+        int prop = systemPort("service.adb.tls.port");
+        if (prop > 0) {
+            Socket s = tryLocal(prop, 1000);
+            if (s != null) return s;
+        } else {
+            int known = lastTlsPort;
+            Socket s = known > 0 ? tryLocal(known, 1000) : null;
+            if (s != null) return s;
+            // 알아 둔 포트가 없으면 5555(루프백이라 바로 끝남)를 먼저, 방금 찾아 없었으면 다시 찾지 않는다.
+            if (known <= 0) {
+                s = tryLocal(ADB_PORT, 1000);
+                if (s != null) return s;
+                if (discoveredRecently()) return null;
+            }
+            int p = discoverOwnTlsPort(2500);
+            lastDiscoveryMs = System.currentTimeMillis();
+            lastTlsPort = p;
+            if (p > 0) {
+                s = tryLocal(p, 1000);
+                if (s != null) return s;
+            }
+        }
+        return tryLocal(ADB_PORT, 1000);
+    }
+
+    private static Socket tryLocal(int port, int timeoutMs) {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress("127.0.0.1", port), timeoutMs);
+            return s;
+        } catch (Exception e) {
+            closeQuietly(s);
+            return null;
+        }
+    }
+
+    /** 시스템 속성을 읽는다 (막혀 있으면 0). */
+    private static int systemPort(String key) {
+        try {
+            Object v = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, key);
+            return Integer.parseInt(String.valueOf(v).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 무선 디버깅은 "_adb-tls-connect._tcp" 로 자기를 알린다. 같은 Wi-Fi 의 다른 휴대폰 것도 보이므로, 풀어 낸 주소가
+     * 이 휴대폰의 주소일 때만 그 포트를 쓴다 (남의 포트 번호가 이 휴대폰의 다른 앱 서버로 이어지지 않게). 못 찾으면 0.
+     */
+    private int discoverOwnTlsPort(long waitMs) {
+        NsdManager nsd = getSystemService(NsdManager.class);
+        if (nsd == null) return 0;
+        List<NsdServiceInfo> seen = new ArrayList<>();
+        NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
+            @Override public void onStartDiscoveryFailed(String type, int code) {}
+            @Override public void onStopDiscoveryFailed(String type, int code) {}
+            @Override public void onDiscoveryStarted(String type) {}
+            @Override public void onDiscoveryStopped(String type) {}
+            @Override public void onServiceFound(NsdServiceInfo info) { synchronized (seen) { seen.add(info); } }
+            @Override public void onServiceLost(NsdServiceInfo info) {}
+        };
+        try {
+            nsd.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, listener);
+        } catch (Exception e) {
+            return 0;
+        }
+        try {
+            // 앱 열기(onStartCommand)나 끄기가 sleeper 를 깨워도 마감까지는 기다린다 (끄면 바로 그만).
+            long end = System.currentTimeMillis() + waitMs;
+            synchronized (sleeper) {
+                long left;
+                while (running && (left = end - System.currentTimeMillis()) > 0) {
+                    try { sleeper.wait(left); } catch (InterruptedException e) { break; }
+                }
+            }
+        } finally {
+            try { nsd.stopServiceDiscovery(listener); } catch (Exception ignored) {}
+        }
+        List<NsdServiceInfo> list;
+        synchronized (seen) { list = new ArrayList<>(seen); }
+        String mine = ownServiceName;
+        if (!mine.isEmpty()) {
+            // 이 휴대폰 이름(접두어 adb-<일련번호>)을 맨 앞으로.
+            String prefix = mine.lastIndexOf('-') > 0 ? mine.substring(0, mine.lastIndexOf('-')) : mine;
+            list.sort((x, y) -> Boolean.compare(!String.valueOf(x.getServiceName()).startsWith(prefix), !String.valueOf(y.getServiceName()).startsWith(prefix)));
+        }
+        Set<InetAddress> own = ownAddresses();
+        int tries = 0;
+        for (NsdServiceInfo info : list) {
+            // PC 는 OPEN 답을 10초만 기다린다. 이름 풀기는 몇 개만 한다.
+            if (!running || tries++ >= 3) break;
+            NsdServiceInfo r = resolve(nsd, info, 1500);
+            if (r != null && r.getPort() > 0 && isOwn(r, own)) {
+                ownServiceName = String.valueOf(info.getServiceName());
+                return r.getPort();
+            }
+        }
+        return 0;
+    }
+
+    private static Set<InetAddress> ownAddresses() {
+        Set<InetAddress> out = new LinkedHashSet<>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                for (InetAddress a : Collections.list(ni.getInetAddresses())) out.add(a);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isOwn(NsdServiceInfo info, Set<InetAddress> own) {
+        List<InetAddress> hosts = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 34) hosts.addAll(info.getHostAddresses());
+        if (info.getHost() != null) hosts.add(info.getHost());
+        for (InetAddress h : hosts) {
+            if (h.isLoopbackAddress() || own.contains(h)) return true;
+        }
+        return false;
+    }
+
+    /** 하나씩 푼다. 시간을 넘기면 (API 34+) 풀기를 거둬 다음 풀기가 "이미 진행 중" 으로 막히지 않게 한다. */
+    @SuppressWarnings("deprecation")
+    private static NsdServiceInfo resolve(NsdManager nsd, NsdServiceInfo info, long waitMs) {
+        final NsdServiceInfo[] out = { null };
+        CountDownLatch done = new CountDownLatch(1);
+        NsdManager.ResolveListener listener = new NsdManager.ResolveListener() {
+            @Override public void onResolveFailed(NsdServiceInfo i, int code) { done.countDown(); }
+            @Override public void onServiceResolved(NsdServiceInfo i) { out[0] = i; done.countDown(); }
+        };
+        try {
+            nsd.resolveService(info, listener);
+            if (!done.await(waitMs, TimeUnit.MILLISECONDS) && Build.VERSION.SDK_INT >= 34) {
+                try { nsd.stopServiceResolution(listener); } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+        return out[0];
     }
 
     /** PC 스트림과 adbd 를 날 바이트로 잇는다. 한쪽이 닫히면 다른 쪽도 닫는다. */

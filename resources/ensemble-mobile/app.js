@@ -6249,8 +6249,8 @@
 			option.appendChild(text);
 			body.appendChild(option);
 			body.appendChild(el('p', 'muted', 'PC 설정에서도 원격 디버깅을 켜야 합니다. PC 에서 adb connect 127.0.0.1:47830 으로 붙습니다.'));
-			body.appendChild(el('p', 'muted', '휴대폰에서 adb tcpip 5555 를 한 번 켜 두어야 합니다 (USB 로 한 번, 휴대폰을 다시 켜면 풀림).'));
-			body.appendChild(el('p', 'muted', '주의: adb tcpip 5555 를 켜 두면 같은 Wi-Fi 의 다른 기기도 이 휴대폰에 붙기를 시도할 수 있습니다 (허용 창은 뜸). 다 쓰면 PC 에서 adb usb 를 하거나 휴대폰을 다시 켜서 끄세요.'));
+			body.appendChild(el('p', 'muted', '휴대폰 개발자 옵션에서 무선 디버깅을 켜 두세요 (PC 의 adb 가 이 휴대폰과 한 번 페어링되어 있어야 함). 앱이 무선 디버깅 포트를 알아서 찾습니다. 무선 디버깅은 밖에서도 Wi-Fi 에 붙어 있어야 켜지고 (모바일 데이터만으로는 안 됨), Wi-Fi 가 바뀌면 꺼지므로 새 Wi-Fi 에서 다시 켜고 "이 네트워크 허용"을 눌러야 합니다. 무선 디버깅 대신 adb tcpip 5555 도 됩니다.'));
+			body.appendChild(el('p', 'muted', '주의: adb tcpip 5555 를 켜 두면 같은 Wi-Fi 의 다른 기기도 이 휴대폰에 붙기를 시도할 수 있습니다 (허용 창은 뜸). 다 쓰면 PC 에서 adb usb 를 하거나 휴대폰을 다시 켜서 끄세요. 무선 디버깅은 페어링한 PC 만 붙습니다.'));
 			body.appendChild(el('p', 'muted', '켜 두는 동안 배터리를 조금 쓰니 쓸 때만 켜세요. NAS 중계로 붙은 adb 를 10분 넘게 놀리면 끊길 수 있으니 그때는 adb connect 를 다시 하세요.'));
 			// 켜 둔 동안 상태가 바뀌면 다시 그린다.
 			if (on) {

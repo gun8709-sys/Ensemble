@@ -339,7 +339,7 @@ function MobileSection() {
 							</div>
 							<div className="space-y-0.5 text-muted">
 								<div>켜면 휴대폰이 앙상블 연결로 붙어 있는 동안 이 PC 에서 <span className="selectable font-mono text-fg">adb connect 127.0.0.1:{status.adb.port}</span> 로 휴대폰에 붙을 수 있습니다.</div>
-								<div className="text-faint">휴대폰 앱 설정에서도 켜야 하고, 휴대폰에서 adb tcpip 5555 가 켜져 있어야 합니다 (휴대폰을 다시 켜면 풀림). NAS 중계로 붙은 adb 를 10분 넘게 놀리면 끊길 수 있으니 그때는 adb connect 를 다시 하세요.</div>
+								<div className="text-faint">휴대폰 앱 설정에서도 켜야 하고, 휴대폰 개발자 옵션의 무선 디버깅이 켜져 있어야 합니다 (이 PC 의 adb 와 adb pair 로 한 번 페어링, 휴대폰은 Wi-Fi 에 붙어 있어야 함. 또는 adb tcpip 5555). NAS 중계로 붙은 adb 를 10분 넘게 놀리면 끊길 수 있으니 그때는 adb connect 를 다시 하세요.</div>
 							</div>
 							{status.adb.lastError && <div className="text-bad">{status.adb.lastError}</div>}
 							<div className="flex items-center gap-2">
