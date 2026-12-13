@@ -5608,3 +5608,17 @@ button.top-stat:active {
 .side-list .row.on.busy {
 	background: color-mix(in srgb, var(--busy) 10%, var(--surface));
 }
+
+/* 메뉴 › 연결된 PC › 전원 (끄기·절전·다시 켜기) */
+.pc-power {
+	margin-top: 14px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+.pc-power .pc-ready {
+	margin-bottom: 10px;
+}
+.usage-routing-now {
+	margin-top: 10px;
+	color: var(--fg);
+}

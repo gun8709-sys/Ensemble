@@ -275,6 +275,7 @@
 		external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
 		sun: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
 		moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z',
+		power: 'M12 3v8M6.3 6.6a8 8 0 1 0 11.4 0',
 		// 오래 쉬면 유휴로 넘어감: 달 옆에 zzz.
 		moonZzz: 'M16 15.8A7.2 7.2 0 0 1 7.1 6.9 7.2 7.2 0 1 0 16 15.8zM13 6.5h2.5L13 9h2.5M16.5 3.2h3l-3 3h3M20 .3h3.4L20 3.7h3.4',
 		hurry: 'M4 6l7 6-7 6zM13 6l7 6-7 6z',
@@ -6261,6 +6262,172 @@
 		return panel;
 	}
 
+	/** 사용량 따라 AI 고르기의 기준 고르기 (PC 설정 화면과 같은 값). */
+	const USAGE_MARGINS = [5, 10, 15, 20, 30, 50];
+	const USAGE_RESERVES = [0, 5, 10, 20, 30];
+
+	/**
+	 * 메뉴 › 사용량 따라 AI 고르기: 관리 화면에서 AI 를 말하지 않고 맡긴 일을 남은 사용량이 많은 AI 쪽에 더 준다.
+	 * PC 설정의 «AI 계정 · 남은 사용량» 아래 설정과 같은 것을 휴대폰에서 켜고 끄고 기준을 고른다.
+	 */
+	function usageRoutingPanel() {
+		const panel = el('section', 'panel');
+		panel.appendChild(el('h3', null, '사용량 따라 AI 고르기'));
+		const body = el('div');
+		body.appendChild(el('p', 'muted', '불러오는 중…'));
+		panel.appendChild(body);
+		let saving = false;
+		const draw = data => {
+			body.textContent = '';
+			const routing = data.routing || { enabled: false, margin: 15, reserve: 10 };
+			const editable = data.editable !== false;
+			const save = async (change, done) => {
+				if (saving) {
+					return;
+				}
+				saving = true;
+				try {
+					draw(await api('/api/usage-routing/set', change));
+					if (done) {
+						toast(done);
+					}
+				} catch (error) {
+					toast(error.message || '바꾸지 못했습니다.');
+				} finally {
+					saving = false;
+				}
+			};
+			const option = el('label', 'kind');
+			const box = el('input');
+			box.type = 'checkbox';
+			box.checked = !!routing.enabled;
+			box.disabled = !editable;
+			box.addEventListener('change', () => save({ enabled: box.checked }, box.checked ? '남은 사용량이 많은 AI 에 일을 더 줍니다.' : '사용량을 보지 않고 전처럼 맡깁니다 (새 세션은 Claude).'));
+			option.appendChild(box);
+			const text = el('div');
+			text.appendChild(el('div', 'kind-name', routing.enabled ? '켜짐' : '꺼짐'));
+			text.appendChild(el('div', 'kind-reason', '관리 화면에서 AI 를 말하지 않고 맡긴 일을 많이 남은 AI 쪽에 더 줍니다.'));
+			option.appendChild(text);
+			body.appendChild(option);
+
+			const choices = (label, help, values, current, format, key) => {
+				body.appendChild(el('div', 'notify-label', label));
+				body.appendChild(el('p', 'muted', help));
+				const row = el('div', 'notify-row');
+				for (const value of values) {
+					const chip = button('chip-button' + (current === value ? ' on' : ''), format(value), () => {
+						if (current !== value) {
+							save({ [key]: value });
+						}
+					});
+					chip.disabled = !editable || !routing.enabled;
+					chip.setAttribute('aria-pressed', current === value ? 'true' : 'false');
+					row.appendChild(chip);
+				}
+				body.appendChild(row);
+			};
+			choices('많이 남은 쪽 먼저', '5시간·1주 중 적게 남은 양의 차이가 이만큼 나면 많이 남은 AI 의 세션을 먼저 고릅니다.',
+				USAGE_MARGINS, routing.margin, value => value + '%p', 'margin');
+			choices('거의 다 쓴 AI 피하기', '이만큼 아래로 남은 AI 는 하던 일도 다른 AI 에 맡깁니다.',
+				USAGE_RESERVES, routing.reserve, value => value ? value + '% 아래' : '피하지 않음', 'reserve');
+
+			const known = (data.usages || []).filter(usage => usage.remaining !== undefined && usage.remaining !== null);
+			const amounts = known.map(usage => usage.label + ' ' + usage.remaining + '%').join(' · ');
+			const now = !routing.enabled ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+				: data.note ? '지금: ' + data.note
+					: '지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다' + (amounts ? ' (' + amounts + ')' : '') + '.';
+			body.appendChild(el('p', 'muted usage-routing-now', now));
+			body.appendChild(el('p', 'muted', '지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.'));
+			if (!editable) {
+				body.appendChild(el('p', 'muted', 'PC 앙상블을 새 버전으로 올리면 여기서 바꿀 수 있습니다.'));
+			}
+		};
+		api('/api/usage-routing').then(draw, error => {
+			body.textContent = '';
+			// PC 가 답은 했지만 거절했으면 이 기능을 모르는 옛 PC 다.
+			body.appendChild(el('p', 'muted', error instanceof ApiError ? 'PC 앙상블을 새 버전으로 올리면 여기서 고를 수 있습니다.' : 'PC 에 닿지 않아 불러오지 못했습니다.'));
+		});
+		return panel;
+	}
+
+	const POWER_VERB = { shutdown: 'PC 를 끕니다', reboot: 'PC 를 다시 켭니다' };
+
+	/**
+	 * 메뉴 › 연결된 PC › 전원: 이 PC 를 끄기·절전·다시 켜기(재부팅). 끄기·다시 켜기는 1분 뒤로 걸어 두고 그 사이 취소할 수 있다.
+	 * 끈 PC 는 연결이 끊긴 화면의 "PC 켜기"(NAS 중계 · Wake-on-LAN)로 다시 켠다.
+	 */
+	function powerPanel() {
+		const box = el('div', 'pc-power');
+		let timer = 0;
+		/** 걸어 둔 끄기·다시 켜기가 일어날 휴대폰 시각 (PC 가 보낸 남은 시간으로 센다). */
+		let deadline = 0;
+		const draw = (status, fresh) => {
+			clearTimeout(timer);
+			box.textContent = '';
+			if (fresh) {
+				deadline = status && status.scheduled ? Date.now() + status.scheduled.left : 0;
+			}
+			if (!status || !status.available) {
+				box.hidden = true;
+				return;
+			}
+			box.hidden = false;
+			box.appendChild(el('div', 'notify-label', 'PC 전원'));
+			const scheduled = status.scheduled;
+			if (scheduled && deadline > Date.now()) {
+				const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+				const card = el('div', 'pc-ready');
+				const words = el('div', 'pc-ready-words');
+				words.appendChild(el('div', 'pc-ready-title', left + '초 뒤 ' + POWER_VERB[scheduled.action]));
+				words.appendChild(el('div', 'muted', '취소하면 PC 를 그대로 둡니다.'));
+				card.appendChild(words);
+				card.appendChild(pcButton('primary', 'close', '취소', '걸어 둔 끄기·다시 켜기를 취소합니다', () => run('cancel')));
+				box.appendChild(card);
+				timer = setTimeout(() => {
+					if (box.isConnected) {
+						draw(status);
+					}
+				}, 1000);
+			}
+			const row = el('div', 'notify-row pc-actions');
+			row.appendChild(pcButton('secondary', 'power', '끄기', '1분 뒤 PC 를 끕니다 (그 사이 취소할 수 있음)', () => confirmRun('shutdown', status)));
+			row.appendChild(pcButton('secondary', 'moon', '절전', 'PC 를 절전 상태로 둡니다', () => confirmRun('sleep', status)));
+			row.appendChild(pcButton('secondary', 'rotate', '다시 켜기', '1분 뒤 PC 를 다시 켭니다 (재부팅)', () => confirmRun('reboot', status)));
+			box.appendChild(row);
+			if (status.wake && status.wake.note) {
+				box.appendChild(el('p', 'muted', status.wake.note));
+			}
+		};
+		const run = async action => {
+			try {
+				const next = await api('/api/pc-power', { action });
+				draw(next, true);
+				toast(action === 'cancel' ? 'PC 끄기·다시 켜기를 취소했습니다.'
+					: action === 'sleep' ? '곧 PC 가 절전에 들어갑니다. 연결이 끊긴 화면의 "PC 켜기"로 깨웁니다.'
+						: '1분 뒤 ' + POWER_VERB[action] + '. 그 사이 여기서 취소할 수 있습니다.');
+			} catch (error) {
+				toast(error.message || '하지 못했습니다.');
+			}
+		};
+		const confirmRun = async (action, status) => {
+			const busy = status.busy ? '지금 작업 중인 세션이 ' + status.busy + '개 있습니다. 하던 일은 멈추고, 다시 켜면 이어서 할 수 있습니다. ' : '';
+			const unsaved = 'PC 의 다른 프로그램은 저장하지 않은 것을 묻지 않고 닫힙니다. ';
+			const titles = { shutdown: 'PC 를 끌까요?', sleep: 'PC 를 절전할까요?', reboot: 'PC 를 다시 켤까요?' };
+			const details = {
+				shutdown: busy + unsaved + '1분 뒤 꺼집니다. ' + (status.wake && status.wake.ready ? '연결이 끊긴 화면의 "PC 켜기"로 다시 켤 수 있습니다.' : (status.wake && status.wake.note) || ''),
+				sleep: busy + '5초 뒤 절전에 들어갑니다. 연결이 끊긴 화면의 "PC 켜기"로 깨웁니다.',
+				reboot: busy + unsaved + '1분 뒤 다시 켜집니다. Windows 로그인 뒤 앙상블이 저절로 켜지면 다시 이어집니다.',
+			};
+			const labels = { shutdown: '끄기', sleep: '절전', reboot: '다시 켜기' };
+			if (await ask(titles[action], details[action], labels[action])) {
+				await run(action);
+			}
+		};
+		box.hidden = true;
+		api('/api/pc-power/status').then(status => draw(status, true), () => draw(null, true));
+		return box;
+	}
+
 	function renderMenu() {
 		root.textContent = '';
 		root.appendChild(header('메뉴', '', { back: '#/' }));
@@ -6277,6 +6444,9 @@
 		info.appendChild(pcBox);
 		drawPc(snapshot && snapshot.pc);
 		refreshPc();
+		if (!state.offline) {
+			info.appendChild(powerPanel());
+		}
 		page.appendChild(info);
 
 		// AI 별 남은 사용량 (자세히)
@@ -6287,6 +6457,9 @@
 			usagePanel.appendChild(usageBox);
 			drawUsage(usageBox, true);
 			page.appendChild(usagePanel);
+		}
+		if (!state.offline) {
+			page.appendChild(usageRoutingPanel());
 		}
 
 		const look = el('section', 'panel');

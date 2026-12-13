@@ -19,7 +19,7 @@ import {
 } from '../common/mobileConnect.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
-import { IDispatchPlan, requestedKind } from '../common/sessionDispatch.js';
+import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, requestedKind, usagePreference } from '../common/sessionDispatch.js';
 import {
 	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
@@ -31,6 +31,7 @@ import type { IPcUpdateStatus } from '../common/pcUpdate.js';
 import { writeFileDurable } from './durableFiles.js';
 import { IAdbTunnelTimings, MobileAdbTunnel } from './mobileAdbTunnel.js';
 import { IMobileCertificate, loadOrCreateCertificate } from './mobileCertificate.js';
+import { IPcPowerControl, PC_POWER_ACTIONS, PcPowerAction } from './pcPower.js';
 import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } from './mobileRelayClient.js';
 
 // 휴대폰 앱이 이 PC 의 앙상블에 접속하는 원격 서버.
@@ -72,6 +73,8 @@ export interface IMobileHub {
 	/** 남은 사용량을 지금 공급자에 다시 묻는다 (휴대폰의 사용량 새로고침 단추). */
 	refreshProviders?(): Promise<IProviderStatus[]>;
 	readonly onDidChangeProviders?: Event<readonly IProviderStatus[]>;
+	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
+	setUsageRouting?(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 }
 
 /** 휴대폰에 보내는 AI 사용량 (로그인 안내 문구·명령은 빼고 표시에 쓰는 값만). */
@@ -124,6 +127,8 @@ export interface IMobileConnectCoreOptions {
 	readonly treatLoopbackAsRelayed: boolean;
 	/** 휴대폰에서 PC 앙상블을 업데이트·다시 시작한다. 없으면 휴대폰 메뉴에 보이지 않는다. */
 	readonly pc?: IMobilePcControl;
+	/** 휴대폰에서 이 PC 를 끄기·절전·다시 켜기. 없으면 휴대폰 메뉴에 보이지 않는다. */
+	readonly power?: IPcPowerControl;
 	log(message: string): void;
 	/** 휴대폰 원격 디버깅 터널의 PING·조용함·OPEN 답 시간. 시험에서 줄인다. */
 	readonly adbTimings?: Partial<IAdbTunnelTimings>;
@@ -1355,6 +1360,49 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		};
 	}
 
+	/** 사용량 따라 고르기 설정과, 지금 사용량으로 본 판단 (PC 설정 화면의 "지금:" 줄과 같은 판단). */
+	private async usageRouting(): Promise<object> {
+		const hub = this.options.hub;
+		const [snapshot, providers] = await Promise.all([hub.getSnapshot(), hub.getProviders?.().catch(() => []) ?? Promise.resolve([])]);
+		const usages: IKindUsage[] = providers.filter(provider => provider.kind === SessionKind.Claude || provider.kind === SessionKind.Codex).map(provider => ({
+			kind: provider.kind === SessionKind.Codex ? 'codex' : 'claude', label: provider.label,
+			available: provider.installed && provider.loggedIn !== false, remaining: remainingPercent(provider.limits?.windows),
+		}));
+		const routing = snapshot.usageRouting;
+		const judged = routing ? usagePreference(usages, routing) : { avoid: [] };
+		return {
+			routing, editable: !!hub.setUsageRouting, note: judged.note,
+			usages: usages.map(usage => ({ kind: usage.kind, label: usage.label, available: usage.available, remaining: usage.remaining === undefined ? undefined : Math.round(usage.remaining) })),
+		};
+	}
+
+	/** 휴대폰 메뉴의 PC 전원 카드: 걸어 둔 끄기, 일하는 세션 수, 끈 뒤 휴대폰에서 다시 켤 수 있는지. */
+	private async powerStatus(): Promise<object> {
+		const power = this.options.power;
+		const snapshot = await this.options.hub.getSnapshot();
+		const relay = this.relaySettings();
+		const wake = this.relay.wake;
+		let wakeNote: string;
+		if (!relayUsable(relay) || !relay.enabled) {
+			wakeNote = 'NAS 중계를 켜 두어야 끈 PC 를 휴대폰에서 다시 켤 수 있습니다.';
+		} else if (!wake) {
+			wakeNote = this.relay.connected ? 'PC 가 랜선(집 네트워크)으로 NAS 중계에 붙어야 켜기 신호를 받을 랜카드를 알립니다.' : 'NAS 중계에 연결되면 다시 켤 수 있는지 알려 드립니다.';
+		} else if (wake.magic === false) {
+			wakeNote = `랜카드(${wake.adapter})의 "매직 패킷 웨이크 온"이 꺼져 있어 다시 켜지 못할 수 있습니다.`;
+		} else if (wake.shutdownWake === false) {
+			wakeNote = '절전에서는 깨울 수 있지만, 끈 상태에서 깨우기(랜카드 "종료 시 웨이크 온 랜")가 꺼져 있어 끈 PC 는 다시 켜지 못할 수 있습니다.';
+		} else {
+			wakeNote = '끈 뒤에는 연결이 끊긴 화면의 "PC 켜기"로 다시 켭니다 (BIOS 의 Wake-on-LAN 도 켜져 있어야 합니다).';
+		}
+		return {
+			available: !!power,
+			// 휴대폰과 PC 의 시계가 어긋나도 되게, 남은 시간(ms)으로 보낸다.
+			scheduled: power?.scheduled ? { action: power.scheduled.action, left: Math.max(0, power.scheduled.at - Date.now()) } : undefined,
+			busy: snapshot.sessions.filter(session => !session.hidden && session.state === 'busy').length,
+			wake: { ready: !!wake && wake.magic !== false && relay.enabled, note: wakeNote },
+		};
+	}
+
 	/** PC 앙상블 업데이트 상태가 바뀌었다(새 버전을 받음·적용 중 등). 휴대폰이 스냅숏을 다시 받게 한다. */
 	pcChanged(): void {
 		this.gen++;
@@ -1430,6 +1478,42 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			}
 			case '/api/pc-update':
 				return this.pcStatus(true);
+			case '/api/pc-power/status':
+				return this.powerStatus();
+			case '/api/pc-power': {
+				const power = this.options.power;
+				if (!power) {
+					throw new RequestError(404, '이 PC 는 휴대폰에서 전원을 다루지 못합니다.');
+				}
+				const action = text('action') as PcPowerAction;
+				if (!PC_POWER_ACTIONS.includes(action)) {
+					throw new RequestError(400, '없는 전원 동작입니다.');
+				}
+				await power.run(action);
+				return this.powerStatus();
+			}
+			case '/api/usage-routing':
+				return this.usageRouting();
+			case '/api/usage-routing/set': {
+				if (!hub.setUsageRouting) {
+					throw new RequestError(404, '이 PC 는 사용량 따라 고르기를 바꾸지 못합니다.');
+				}
+				const change: { enabled?: boolean; margin?: number; reserve?: number } = {};
+				if (typeof data['enabled'] === 'boolean') {
+					change.enabled = data['enabled'];
+				}
+				for (const key of ['margin', 'reserve'] as const) {
+					if (data[key] !== undefined) {
+						const value = data[key];
+						if (typeof value !== 'number' || !Number.isFinite(value)) {
+							throw new RequestError(400, '기준 값이 숫자가 아닙니다.');
+						}
+						change[key] = value;
+					}
+				}
+				await hub.setUsageRouting(change);
+				return this.usageRouting();
+			}
 			case '/api/pc-update/check':
 				return this.pcControl().check();
 			case '/api/pc-update/apply':
