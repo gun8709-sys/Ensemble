@@ -4634,6 +4634,16 @@
 		window.open(entry ? entry.url : file.url, '_blank', 'noopener');
 	}
 
+	/** APK 를 받아 안드로이드 설치 화면을 띄운다 (휴대폰 앱 2.1.12 부터). 옛 앱은 다운로드 폴더에 저장한다. */
+	function installOnDevice(file) {
+		if (bridge && bridge.installFile) {
+			bridge.installFile(location.origin + file.url, file.name);
+			return;
+		}
+		toast('휴대폰 앱을 새 버전으로 올리면 바로 설치할 수 있습니다. 지금은 다운로드 폴더에 저장합니다.');
+		saveToDevice(file);
+	}
+
 	/**
 	 * 휴대폰의 다운로드 폴더에 파일로 저장한다. 휴대폰 앱은 자기 저장 기능으로(내 파일 › 다운로드),
 	 * 브라우저는 받아 둔 것(없으면 PC 에서 받아)을 내려받기로 넘긴다.
@@ -4828,7 +4838,14 @@
 			} else if (!entry) {
 				saveButton('받아 두기', () => { /* 받아 두면 다른 앱으로 열 때도 바로 연다 */ });
 			}
-			actions.appendChild(button(textual || html ? 'secondary' : 'primary', extension === 'pdf' ? 'PDF 열기' : '다른 앱으로 열기', () => openOutside(file)));
+			// APK 는 "설치" 단추가 따로 있으니(휴대폰 앱) 다른 앱으로 열기를 두지 않는다 (검사 없는 설치 길이 되지 않게).
+			if (!(bridge && extension === 'apk')) {
+				actions.appendChild(button(textual || html ? 'secondary' : 'primary', extension === 'pdf' ? 'PDF 열기' : '다른 앱으로 열기', () => openOutside(file)));
+			}
+		}
+		// 휴대폰 앱이면 APK 는 받아서 바로 설치 화면을 띄운다 (브라우저는 설치할 수 없어 단추를 두지 않는다).
+		if (bridge && extensionOf(file.name) === 'apk') {
+			actions.appendChild(button('primary rfile-install', '설치', () => installOnDevice(file)));
 		}
 		// 휴대폰의 다운로드 폴더에 파일로 남긴다 (앱 안에 받아 두는 것과 따로).
 		actions.appendChild(button('secondary rfile-download', '다운로드', () => saveToDevice(file)));

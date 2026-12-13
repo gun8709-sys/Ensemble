@@ -903,10 +903,6 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
-    /**
-     * AI 가 답·보고에 올린 PC 파일을 휴대폰의 다운로드 폴더에 저장한다 (내 파일 › 다운로드).
-     * 같은 이름이 있으면 안드로이드가 "이름 (1)" 처럼 번호를 붙인다. 받다가 실패하면 반쯤 쓴 항목을 지운다.
-     */
     /** 다운로드 폴더에 붙일 이름: 경로·제어 문자를 바꾸고, 앞뒤의 점·공백을 깎고, 너무 길면 확장자를 남기고 줄인다. */
     private static String safeFileName(String name) {
         String safe = (name == null ? "" : name).replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|]", "_").replaceAll("^[.\\s]+|[.\\s]+$", "");
@@ -922,6 +918,10 @@ public class MainActivity extends AppCompatActivity {
     /** 다운로드 폴더에 받는 중인 주소 (같은 단추를 연달아 눌러 "이름 (1)" 이 생기지 않게). */
     private final java.util.Set<String> saving = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
+    /**
+     * AI 가 답·보고에 올린 PC 파일을 휴대폰의 다운로드 폴더에 저장한다 (내 파일 › 다운로드).
+     * 같은 이름이 있으면 안드로이드가 "이름 (1)" 처럼 번호를 붙인다. 받다가 실패하면 반쯤 쓴 항목을 지운다.
+     */
     private void saveToDownloads(String url, String name) {
         if (base == null || url == null) return;
         boolean allowed = false;
@@ -971,6 +971,148 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
+    /** 설치하려고 받는 중인 주소 (연달아 눌러도 한 번만 받게). */
+    private final java.util.Set<String> installing = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /**
+     * AI 가 답·보고에 올린 APK 를 PC 에서 받아 안드로이드 설치 화면을 띄운다. 마지막 "설치"는 사람이 누른다 (안드로이드 규칙).
+     * - 앙상블이 앱을 설치하도록 허용되지 않았으면 그 설정 화면을 연다.
+     * - 같은 앱이 다른 서명으로 깔려 있거나 더 새 판이 깔려 있으면 설치 화면 대신 까닭과 "앱 정보" (지우기) 를 보여 준다
+     *   (안드로이드는 그때 "앱이 설치되지 않음" 만 띄워 까닭을 알 수 없다).
+     */
+    private void installFromPc(String url, String name) {
+        if (base == null || url == null) return;
+        boolean allowed = false;
+        for (String route : FILE_ROUTES) allowed |= url.startsWith(base + route);
+        if (!allowed) return;
+        String safe = safeFileName(name);
+        if (!safe.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+            Toast.makeText(this, "APK 파일만 설치할 수 있습니다.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this, "앙상블이 앱을 설치하도록 허용한 뒤 다시 \"설치\"를 누르세요.", Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException ignored) {}
+            return;
+        }
+        if (!installing.add(url)) {
+            Toast.makeText(this, safe + " 은(는) 이미 받는 중입니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, safe + " 받는 중…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            HttpsURLConnection c = null;
+            try {
+                // 요청마다 따로 받는다 (다른 APK 를 받는 중일 때 그 파일을 지우지 않게). 전에 받은 것은 아무것도 받지 않을 때 지운다.
+                File root = new File(getCacheDir(), "shared/install");
+                synchronized (installing) {
+                    if (installing.size() == 1) deleteTree(root);
+                }
+                File dir = new File(root, Long.toString(System.nanoTime()));
+                if (!dir.mkdirs()) throw new Exception("임시 폴더를 만들지 못했습니다.");
+                File apk = new File(dir, safe);
+                c = Net.open(url, new Net.Pinned(Store.fingerprint(this)), 5000);
+                c.setRequestProperty("Authorization", "Bearer " + Store.token(this));
+                if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(apk)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                android.content.pm.PackageManager pm = getPackageManager();
+                // 안드로이드 10 의 아카이브 읽기는 GET_SIGNATURES 가 있어야 서명을 모은다 (없으면 signingInfo 가 비어 서명 검사가 빠진다).
+                @SuppressWarnings("deprecation")
+                int flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES | android.content.pm.PackageManager.GET_SIGNATURES;
+                android.content.pm.PackageInfo theirs = pm.getPackageArchiveInfo(apk.getPath(), flags);
+                if (theirs == null) throw new Exception("설치 파일이 아니거나 깨졌습니다.");
+                String conflict = installConflict(theirs);
+                if (conflict != null) {
+                    String target = theirs.packageName;
+                    boolean installed = isInstalled(target);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("설치할 수 없습니다").setMessage(conflict).setNegativeButton("닫기", null);
+                        if (installed) {
+                            dialog.setPositiveButton("앱 정보 열기", (d, w) -> {
+                                try {
+                                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + target)));
+                                } catch (ActivityNotFoundException ignored) {}
+                            });
+                        }
+                        dialog.show();
+                    });
+                    return;
+                }
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", apk);
+                Intent install = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                runOnUiThread(() -> {
+                    try { startActivity(install); }
+                    catch (ActivityNotFoundException e) { Toast.makeText(this, "설치 화면을 열 수 없습니다.", Toast.LENGTH_LONG).show(); }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "설치 파일을 받지 못했습니다: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                if (c != null) c.disconnect();
+                installing.remove(url);
+            }
+        }).start();
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        file.delete();
+    }
+
+    private boolean isInstalled(String packageName) {
+        try {
+            getPackageManager().getPackageInfo(packageName, 0);
+            return true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    /** 설치하면 실패할 까닭 (시험 전용 빌드, 이미 깔린 같은 앱의 다른 서명·더 새 판). 없으면 null. */
+    private String installConflict(android.content.pm.PackageInfo theirs) {
+        if (theirs.applicationInfo != null && (theirs.applicationInfo.flags & ApplicationInfo.FLAG_TEST_ONLY) != 0) {
+            return "시험 전용 빌드(testOnly)라 휴대폰에서 설치할 수 없습니다.\nAndroid Studio 실행 단추 대신 gradle assembleDebug/assembleRelease 로 다시 만드세요.";
+        }
+        android.content.pm.PackageManager pm = getPackageManager();
+        android.content.pm.PackageInfo mine;
+        try {
+            mine = pm.getPackageInfo(theirs.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+        } catch (android.content.pm.PackageManager.NameNotFoundException notInstalled) {
+            return null;
+        }
+        String label = mine.applicationInfo != null ? String.valueOf(pm.getApplicationLabel(mine.applicationInfo)) : theirs.packageName;
+        if (theirs.signingInfo != null && mine.signingInfo != null) {
+            android.content.pm.Signature[] a = mine.signingInfo.getApkContentsSigners(), b = theirs.signingInfo.getApkContentsSigners();
+            java.util.Set<String> installed = new java.util.HashSet<>();
+            if (a != null) for (android.content.pm.Signature s : a) installed.add(s.toCharsString());
+            boolean same = a != null && b != null && a.length == b.length;
+            if (same) for (android.content.pm.Signature s : b) same &= installed.contains(s.toCharsString());
+            // 서명 키를 바꾼 앱(v3 계보): 깔린 서명자가 새 APK 의 서명 내력에 있으면 정상 업데이트다.
+            if (!same && a != null && a.length == 1 && theirs.signingInfo.hasPastSigningCertificates()) {
+                for (android.content.pm.Signature past : theirs.signingInfo.getSigningCertificateHistory()) {
+                    if (past.toCharsString().equals(a[0].toCharsString())) same = true;
+                }
+            }
+            if (!same) {
+                return "'" + label + "' 이(가) 다른 서명으로 이미 깔려 있어 덮어 설치할 수 없습니다.\n"
+                        + "앱 정보에서 먼저 지운 뒤 다시 \"설치\"를 누르세요. (지우면 그 앱에 저장된 내용도 지워집니다.)";
+            }
+        }
+        if (theirs.getLongVersionCode() < mine.getLongVersionCode()) {
+            return "'" + label + "' 은(는) 더 새 판(" + mine.versionName + ")이 깔려 있어 이 판(" + theirs.versionName + ")으로 설치할 수 없습니다.\n"
+                    + "옛 판으로 바꾸려면 앱 정보에서 먼저 지우세요.";
+        }
+        return null;
+    }
+
     /** 웹 화면(PC가 내려준 Ensemble 모바일 화면)이 부르는 기능. */
     private final class Bridge {
         /** 이 휴대폰 앱 버전(설정 화면 아래에 PC 버전과 함께 보여 준다). */
@@ -1000,6 +1142,8 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface public void openFile(String url, String name) { runOnUiThread(() -> download(url, name)); }
         /** AI 가 올린 파일을 휴대폰의 다운로드 폴더에 저장한다. */
         @JavascriptInterface public void saveFile(String url, String name) { runOnUiThread(() -> saveToDownloads(url, name)); }
+        /** AI 가 올린 APK 를 받아 설치 화면을 띄운다. */
+        @JavascriptInterface public void installFile(String url, String name) { runOnUiThread(() -> installFromPc(url, name)); }
         /** 작업 알림 설정: 방식(off|app|periodic)·알림 허용·확인 간격·알릴 일·조용한 시간·마지막 확인. */
         @JavascriptInterface public String notifyState() { return Notify.state(MainActivity.this).toString(); }
         /** 작업 알림의 더 고르는 설정(있는 값만 바꾼다): {"interval":30,"done":true,"ask":true,"error":false,"quiet":true,"quietFrom":23,"quietTo":7}. */
