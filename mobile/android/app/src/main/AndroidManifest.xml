@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- AI 가 올린 APK 를 받아 안드로이드 설치 화면을 띄운다 (마지막 "설치"는 사람이 누른다). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 원격 디버깅(ADB 터널): 앱이 뒤로 가도 PC 와의 대기 연결을 붙잡아 두는 포그라운드 서비스 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:allowBackup="false"
@@ -24,6 +27,11 @@
         <activity android:name=".PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" android:screenOrientation="fullSensor" tools:replace="screenOrientation" />
         <service android:name=".NotifyJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 원격 디버깅: 사용자가 켠 동안만 돈다. 알림의 "끄기" 로 바로 끈다. 맞는 표준 종류(dataSync 등)가 없어 specialUse 를 쓴다. -->
+        <service android:name=".RemoteAdbService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Remote debugging tunnel: keeps a user-enabled connection to the user's own paired PC so the PC's adb can reach this device's adbd (127.0.0.1:5555). Shown with an ongoing notification and a stop action." />
+        </service>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>

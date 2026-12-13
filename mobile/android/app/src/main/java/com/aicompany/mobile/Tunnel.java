@@ -135,6 +135,10 @@ final class Tunnel {
 
     /** 주소를 차례로 시도한다(IPv6가 먼저 나와도 경로가 없을 수 있음). */
     private Socket connectAny() throws Exception {
+        return connectAny(host, port);
+    }
+
+    private static Socket connectAny(String host, int port) throws Exception {
         Exception last = new java.io.IOException("NAS 주소를 찾지 못했습니다.");
         for (InetAddress address : InetAddress.getAllByName(host)) {
             Socket s = new Socket();
@@ -142,6 +146,36 @@ final class Tunnel {
             catch (Exception e) { last = e; try { s.close(); } catch (Exception ignored) {} }
         }
         throw last;
+    }
+
+    /**
+     * 로컬 터널(ServerSocket) 없이 중계 연결 하나를 바로 연다: 중계에 붙어 "ENS1 PHONE …" 줄을 보낸 소켓을 돌려준다.
+     * 그 위에 TLS 를 얹으면 PC 의 모바일 서버와 바로 이야기한다. 액티비티와 상관없이(서비스에서) 쓰며,
+     * 화면이 쓰는 터널(current)은 건드리지 않는다.
+     */
+    static Socket dial(String lanHost, String host, int port, String pc, String device, String key) throws Exception {
+        Socket remote = null;
+        if (lanHost != null && !lanHost.isEmpty() && !lanHost.equalsIgnoreCase(host)) {
+            // 집 Wi-Fi 에서는 내부 주소로 먼저 (외부 주소는 공유기가 되돌려 주지 않을 수 있다). 밖에서는 닿지 않으니 짧게만 기다린다.
+            Socket lan = new Socket();
+            try { lan.connect(new InetSocketAddress(lanHost, port), 2000); remote = lan; }
+            catch (Exception e) { try { lan.close(); } catch (Exception ignored) {} }
+        }
+        if (remote == null) remote = connectAny(host, port);
+        try {
+            remote.setTcpNoDelay(true);
+            byte[] n = new byte[16];
+            RANDOM.nextBytes(n);
+            StringBuilder nonce = new StringBuilder();
+            for (byte x : n) nonce.append(String.format("%02x", x));
+            OutputStream out = remote.getOutputStream();
+            out.write(hello(pc, device, key, System.currentTimeMillis() / 1000, nonce.toString()).getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return remote;
+        } catch (Exception e) {
+            try { remote.close(); } catch (Exception ignored) {}
+            throw e;
+        }
     }
 
     private void bridge(Socket local) {

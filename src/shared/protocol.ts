@@ -18,7 +18,7 @@ export const HUB_METHODS = [
 
 /** 휴대폰 연결 관리. PC 창에서만 부를 수 있다. */
 export const MOBILE_METHODS = [
-	'getStatus', 'setEnabled', 'setPort', 'beginPairing', 'cancelPairing', 'decidePairing', 'revokeDevice', 'configureRelay',
+	'getStatus', 'setEnabled', 'setPort', 'beginPairing', 'cancelPairing', 'decidePairing', 'revokeDevice', 'configureRelay', 'configureAdb',
 ] as const;
 
 /** PC 앱 업데이트 (NAS 패치). */

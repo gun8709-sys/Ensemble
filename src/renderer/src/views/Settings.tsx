@@ -1,9 +1,9 @@
 // 설정: AI 계정, 휴대폰 연결, 세션 정리·버스, 화면.
 
 import { motion } from 'motion/react';
-import { Check, CloudDownload, Eye, EyeOff, FileText, FolderOpen, KeyRound, RotateCw, Monitor, Plus, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, X, Zap } from 'lucide-react';
+import { Bug, Check, CloudDownload, Eye, EyeOff, FileText, FolderOpen, KeyRound, RotateCw, Monitor, Plus, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, X, Zap } from 'lucide-react';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import type { IMobileConnectStatus } from '@core/mobileConnect';
+import type { IMobileAdbStatus, IMobileConnectStatus } from '@core/mobileConnect';
 import type { IPcPatchNotes, IPcUpdateStatus } from '@core/pcUpdate';
 import type { CliUpdateMode } from '@core/cliUpdate';
 import type { ICliUpdateState } from '@core/sessionHub';
@@ -248,6 +248,12 @@ function MobileSection() {
 			setRelay({ host: status.relay.host, lanHost: status.relay.lanHost, port: String(status.relay.port || '') });
 		}
 	}, [status?.relay.host, status?.relay.lanHost, status?.relay.port]);
+	const [adbPort, setAdbPort] = useState('');
+	useEffect(() => {
+		if (status?.adb) {
+			setAdbPort(String(status.adb.port));
+		}
+	}, [status?.adb?.port]);
 
 	if (!transport.local) {
 		return null;
@@ -323,10 +329,48 @@ function MobileSection() {
 							<button type="button" onClick={() => update(mobile.configureRelay({ host: relay.host.trim(), lanHost: relay.lanHost.trim(), port: Number(relay.port) || undefined }))} className="h-8 rounded-lg bg-sunken px-3 hover:bg-line">저장</button>
 						</div>
 					</div>
+					{status.adb && (
+						<div className="space-y-2 border-t border-line pt-3">
+							<div className="flex items-center gap-2">
+								<Bug size={14} className="text-muted" />
+								<span className="flex-1 font-medium">휴대폰 원격 디버깅 (ADB)</span>
+								{status.adb.enabled && <Chip tone={adbTone(status.adb)}>{adbLabel(status.adb)}</Chip>}
+								<Toggle on={status.adb.enabled} onChange={value => update(mobile.configureAdb({ enabled: value }))} label={status.adb.enabled ? '원격 디버깅 끄기' : '원격 디버깅 켜기'} />
+							</div>
+							<div className="space-y-0.5 text-muted">
+								<div>켜면 휴대폰이 앙상블 연결로 붙어 있는 동안 이 PC 에서 <span className="selectable font-mono text-fg">adb connect 127.0.0.1:{status.adb.port}</span> 로 휴대폰에 붙을 수 있습니다.</div>
+								<div className="text-faint">휴대폰 앱 설정에서도 켜야 하고, 휴대폰에서 adb tcpip 5555 가 켜져 있어야 합니다 (휴대폰을 다시 켜면 풀림). NAS 중계로 붙은 adb 를 10분 넘게 놀리면 끊길 수 있으니 그때는 adb connect 를 다시 하세요.</div>
+							</div>
+							{status.adb.lastError && <div className="text-bad">{status.adb.lastError}</div>}
+							<div className="flex items-center gap-2">
+								<span className="text-muted">포트</span>
+								<input value={adbPort} onChange={event => setAdbPort(event.target.value.replace(/\D/g, ''))} placeholder="47830" className="h-8 w-24 rounded-lg border border-line bg-sunken px-2 outline-none focus:border-accent" />
+								<IconButton icon={Check} label="포트 저장" disabled={!adbPort || Number(adbPort) === status.adb.port} onClick={() => update(mobile.configureAdb({ enabled: status.adb.enabled, port: Number(adbPort) }))} />
+							</div>
+						</div>
+					)}
 				</div>
 			)}
 		</Section>
 	);
+}
+
+/** 원격 디버깅 상태 한 줄: 오류, 사용 중, 휴대폰 대기 중(이름), 휴대폰 없음. */
+function adbLabel(adb: IMobileAdbStatus): string {
+	if (adb.lastError || !adb.listening) {
+		return adb.lastError ? '오류' : '여는 중';
+	}
+	if (adb.active) {
+		return '사용 중';
+	}
+	return adb.phone ? `휴대폰 대기 중 (${adb.phone.name})` : '휴대폰 없음';
+}
+
+function adbTone(adb: IMobileAdbStatus): 'ok' | 'accent' | 'bad' | 'plain' {
+	if (adb.lastError) {
+		return 'bad';
+	}
+	return adb.active ? 'accent' : adb.phone ? 'ok' : 'plain';
 }
 
 const CLEANUP_OPTIONS = [

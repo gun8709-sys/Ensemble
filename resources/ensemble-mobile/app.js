@@ -6198,6 +6198,69 @@
 		draw();
 	}
 
+	/** 원격 디버깅 상태 이름 (휴대폰 앱 RemoteAdbService 와 같다). */
+	const REMOTE_ADB_LABEL = {
+		off: '꺼짐', connecting: 'PC 에 연결하는 중', waiting: 'PC 대기 중', active: 'adb 사용 중',
+		'pc-off': 'PC 에서 꺼 둠', 'adb-off': '휴대폰 adbd(5555)에 못 붙음', error: '오류',
+	};
+
+	/**
+	 * 메뉴 › 원격 디버깅 (ADB): PC 의 adb 가 앙상블 연결(직접·NAS 중계)을 타고 이 휴대폰에 붙게 한다.
+	 * 휴대폰 앱의 포그라운드 서비스가 PC 와 대기 연결을 붙잡는다. 브라우저에서는 메뉴가 이 패널까지 오지 않는다.
+	 */
+	function remoteAdbPanel() {
+		const panel = el('section', 'panel');
+		panel.appendChild(el('h3', null, '원격 디버깅 (ADB)'));
+		if (!bridge.setRemoteAdb || !bridge.remoteAdbState) {
+			panel.appendChild(el('p', 'muted', '휴대폰 앱을 새 버전으로 올려야 합니다 (2.1.13 이상).'));
+			return panel;
+		}
+		const read = () => {
+			try {
+				return JSON.parse(bridge.remoteAdbState()) || {};
+			} catch (error) {
+				return {};
+			}
+		};
+		const body = el('div');
+		panel.appendChild(body);
+		let timer = 0;
+		const draw = () => {
+			clearTimeout(timer);
+			if (!panel.isConnected && body.childNodes.length) {
+				return; // 메뉴를 떠났다
+			}
+			body.textContent = '';
+			const current = read();
+			const on = !!current.on;
+			const option = el('label', 'kind');
+			const box = el('input');
+			box.type = 'checkbox';
+			box.checked = on;
+			box.addEventListener('change', () => {
+				bridge.setRemoteAdb(box.checked);
+				toast(box.checked ? '원격 디버깅을 켭니다.' : '원격 디버깅을 껐습니다.');
+				setTimeout(draw, 500);
+			});
+			option.appendChild(box);
+			const text = el('div');
+			text.appendChild(el('div', 'kind-name', on ? '켜짐 · ' + (REMOTE_ADB_LABEL[current.state] || current.state || '') : '꺼짐'));
+			text.appendChild(el('div', 'kind-reason', on && current.detail ? current.detail : 'PC 의 adb 가 앙상블 연결을 타고 이 휴대폰에 붙습니다. 켜 둔 동안 알림이 보입니다.'));
+			option.appendChild(text);
+			body.appendChild(option);
+			body.appendChild(el('p', 'muted', 'PC 설정에서도 원격 디버깅을 켜야 합니다. PC 에서 adb connect 127.0.0.1:47830 으로 붙습니다.'));
+			body.appendChild(el('p', 'muted', '휴대폰에서 adb tcpip 5555 를 한 번 켜 두어야 합니다 (USB 로 한 번, 휴대폰을 다시 켜면 풀림).'));
+			body.appendChild(el('p', 'muted', '주의: adb tcpip 5555 를 켜 두면 같은 Wi-Fi 의 다른 기기도 이 휴대폰에 붙기를 시도할 수 있습니다 (허용 창은 뜸). 다 쓰면 PC 에서 adb usb 를 하거나 휴대폰을 다시 켜서 끄세요.'));
+			body.appendChild(el('p', 'muted', '켜 두는 동안 배터리를 조금 쓰니 쓸 때만 켜세요. NAS 중계로 붙은 adb 를 10분 넘게 놀리면 끊길 수 있으니 그때는 adb connect 를 다시 하세요.'));
+			// 켜 둔 동안 상태가 바뀌면 다시 그린다.
+			if (on) {
+				timer = setTimeout(draw, 2000);
+			}
+		};
+		draw();
+		return panel;
+	}
+
 	function renderMenu() {
 		root.textContent = '';
 		root.appendChild(header('메뉴', '', { back: '#/' }));
@@ -6510,6 +6573,8 @@
 		};
 		drawNotify();
 		page.appendChild(notify);
+
+		page.appendChild(remoteAdbPanel());
 
 		const app = el('section', 'panel');
 		app.appendChild(el('h3', null, '휴대폰 앱'));

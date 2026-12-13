@@ -74,6 +74,26 @@ export interface IMobileRelayStatus {
 	readonly wake: IMobileWakeInfo | undefined;
 }
 
+/** 휴대폰 원격 디버깅(ADB 터널): 휴대폰이 앙상블 연결로 붙어 있는 동안 이 PC 의 adb 가 127.0.0.1:<port> 로 휴대폰의 adbd 에 붙는다. */
+export const MOBILE_ADB_DEFAULT_PORT = 47830;
+
+export interface IMobileAdbStatus {
+	readonly enabled: boolean;
+	/** adb 가 붙을 이 PC 의 포트 (127.0.0.1 에서만 연다). */
+	readonly port: number;
+	readonly listening: boolean;
+	/** 지금 터널을 열어 두고 기다리는 휴대폰 (여럿이면 가장 최근에 붙은 것). */
+	readonly phone: { readonly deviceId: string; readonly name: string; readonly since: number } | null;
+	/** adb 가 휴대폰에 붙어 쓰는 중이다. */
+	readonly active: boolean;
+	readonly lastError?: string;
+}
+
+export interface IMobileAdbOptions {
+	readonly enabled: boolean;
+	readonly port?: number;
+}
+
 export interface IMobileConnectStatus {
 	readonly enabled: boolean;
 	readonly running: boolean;
@@ -87,6 +107,7 @@ export interface IMobileConnectStatus {
 	readonly approval: IMobileApproval | undefined;
 	readonly devices: readonly IMobileDevice[];
 	readonly relay: IMobileRelayStatus;
+	readonly adb: IMobileAdbStatus;
 }
 
 export interface IMobileRelayOptions {
@@ -114,4 +135,6 @@ export interface IMobileConnectService {
 	/** 기기 연결을 끊는다. 그 기기의 토큰은 바로 쓸 수 없게 된다. */
 	revokeDevice(id: string): Promise<IMobileConnectStatus>;
 	configureRelay(options: IMobileRelayOptions): Promise<IMobileConnectStatus>;
+	/** 휴대폰 원격 디버깅(ADB 터널)을 켜고 끄거나 포트를 바꾼다. */
+	configureAdb(options: IMobileAdbOptions): Promise<IMobileConnectStatus>;
 }

@@ -81,6 +81,15 @@ final class Net {
         return known;
     }
 
+    /**
+     * 페어링 때 받은 지문으로 고정한 TLS 소켓 공장. HTTP 가 아닌 긴 스트림(원격 디버깅 등)을 직접 열 때 쓴다.
+     * 지문이 비어 있으면(페어링이 덜 끝남) 아무 인증서나 믿게 되므로 쓰지 않는다.
+     */
+    static javax.net.ssl.SSLSocketFactory socketFactory(String fingerprint) throws Exception {
+        if (fingerprint == null || fingerprint.isEmpty()) throw new java.io.IOException("PC 인증서 지문이 없습니다. 다시 페어링하세요.");
+        return factory(new Pinned(fingerprint));
+    }
+
     static HttpsURLConnection open(String url, Pinned trust, int timeout) throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) new URL(url).openConnection();
         c.setSSLSocketFactory(factory(trust));

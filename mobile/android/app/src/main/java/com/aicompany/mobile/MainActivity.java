@@ -84,6 +84,8 @@ public class MainActivity extends AppCompatActivity {
         // 지난번에 받아 둔 화면 패치는 앱을 새로 열 때 켠다(처음 뜰 때까지 시험 중).
         Patch.activateStaged(this);
         Notify.apply(this);
+        // 원격 디버깅을 켜 둔 채 앱을 닫았다가 다시 열었으면 서비스를 다시 띄운다.
+        RemoteAdbService.restore(this);
         connect();
         watchNetwork();
     }
@@ -830,6 +832,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void unpaired() {
         Tunnel.close();
+        // PC 가 이 기기를 지웠다. 원격 디버깅도 내린다 (켜 두어도 401 로 멈출 뿐이다).
+        RemoteAdbService.setEnabled(this, false);
         showMessage("연결이 해제됐습니다", "PC의 앙상블에서 이 기기 연결을 끊었습니다. 다시 쓰려면 새로 페어링하세요.", null, null, UNPAIRED);
     }
 
@@ -845,6 +849,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void repair() {
         Tunnel.close();
+        RemoteAdbService.setEnabled(this, false);
         Store.clear(this);
         CookieManager.getInstance().removeAllCookies(null);
         startActivity(new Intent(this, PairActivity.class));
@@ -1174,6 +1179,16 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface public void applyPatch() { runOnUiThread(MainActivity.this::applyPatch); }
         /** 화면이 다 떴다. 시험 중이던 화면 패치를 굳힌다(부르지 않으면 20초 뒤 이전 화면으로 되돌림). */
         @JavascriptInterface public void patchReady() { Patch.confirm(MainActivity.this); runOnUiThread(() -> { if (!Patch.onTrial(MainActivity.this)) handler.removeCallbacks(trialCheck); }); }
+        /** 원격 디버깅(ADB 터널)을 켜고 끈다. 켜면 포그라운드 서비스가 PC 와 대기 연결을 붙잡는다(알림이 보여야 하므로 알림 허용을 묻는다). */
+        @JavascriptInterface public void setRemoteAdb(boolean on) {
+            runOnUiThread(() -> {
+                RemoteAdbService.setEnabled(MainActivity.this, on);
+                if (on && android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 47);
+            });
+        }
+        /** 원격 디버깅 상태: {"on":true,"state":"waiting","detail":""}. state: off·connecting·waiting·active·pc-off·adb-off·error. */
+        @JavascriptInterface public String remoteAdbState() { return RemoteAdbService.state(MainActivity.this).toString(); }
         /** Android 알림 설정 화면(알림을 꺼 둔 경우). */
         @JavascriptInterface public void openNotifySettings() {
             runOnUiThread(() -> startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName())));

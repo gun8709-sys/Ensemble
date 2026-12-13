@@ -9,12 +9,13 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
 import * as os from 'os';
+import type { Duplex } from 'stream';
 import * as zlib from 'zlib';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { basename, extname, isAbsolute, join } from '../../../base/common/path.js';
 import {
-	IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
+	IMobileAdbOptions, IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_ADB_DEFAULT_PORT, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
 } from '../common/mobileConnect.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
@@ -28,6 +29,7 @@ import { taskReportEvents, taskReportId, taskReports } from '../common/taskRepor
 import { describeWork } from '../common/sessionWork.js';
 import type { IPcUpdateStatus } from '../common/pcUpdate.js';
 import { writeFileDurable } from './durableFiles.js';
+import { IAdbTunnelTimings, MobileAdbTunnel } from './mobileAdbTunnel.js';
 import { IMobileCertificate, loadOrCreateCertificate } from './mobileCertificate.js';
 import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } from './mobileRelayClient.js';
 
@@ -123,6 +125,8 @@ export interface IMobileConnectCoreOptions {
 	/** 휴대폰에서 PC 앙상블을 업데이트·다시 시작한다. 없으면 휴대폰 메뉴에 보이지 않는다. */
 	readonly pc?: IMobilePcControl;
 	log(message: string): void;
+	/** 휴대폰 원격 디버깅 터널의 PING·조용함·OPEN 답 시간. 시험에서 줄인다. */
+	readonly adbTimings?: Partial<IAdbTunnelTimings>;
 }
 
 /** 휴대폰이 부탁하는 PC 앙상블 업데이트·다시 시작 (엔진의 PC 패치 서비스와 창). */
@@ -153,6 +157,8 @@ interface IStoredConfig {
 	port: number;
 	devices: IStoredDevice[];
 	relay: { host: string; lanHost: string; port: number; secret: string; previousSecret?: string; enabled: boolean };
+	/** 휴대폰 원격 디버깅(ADB 터널). */
+	adb: { enabled: boolean; port: number };
 }
 
 interface IWaiter {
@@ -425,11 +431,16 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	private readonly webFiles = new Map<string, IWebFile>();
 	private readonly waiters = new Set<IWaiter>();
 	private readonly relay: MobileRelayClient;
+	private readonly adb: MobileAdbTunnel;
 
 	constructor(private readonly options: IMobileConnectCoreOptions) {
 		super();
 		this.configPath = join(options.dataDir, 'remote.json');
 		this.config = this.load();
+		this.adb = new MobileAdbTunnel({ log: options.log, onChanged: () => this.changed(), timings: options.adbTimings });
+		if (this.config.adb.enabled) {
+			void this.adb.configure(true, this.config.adb.port);
+		}
 		this.relay = new MobileRelayClient({
 			getSettings: () => this.relaySettings(),
 			getLocalPort: () => this.listening ? this.config.port : undefined,
@@ -497,6 +508,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			}
 		}
 		const relay: Partial<IStoredConfig['relay']> = raw.relay && typeof raw.relay === 'object' ? raw.relay : {};
+		const adb: Partial<IStoredConfig['adb']> = raw.adb && typeof raw.adb === 'object' ? raw.adb : {};
 		return {
 			enabled: raw.enabled === true,
 			port: Number.isInteger(raw.port) && raw.port! > 0 && raw.port! < 65536 ? raw.port! : MOBILE_DEFAULT_PORT,
@@ -508,6 +520,10 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 				secret: typeof relay.secret === 'string' ? relay.secret : '',
 				previousSecret: typeof relay.previousSecret === 'string' ? relay.previousSecret : undefined,
 				enabled: relay.enabled === true,
+			},
+			adb: {
+				enabled: adb.enabled === true,
+				port: Number.isInteger(adb.port) && adb.port! >= 1024 && adb.port! < 65536 ? adb.port! : MOBILE_ADB_DEFAULT_PORT,
 			},
 		};
 	}
@@ -569,6 +585,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 				host: relay.host, lanHost: relay.lanHost, port: relay.port, enabled: relay.enabled, secret: relay.secret,
 				state: this.relay.state, error: this.relay.error, wake: this.relay.wake,
 			},
+			adb: this.adb.status(this.config.adb.port),
 		};
 	}
 
@@ -617,6 +634,9 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	async setPort(port: number): Promise<IMobileConnectStatus> {
 		if (!Number.isInteger(port) || port < 1024 || port > 65535) {
 			throw new Error('포트는 1024~65535 사이의 숫자여야 합니다.');
+		}
+		if (port !== this.config.port && this.config.adb.enabled && port === this.config.adb.port) {
+			throw new Error('휴대폰 원격 디버깅(ADB)과 같은 포트는 쓸 수 없습니다.');
 		}
 		if (port !== this.config.port) {
 			this.config.port = port;
@@ -684,6 +704,8 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	async revokeDevice(id: string): Promise<IMobileConnectStatus> {
 		this.config.devices = this.config.devices.filter(device => device.id !== id);
 		this.save();
+		// 연결을 끊은 기기가 열어 둔 원격 디버깅 터널도 닫는다.
+		this.adb.closeStreams(id);
 		this.changed();
 		return this.status();
 	}
@@ -726,6 +748,56 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		this.relay.restart();
 		this.changed();
 		return this.getStatus();
+	}
+
+	async configureAdb(options: IMobileAdbOptions): Promise<IMobileConnectStatus> {
+		if (typeof options?.enabled !== 'boolean') {
+			throw new Error('켜기·끄기 값이 없습니다.');
+		}
+		const port = options.port ?? this.config.adb.port;
+		if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+			throw new Error('포트는 1024~65535 사이의 숫자여야 합니다.');
+		}
+		if (options.enabled && port === this.config.port) {
+			throw new Error('휴대폰 연결과 같은 포트는 쓸 수 없습니다.');
+		}
+		this.config.adb = { enabled: options.enabled, port };
+		this.save();
+		await this.adb.configure(options.enabled, port);
+		return this.getStatus();
+	}
+
+	/** 휴대폰이 원격 디버깅 터널을 연다 (GET /remote/adb, Upgrade: ensemble-adb). 규약은 mobileAdbTunnel.ts 에 있다. */
+	private upgrade(request: http.IncomingMessage, socket: Duplex, head: Buffer): void {
+		const refuse = (status: string, body = '') => {
+			// 응답이 휴대폰에 다 간 뒤 닫는다 (TLS·중계에서 바로 끊으면 401·403 off 대신 끊김만 보인다). 늦어지면 끊는다.
+			socket.once('finish', () => socket.destroy());
+			setTimeout(() => socket.destroy(), 5000).unref?.();
+			socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}\r\n${body}`);
+		};
+		socket.on('error', () => socket.destroy());
+		let path = '';
+		try {
+			path = new URL(request.url ?? '/', 'https://ensemble.local').pathname;
+		} catch {
+			// 주소가 깨졌다. 아래에서 400 으로 돌려보낸다.
+		}
+		if (request.method !== 'GET' || path !== '/remote/adb' || String(request.headers.upgrade ?? '').toLowerCase() !== 'ensemble-adb') {
+			return refuse('400 Bad Request');
+		}
+		// 다른 사이트가 휴대폰 브라우저를 통해 몰래 열지 못하게 전용 헤더를 요구한다.
+		if (request.headers['x-ensemble'] !== '1') {
+			return refuse('400 Bad Request');
+		}
+		const device = this.deviceFor(this.tokenOf(request));
+		if (!device) {
+			return refuse('401 Unauthorized');
+		}
+		if (!this.adb.isEnabled) {
+			return refuse('403 Forbidden', 'off');
+		}
+		socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: ensemble-adb\r\nConnection: Upgrade\r\n\r\n');
+		this.adb.attach(socket, device.id, device.name, head);
 	}
 
 	// ---- 서버 ----
@@ -772,6 +844,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			}
 		});
 		server.on('tlsClientError', () => { /* 지문이 다른 접속 시도 등. 무시한다. */ });
+		server.on('upgrade', (request: http.IncomingMessage, socket: Duplex, head: Buffer) => this.upgrade(request, socket, head));
 		server.listen(port, '0.0.0.0', () => {
 			if (this.server === server) {
 				this.listening = true;
@@ -796,6 +869,8 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		this.pairing = undefined;
 		this.ticket = undefined;
 		this.approval?.decide(undefined);
+		// 업그레이드한 터널은 서버가 세는 연결에서 빠지므로 따로 닫는다. adb 가 붙을 로컬 포트는 원격 디버깅 설정을 따른다.
+		this.adb.closeStreams();
 		if (server) {
 			server.close();
 			server.closeAllConnections();
@@ -1713,6 +1788,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 
 	override dispose(): void {
 		this.stop();
+		this.adb.dispose();
 		super.dispose();
 	}
 }
