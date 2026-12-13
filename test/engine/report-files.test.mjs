@@ -37,6 +37,31 @@ describe('보고 글에서 파일 찾기', () => {
 		]);
 	});
 
+	test('마크다운 링크로 집은 파일은 확장자와 상관없이 찾고, 글 속 경로·백틱은 아는 형식만, 비밀 파일은 빼고 찾는다', () => {
+		const text = [
+			'앱: [눈싸움 0.1.1](<C:/Work/out/app-debug.apk>), 묶음 [자료](C:\\Work\\out\\자료.zip), 그 밖의 [데이터](out/data.xyz)',
+			'글 속 경로 C:\\Work\\out\\other.apk 와 `out/tool.exe` 는 붙이지 않는다.',
+			'폴더 [결과](C:/Work/out) 와 비밀 [키](C:/Users/me/.ssh/id_ed25519), [인증서](C:/Work/server.pem), [환경](C:/Work/.env.local), [열쇠](C:/Users/me/.ensemble/keys/a.txt) 도 뺀다.',
+		].join('\n');
+		assert.deepEqual(files.findFileMentions(text), ['C:/Work/out/app-debug.apk', 'C:\\Work\\out\\자료.zip', 'out/data.xyz']);
+		assert.deepEqual(['a.apk', 'b.ZIP', 'c.png', 'd.md'].map(files.attachedFileKind), ['file', 'file', 'image', 'document']);
+		// 코드·설정 파일 링크는 붙이지 않는다 (마무리 글에서 고친 코드를 링크로 거는 일이 잦다).
+		assert.deepEqual(files.findFileMentions('[a.ts](src/a.ts) [package.json](package.json) [빌드](app/build.gradle) [MainActivity.java](C:/w/MainActivity.java)'), []);
+		// 로그인 정보·브라우저 프로필·앙상블 자료 폴더는 빼고, 그 안의 세션 작업 폴더 결과물은 붙인다.
+		const secrets = [
+			'C:/Users/me/.claude/.credentials.json', 'C:/Users/me/.codex/auth.json', 'C:/w/credentials.txt', 'C:/w/my_secret.zip', 'C:/w/cookies.sqlite',
+			'C:/Users/me/.aws/config.txt', 'C:/Users/me/AppData/Local/Google/Chrome/User Data/Default/History.db',
+			'C:/Users/me/AppData/Roaming/Ensemble/sessionHub/owned.json.bak', 'C:/Users/me/AppData/Roaming/Ensemble/sessionHub/mobile/state.dat',
+		];
+		assert.deepEqual(files.findFileMentions(secrets.map(path => `[x](<${path}>)`).join(' ')), []);
+		const work = 'C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/out/app-debug.apk';
+		assert.deepEqual(files.findFileMentions(`[앱](<${work}>) ![과자](<C:/w/cookie.png>) [보고](docs/token-usage.md)`), [work, 'C:/w/cookie.png', 'docs/token-usage.md']);
+		// '..' 로 작업 폴더 예외를 빠져나가도 실제 자리로 보고 뺀다. 셰이더 링크는 코드라 붙이지 않는다.
+		assert.equal(files.looksSecret('C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/../../mobile/state.dat'), true);
+		assert.deepEqual(files.findFileMentions('[x](<C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/../../mobile/state.dat>) [M_Snow.usf](M_Snow.usf) [키](<C:/Users/me/AppData/Roaming/Mozilla/Firefox/Profiles/a.default/key4.db>)'), []);
+		assert.equal(files.describeReportFiles([{ kind: 'file' }, { kind: 'image' }, { kind: 'file' }]), '이미지 1 · 파일 2');
+	});
+
 	test('종류, 글로 읽을 문서, 이미지 표기 바꾸기, 개수와 크기 표기', () => {
 		assert.deepEqual(['a.PNG', 'b.mov', 'c.m4a', 'd.html', 'e.pdf', 'f.exe', 'g'].map(files.reportFileKind), ['image', 'video', 'audio', 'document', 'document', undefined, undefined]);
 		assert.deepEqual(['a.md', 'b.log', 'c.html', 'd.pdf'].map(files.isTextDocument), [true, true, false, false]);
@@ -264,11 +289,16 @@ describe('휴대폰: 보고 파일을 원본에서 받는다', () => {
 		const session = await hub.core.createSession({ kind: 'claude', name: '대화 파일', cwd });
 		await hub.core.sendMessage(session.id, '영상 보여 줘', []);
 		const video = join(cwd, 'out', 'clip.mp4');
-		await hub.agentFor(session.id).reply(`[clip.mp4](${video})\n![전후](${join(cwd, 'shots', '없는.png')})\n상대 경로 [메모](out/report.md) 는 빼고, 없는 파일도 뺀다.`);
+		const apk = join(cwd, 'out', 'game.apk');
+		const apkBytes = Buffer.from('PK\u0003\u0004 가짜 APK 내용');
+		await writeFile(apk, apkBytes);
+		await hub.agentFor(session.id).reply(`[clip.mp4](${video})\n![전후](${join(cwd, 'shots', '없는.png')})\n상대 경로 [메모](out/report.md) 는 빼고, 없는 파일도 뺀다.\n앱: [game.apk](<${apk}>)`);
 		await untilSettled(hub.core, session.id);
 		const history = (await api('/api/history', { sessionId: session.id })).json;
 		const answer = history.entries.find(entry => entry.type === 'assistant');
-		assert.deepEqual(answer.files.map(file => [file.name, file.kind, file.size]), [['clip.mp4', 'video', outputs.video.length]]);
+		assert.deepEqual(answer.files.map(file => [file.name, file.kind, file.size]), [['clip.mp4', 'video', outputs.video.length], ['game.apk', 'file', apkBytes.length]]);
+		const apkFile = await get(port, answer.files[1].url, auth);
+		assert.deepEqual([apkFile.status, apkFile.headers['content-type'], apkFile.raw.equals(apkBytes)], [200, 'application/octet-stream', true]);
 		assert.ok(answer.files[0].url.startsWith(`/remote/entry-file?session=${session.id}&entry=${answer.id}&i=0&v=`));
 		assert.equal(JSON.stringify(answer.files).includes(cwd.replace(/\\/g, '\\\\')), false, '파일 주소에는 PC 경로를 넣지 않는다');
 

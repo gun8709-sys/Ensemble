@@ -4278,7 +4278,8 @@
 	const AUTO_TEXT_BYTES = 2 * 1024 * 1024;
 	/** 휴대폰에 남겨 두는 보고 전문 수. */
 	const KEEP_REPORTS = 200;
-	const FILE_KIND_LABEL = { image: '이미지', video: '영상', audio: '소리', document: '문서' };
+	// file: 미리 볼 수 없는 그 밖의 파일(APK·ZIP 등). 받기·다운로드·다른 앱으로 열기만 한다.
+	const FILE_KIND_LABEL = { image: '이미지', video: '영상', audio: '소리', document: '문서', file: '파일' };
 	const REPORT_KIND_LABEL = { done: '완료 보고', failed: '실패 보고', question: '질문', instruction: '지시', system: '앙상블 알림', answer: '즉시 답' };
 	const TEXT_EXTENSIONS = ['md', 'markdown', 'txt', 'csv', 'log'];
 
@@ -4330,7 +4331,7 @@
 	function describeFiles(files) {
 		const counts = {};
 		(files || []).forEach(file => { counts[file.kind] = (counts[file.kind] || 0) + 1; });
-		return ['document', 'image', 'video', 'audio'].filter(kind => counts[kind]).map(kind => FILE_KIND_LABEL[kind] + ' ' + counts[kind]).join(' · ');
+		return ['document', 'image', 'video', 'audio', 'file'].filter(kind => counts[kind]).map(kind => FILE_KIND_LABEL[kind] + ' ' + counts[kind]).join(' · ');
 	}
 
 	/** 보고 글의 파일 링크·이미지는 글자로만 남긴다. 파일은 아래에 따로 모아 보여 준다. */
@@ -4905,7 +4906,7 @@
 			}
 
 			const files = report.files || [];
-			for (const kind of ['image', 'video', 'audio', 'document']) {
+			for (const kind of ['image', 'video', 'audio', 'document', 'file']) {
 				const group = files.map((file, index) => ({ file, index })).filter(item => item.file.kind === kind);
 				if (!group.length) {
 					continue;

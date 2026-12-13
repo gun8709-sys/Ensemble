@@ -17,7 +17,7 @@ import {
 	IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
 } from '../common/mobileConnect.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
-import { findFileMentions, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
+import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, requestedKind } from '../common/sessionDispatch.js';
 import {
 	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
@@ -245,12 +245,12 @@ function mobileTask(task: ITask, sessions: ReadonlyMap<string, ISessionHubSessio
 }
 
 /**
- * 에이전트 답에 나온 PC 파일(영상·이미지·소리·문서)의 절대 경로. 나온 순서대로 번호가 붙고,
+ * 에이전트 답에 나온 PC 파일(영상·이미지·소리·문서, 링크로 집은 그 밖의 파일)의 절대 경로. 나온 순서대로 번호가 붙고,
  * 휴대폰은 경로 대신 그 번호로 받는다 (/remote/entry-file). 그 답에 적힌 파일만 내준다.
  */
 function chatFilePaths(text: string): string[] {
 	// UNC(\\서버) 를 stat 하면 SMB 로 로그인 정보가 새므로 드라이브 경로만 (위쪽 필터와 겹으로 막는다)
-	return findFileMentions(text).filter(path => isAbsolute(path) && isAutoReadablePath(path, process.platform === 'win32')).slice(0, MAX_REPORT_FILES);
+	return findFileMentions(text).filter(path => isAbsolute(path) && isAutoReadablePath(path, process.platform === 'win32') && !looksSecret(path)).slice(0, MAX_REPORT_FILES);
 }
 
 /** 이미지 선택지가 휴대폰에서 열 수 있는 PC 파일인지 본다. 웹 주소나 없는 경로는 휴대폰에 보내지 않는다. */
@@ -1155,7 +1155,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			}
 			const mtime = Math.round(stat.mtimeMs);
 			return {
-				name: basename(path), kind: reportFileKind(path), size: stat.size, mtime,
+				name: basename(path), kind: attachedFileKind(path), size: stat.size, mtime,
 				url: `/remote/entry-file?session=${encodeURIComponent(sessionId)}&entry=${encodeURIComponent(entry.id)}&i=${index}&v=${mtime.toString(36)}`,
 			};
 		}))).filter(file => !!file);

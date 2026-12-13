@@ -26,7 +26,7 @@ import {
 } from '../common/sessionHub.js';
 import { trustedMimeType } from '../common/attachmentTypes.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
-import { findFileMentions, IReportFile, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
+import { attachedFileKind, findFileMentions, IReportFile, looksSecret, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
 import { agentQuestionInstructions, parseAgentQuestion } from '../common/sessionQuestion.js';
 import { instructionSummary, isProgressDots, isWorkStatusTool, ISessionWork, IWorkStep, parseTodoWrite, parseWorkStatus } from '../common/sessionWork.js';
 import { findDeliveries, isLocalTaskKey, measureTaskWork, mentionedTaskKeys, newlyDoneSteps, nextLocalTaskKey, stepProgress, toolCommandText } from '../common/taskFlow.js';
@@ -1411,13 +1411,14 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			if (files.length >= MAX_REPORT_FILES) {
 				break;
 			}
-			const kind = reportFileKind(candidate);
-			if (!kind) {
-				continue;
-			}
+			// 후보는 이미 걸러졌다 (글에서 찾은 것, 이번 차례에 쓴 보고서·이미지·영상). 미리 볼 수 없는 형식은 file.
+			const kind = attachedFileKind(candidate);
 			const path = normalize(isAbsolute(candidate) ? candidate : join(runtime.record.cwd, candidate));
 			if (!isAutoReadablePath(path, isWindows)) {
 				continue; // UNC·//서버 경로는 stat 만으로도 SMB 연결이 열린다 (로그인 정보 유출). 보고에 붙이지 않는다.
+			}
+			if (looksSecret(path)) {
+				continue; // 작업 폴더와 합치고 '..' 를 푼 실제 자리와 이번 차례에 쓴 파일도 비밀 자리면 붙이지 않는다.
 			}
 			const key = isWindows ? path.toLowerCase() : path;
 			if (seen.has(key)) {
