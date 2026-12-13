@@ -307,12 +307,14 @@ function TaskReportEntry({ event, report }: { event: ITaskEvent; report: ISessio
 }
 
 /** 멈춘 일감을 완료까지 하라고 그 일감을 하던 세션에 시킨다 (맡길 세션은 엔진이 고른다). */
-async function finishTask(task: ITask): Promise<void> {
+async function finishTask(task: ITask, toClaude = false): Promise<void> {
 	const progress = task.progress !== undefined ? ` (지금 ${task.progress}%)` : '';
-	if (!await confirmAction('완료까지 하기', `${task.issueKey} ${task.title || ''} 일감${progress}을 완료까지 끝내라고 이 일감을 하던 세션에 보낼까요?\n남은 리뷰·커밋·패치까지 마치고 완료로 기록하게 합니다.`, '보내기')) {
+	const action = toClaude ? '클로드에게 완료 요청' : '완료까지 하기';
+	const recipient = toClaude ? '클로드 세션' : '이 일감을 하던 세션';
+	if (!await confirmAction(action, `${task.issueKey} ${task.title || ''} 일감${progress}을 완료까지 끝내라고 ${recipient}에 보낼까요?\n남은 리뷰·커밋·패치까지 마치고 완료로 기록하게 합니다.`, '보내기')) {
 		return;
 	}
-	const result = await attempt(hub.finishTask(task.issueKey), '보내지 못했습니다');
+	const result = await attempt(hub.finishTask(task.issueKey, toClaude), '보내지 못했습니다');
 	if (result) {
 		toast(`${result.sessionName}에게 ${task.issueKey} 을(를) 완료까지 하라고 보냈습니다`, 'ok');
 	}
@@ -358,6 +360,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					<Tip label="에이전트마다 일한 시간을 더한 값"><span><Chip><Bot size={11} />합계 {formatDuration(task.agentMs)}</Chip></span></Tip>
 					<span className="flex-1" />
 					{task.status !== 'done' && <IconButton icon={CheckCheck} tone="accent" label="완료까지 하기 · 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킴" onClick={() => void finishTask(task)} />}
+					{task.status !== 'done' && <IconButton icon={ArrowRightLeft} label="클로드에게 완료 요청" onClick={() => void finishTask(task, true)} />}
 					<IconButton
 						icon={task.removedFromBoard ? Undo2 : Archive}
 						label={task.removedFromBoard ? '보드에 되돌리기' : '보드에서 빼기 (일감은 남김)'}

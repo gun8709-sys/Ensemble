@@ -414,6 +414,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private busError: string | undefined;
 	private externalSessions: IBusSession[] = [];
 	private busServer: { nodePath: string; script: string; daemon: string; asElectronNode: boolean } | undefined;
+	private readonly claudeHandoffs = new Set<string>();
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
 	private usageRouting: IUsageRouting = DEFAULT_USAGE_ROUTING;
@@ -1499,7 +1500,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	}
 
 	/** 세션을 만든다. 관리창이 알아서 만들거나 도우미로 만드는 세션은 최근 폴더 목록을 건드리지 않는다. */
-	private async createOwned(options: ICreateSessionOptions, extra: { readonly rememberFolder: boolean; readonly origin?: 'dispatch' | 'helper'; readonly helperOf?: string; readonly helperTask?: string }): Promise<IRuntime> {
+	private async createOwned(options: ICreateSessionOptions, extra: { readonly rememberFolder: boolean; readonly origin?: 'dispatch' | 'helper'; readonly helperOf?: string; readonly helperTask?: string; readonly handoffInstruction?: string }): Promise<IRuntime> {
 		const provider = await this.getProviderOptions(options.kind);
 		const id = generateUuid();
 		const predecessor = options.handoffFrom ? this.runtimes.get(options.handoffFrom) : undefined;
@@ -1546,13 +1547,13 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			this.appendTaskEvent({ issueKey, kind: 'assign', summary: `${record.name} 세션에 배정`, sessionId: id, sessionName: record.name, status: 'todo', origin: 'manual' });
 		}
 		if (predecessor) {
-			await this.handoff(predecessor, runtime);
+			await this.handoff(predecessor, runtime, extra.handoffInstruction);
 		}
 		return runtime;
 	}
 
 	/** 인계: 최근 대화와 일감 키를 후임 세션에 넘기고, 양쪽 기록과 작업 흐름에 남긴다. */
-	private async handoff(from: IRuntime, to: IRuntime): Promise<void> {
+	private async handoff(from: IRuntime, to: IRuntime, instruction?: string): Promise<void> {
 		const history = await this.loadEntries(from);
 		const recent = history.filter(entry => entry.type === 'user' || entry.type === 'assistant').slice(-10)
 			.map(entry => `${entry.type === 'user' ? '사용자' : from.record.name}: ${oneLine((entry as { text: string }).text, 600)}`);
@@ -1564,7 +1565,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			'최근 대화:',
 			recent.length ? recent.join('\n') : '(대화 없음)',
 			'',
-			'이어서 작업할 준비가 되면 현재 상황을 한두 줄로 요약해 주세요.',
+			instruction ?? '이어서 작업할 준비가 되면 현재 상황을 한두 줄로 요약해 주세요.',
 		].filter(line => line !== undefined).join('\n');
 		const base = { ts: Date.now(), type: 'handoff' as const, fromSessionId: from.record.id, fromName: from.record.name, toSessionId: to.record.id, toName: to.record.name };
 		await this.addEntry(from, { ...base, id: this.newEntryId(), text: `"${to.record.name}" 세션에 인계했습니다.` });
@@ -1577,7 +1578,14 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		await this.addEntry(to, { id: this.newEntryId(), ts: Date.now(), type: 'user', text, from: { id: from.record.id, name: from.record.name } });
 		this.newInstruction(to, `"${from.record.name}" 세션의 작업 인계`);
-		await this.deliver(to, text, []).catch(error => this.notice(to, 'error', (error as Error).message));
+		try {
+			await this.deliver(to, text, []);
+		} catch (error) {
+			await this.notice(to, 'error', (error as Error).message);
+			if (instruction) {
+				throw error;
+			}
+		}
 	}
 
 	async updateSession(sessionId: string, options: IUpdateSessionOptions): Promise<IUpdateSessionResult> {
@@ -3033,7 +3041,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	 * 받는 세션: 지금 이 일감을 든 세션 (도우미보다 맡은 세션, 그중 최근에 일한 세션). 든 세션이 없으면 이 일감에서 마지막으로 일한 세션을 일감으로 되돌린다.
 	 * 그 세션이 다른 일감을 하는 중이거나 리뷰어면 맡기지 않고 까닭을 알린다.
 	 */
-	async finishTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }> {
+	async finishTask(issueKey: string, toClaude = false): Promise<{ sessionId: string; sessionName: string }> {
 		await this.ready;
 		await this.journal.ensureLoaded();
 		// 에이전트가 기록 스크립트로 방금 완료로 남긴 것을 감시 알림보다 먼저 읽는다 (끝난 일감에 요청을 보내 다시 여는 것을 막는다)
@@ -3047,11 +3055,16 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			throw new Error(`${key} 일감은 이미 완료되었습니다.`);
 		}
 		const task = (await this.getTasks()).find(item => item.issueKey === key);
+		if (toClaude && this.claudeHandoffs.has(key)) {
+			throw new Error(`${key} 일감을 클로드에 이미 인계 중입니다.`);
+		}
 		// 숨긴 세션은 사용자가 볼 수 없는 곳에서 일하게 되므로 고르지 않는다 (맡기기·이어 하기와 같다)
 		const holders = [...this.runtimes.values()].filter(runtime => runtime.record.issueKey === key);
 		let runtime = holders
-			.filter(candidate => !candidate.record.hidden)
-			.sort((a, b) => Number(!!a.record.helperOf) - Number(!!b.record.helperOf) || (b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
+			.filter(candidate => !candidate.record.hidden && (!toClaude || !candidate.record.reviewer))
+			.sort((a, b) => Number(!!a.record.helperOf) - Number(!!b.record.helperOf) ||
+				(toClaude ? Number(b.record.kind === SessionKind.Claude) - Number(a.record.kind === SessionKind.Claude) : 0) ||
+				(b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
 		if (!runtime) {
 			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id));
 			const lastId = [...known].reverse().find(id => !this.runtimes.get(id)!.record.hidden);
@@ -3072,7 +3085,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		// 같은 세션에 같은 일감의 완료 요청을 거듭 보내지 않는다 (알림을 못 보고 다시 누른 때). 그 세션이 하는 중이면 끝나기를 기다린다
 		const sent = runtime.finishRequest;
-		if (sent?.key === key && (runtime.state === 'busy' || Date.now() - sent.at < FINISH_REQUEST_REPEAT_MS)) {
+		if ((!toClaude || runtime.record.kind === SessionKind.Claude) && sent?.key === key && (runtime.state === 'busy' || Date.now() - sent.at < FINISH_REQUEST_REPEAT_MS)) {
 			throw new Error(`"${runtime.record.name}" 세션에 ${key} 완료 요청을 이미 보냈습니다. 그 세션이 끝내고 보고하기를 기다리세요.`);
 		}
 		const title = task?.title ? ` 「${oneLine(task.title, 80)}」` : '';
@@ -3083,6 +3096,23 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			'- 사용자의 결정이 필요하면 질문으로 묻고, 막혀서 끝낼 수 없으면 무엇이 막혔는지 보고하세요.',
 			'- 다 끝나면 한 일을 보고하고, 이 일감을 완료(--status done)로 기록하세요.',
 		].join('\n');
+		if (toClaude && runtime.record.kind !== SessionKind.Claude) {
+			if (runtime.state === 'busy') {
+				throw new Error(`"${runtime.record.name}" 세션이 작업 중입니다. 현재 차례를 마친 뒤 인계하세요.`);
+			}
+			if (runtime.record.issueKey !== key) {
+				throw new Error(`"${runtime.record.name}" 세션이 이 일감을 떠났습니다. 일감을 연결한 뒤 인계하세요.`);
+			}
+			this.claudeHandoffs.add(key);
+			try {
+				const next = await this.createOwned({ kind: SessionKind.Claude, cwd: runtime.record.cwd, handoffFrom: runtime.record.id }, { rememberFolder: false, handoffInstruction: text });
+				next.finishRequest = { key, at: Date.now() };
+				this.addReport({ kind: 'instruction', text: `${key} 클로드에게 완료 요청${title}`, targets: [next.record.name] });
+				return { sessionId: next.record.id, sessionName: next.record.name };
+			} finally {
+				this.claudeHandoffs.delete(key);
+			}
+		}
 		// 열린 질문의 답으로 보지 않게 관리창 지시로 보낸다. 일감을 떠난 세션은 먼저 이 일감으로 되돌린다
 		if (runtime.record.issueKey !== key) {
 			this.adoptMentionedTask(runtime, text);

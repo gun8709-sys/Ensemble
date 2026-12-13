@@ -5649,13 +5649,22 @@
 		}
 		if (!done && task) {
 			// 멈춘 일감: 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킨다 (PC 일감 화면의 완료까지 하기와 같다).
+			const actions = el('div', 'tf-finish-actions');
 			const finish = button('tf-report tf-finish', null, domEvent => {
 				domEvent.stopPropagation();
 				finishTaskFromPhone(task);
 			});
 			finish.appendChild(svgIcon('done'));
 			finish.appendChild(el('span', null, '완료까지 하기'));
-			card.appendChild(tip(finish, '완료까지 하기 · 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킵니다'));
+			actions.appendChild(tip(finish, '완료까지 하기 · 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킵니다'));
+			const handoff = button('tf-report tf-finish', null, domEvent => {
+				domEvent.stopPropagation();
+				finishTaskFromPhone(task, true);
+			});
+			handoff.appendChild(svgIcon('handoff'));
+			handoff.appendChild(el('span', null, '클로드에게 완료 요청'));
+			actions.appendChild(handoff);
+			card.appendChild(actions);
 		}
 		if (done && report) {
 			const link = reportLink(report.id, '보고서' + (report.files ? ' · 파일 ' + report.files + '개' : ''));
@@ -5675,13 +5684,16 @@
 	}
 
 	/** 멈춘 일감을 완료까지 하라고 시킨다. 맡길 세션은 PC 가 고르고, 맡길 수 없으면 까닭을 알린다. */
-	async function finishTaskFromPhone(task) {
+	async function finishTaskFromPhone(task, toClaude = false) {
 		const progress = task.progress !== undefined && task.progress !== null ? ' (지금 ' + task.progress + '%)' : '';
-		if (!await ask('완료까지 하기', task.issueKey + (task.title ? ' ' + task.title : '') + ' 일감' + progress + '을 완료까지 끝내라고 이 일감을 하던 세션에 보낼까요? 남은 리뷰·커밋·패치까지 마치고 완료로 기록하게 합니다.', '보내기')) {
+		const action = toClaude ? '클로드에게 완료 요청' : '완료까지 하기';
+		const recipient = toClaude ? '클로드 세션' : '이 일감을 하던 세션';
+		if (!await ask(action, task.issueKey + (task.title ? ' ' + task.title : '') + ' 일감' + progress + '을 완료까지 끝내라고 ' + recipient + '에 보낼까요? 남은 리뷰·커밋·패치까지 마치고 완료로 기록하게 합니다.', '보내기')) {
 			return;
 		}
 		try {
-			const result = await api('/api/finish-task', { issueKey: task.issueKey });
+			const path = toClaude ? '/api/finish-task-with-claude' : '/api/finish-task';
+			const result = await api(path, { issueKey: task.issueKey });
 			toast(result.sessionName + '에게 ' + task.issueKey + ' 을(를) 완료까지 하라고 보냈습니다.');
 			refreshTask();
 		} catch (error) {

@@ -63,7 +63,7 @@ export interface IMobileHub {
 	setIdleCleanup(ms: number): Promise<void>;
 	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
 	deleteTask(issueKey: string): Promise<void>;
-	finishTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }>;
+	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
 	resumeStalled(): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
 	getProviders?(): Promise<IProviderStatus[]>;
@@ -1400,11 +1400,12 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 				await hub.deleteTask(text('issueKey'));
 				return { ok: true };
 			case '/api/finish-task':
-				// 멈춘 일감을 완료까지 하라고 그 일감을 하던 세션에 시킨다. 받은 세션 이름을 돌려준다.
+			case '/api/finish-task-with-claude':
+				// 클로드 요청은 이름이 다른 경로로 받는다. 옛 PC 에서 기존 담당 세션으로 잘못 보내는 일을 막는다.
 				if (!text('issueKey').trim()) {
 					throw new RequestError(400, '완료까지 할 일감을 고르세요.');
 				}
-				return hub.finishTask(text('issueKey'));
+				return hub.finishTask(text('issueKey'), target === '/api/finish-task-with-claude');
 			case '/api/ask-now':
 				if (!text('entryId') && !text('text').trim()) {
 					throw new RequestError(400, '보낼 메시지가 비어 있습니다.');

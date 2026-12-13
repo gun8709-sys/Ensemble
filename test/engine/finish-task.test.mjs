@@ -31,8 +31,8 @@ describe('일감 완료까지 하기', () => {
 	const taskOf = async key => (await hub.core.getTasks()).find(task => task.issueKey === key);
 
 	/** 세션에 일을 시키고 단계 하나를 남긴 채 차례를 끝낸다 (일감이 진행 중에 멈춘 모양). */
-	async function stalledTask(name, instruction) {
-		const session = await hub.core.createSession({ kind: 'claude', name });
+	async function stalledTask(name, instruction, kind = 'claude') {
+		const session = await hub.core.createSession({ kind, name });
 		await hub.core.sendMessage(session.id, instruction, []);
 		const agent = hub.agentFor(session.id);
 		agent.emit({ type: 'tool-start', id: `w${Math.random()}`, name: WORK_STATUS, title: '작업 알림', rawInput: { task: instruction, steps: [{ text: '고치기', status: 'done' }, { text: '커밋', status: 'active' }] } });
@@ -41,6 +41,26 @@ describe('일감 완료까지 하기', () => {
 		await untilSettled(hub.core, session.id);
 		return { session, agent, key };
 	}
+
+	test('코덱스에서 멈춘 일감을 직접 클로드에 인계하고 같은 요청은 한 번만 보낸다', async () => {
+		const { session, agent, key } = await stalledTask('코덱스 작업', '충돌 수정 패치는 준비했습니다', 'codex');
+		const before = agent.sent.length;
+		const outcomes = await Promise.allSettled([hub.core.finishTask(key, true), hub.core.finishTask(key, true)]);
+		const created = outcomes.find(result => result.status === 'fulfilled')?.value;
+		assert.ok(created);
+		assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+		assert.notEqual(created.sessionId, session.id);
+		const successor = await sessionOf(created.sessionId);
+		assert.equal(successor.kind, 'claude');
+		assert.equal(successor.issueKey, key);
+		assert.equal(successor.cwd, session.cwd);
+		assert.equal(agent.sent.length, before);
+		const prompt = hub.agentFor(created.sessionId).sent[0].text;
+		assert.match(prompt, /충돌 수정 패치는 준비했습니다/);
+		assert.match(prompt, /완료\(--status done\)로 기록하세요/);
+		assert.ok((await hub.core.getTaskEvents(key)).some(event => event.kind === 'handoff' && event.toSessionId === created.sessionId));
+		await assert.rejects(hub.core.finishTask(key, true), /완료 요청을 이미 보냈습니다/);
+	});
 
 	test('든 세션에 남은 일을 끝내고 완료로 기록하라고 보낸다', async () => {
 		const { session, agent, key } = await stalledTask('로그인', '로그인 토큰 만료 버그 고쳐줘');

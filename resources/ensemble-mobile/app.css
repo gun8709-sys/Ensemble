@@ -4485,7 +4485,13 @@ a.agent-main:active {
 	font-weight: 600;
 }
 
-/* 끝 카드의 완료까지 하기 (진행 중인 일감) */
+/* 진행 중인 일감의 완료 요청 단추 */
+.tf-finish-actions {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: 6px;
+}
+
 .tf-report.tf-finish {
 	border-color: var(--accent);
 	font-weight: 600;
