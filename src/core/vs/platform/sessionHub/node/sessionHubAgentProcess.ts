@@ -44,6 +44,8 @@ export interface IAgentProcess {
 	/** 사용자 메시지를 보내 한 차례 작업을 시작한다. */
 	send(text: string, attachments: readonly ISessionAttachment[]): void;
 	interrupt(): void;
+	/** 한 차례를 돌고 있는지 (차례마다 프로세스가 뜨는 에이전트만 알린다). false 인데 세션이 '작업 중' 이면 차례 끝을 놓친 것이다. */
+	readonly inTurn?: boolean;
 	answerPermission(id: string, allow: boolean, updatedInput?: unknown, message?: string): void;
 	/** 돌고 있는 프로세스의 권한 설정을 바로 바꾼다 (되는 에이전트만). 받아들였으면 true. 아니면 다음에 프로세스를 다시 띄울 때 적용된다. */
 	setPermissionMode?(mode: string): Promise<boolean>;
@@ -808,7 +810,7 @@ function tomlString(value: string): string {
 }
 
 /**
- * 권한 방식에 맞는 Codex 샌드박스·승인 인자. 자동 검토는 처음 차례에 --approve-for-me, 이어 가는 차례(resume)에는 같은 샌드박스를 준다.
+ * 권한 방식에 맞는 Codex 샌드박스·승인 인자. 자동 검토는 처음 차례에 --approve-for-me, 이어 가는 차례(resume)에는 같은 샌드박스·승인 설정을 준다.
  * 작업 폴더에 쓸 수 있는 샌드박스면 일감 기록 폴더(taskDir, scripts/task-event.mjs 가 쓰는 곳)도 쓸 수 있게 연다.
  * 그 폴더는 작업 폴더 밖이라 막혀 있었고, 에이전트가 권한을 올려 다시 부르면 자동 검토가 거절해 일감을 완료로 남기지 못했다.
  * resume 에는 --add-dir 가 없어 설정(sandbox_workspace_write.writable_roots)으로 넣는다. 사용자 ~/.codex/config.toml 의 writable_roots 는 이것으로 대체된다.
@@ -818,7 +820,10 @@ export function codexSandboxArgs(permissionMode: string, resumed: boolean, taskD
 	let sandbox: string;
 	if (permissionMode === 'auto-review') {
 		sandbox = 'workspace-write';
-		args.push(...(resumed ? ['-c', `sandbox_mode='workspace-write'`] : ['--approve-for-me']));
+		// --approve-for-me 는 아래 세 설정과 같다. resume 에는 이 옵션이 없어 설정으로 준다.
+		// 빠뜨리면 이어 가는 차례의 승인 요청이 사람에게 가고, exec 에서는 물을 사람이 없어 모두 취소된다
+		// ("MCP tool call cancelled: interactive approval is unavailable in exec mode", 작업 폴더 밖 쓰기 거절).
+		args.push(...(resumed ? ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='on-request'`, '-c', `approvals_reviewer='auto_review'`] : ['--approve-for-me']));
 	} else {
 		const mode = CODEX_SANDBOX[permissionMode] ?? CODEX_SANDBOX['ask'];
 		sandbox = mode.sandbox;
@@ -847,6 +852,9 @@ export function codexWarningText(text: string): string {
 	return text;
 }
 
+/** 다음 차례를 띄우기 전에 앞 차례 codex 프로세스가 스스로 끝나기를 기다리는 시간. */
+const CODEX_PREVIOUS_EXIT_MS = 15_000;
+
 export class CodexAgentProcess extends Disposable implements IAgentProcess {
 
 	private readonly _onEvent = this._register(new Emitter<AgentEvent>());
@@ -860,6 +868,10 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 	private stderrTail = '';
 	private first = true;
 	private readonly toolIds = new Set<string>();
+	/** 지금 차례의 번호. 앞 차례 프로세스가 늦게 내는 출력·종료는 이 번호가 달라 무시한다. */
+	private turn = 0;
+	/** this.child 가 몇 번째 차례의 프로세스인지. */
+	private childTurn = 0;
 
 	constructor(private readonly options: IAgentProcessOptions) {
 		super();
@@ -875,16 +887,49 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		return this.child?.pid;
 	}
 
-	send(text: string, attachments: readonly ISessionAttachment[]): void {
-		void this.run(text, attachments);
+	get inTurn(): boolean {
+		return !this.turnEnded;
 	}
 
-	private async run(text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
-		const options = this.options;
+	send(text: string, attachments: readonly ISessionAttachment[]): void {
+		const turn = ++this.turn;
 		this.turnStartedAt = Date.now();
 		this.turnEnded = false;
 		this.lastError = undefined;
 		this.stderrTail = '';
+		void this.run(turn, text, attachments);
+	}
+
+	/**
+	 * 앞 차례의 codex 프로세스가 끝날 때까지 기다린다.
+	 * Codex 는 turn.completed 를 낸 뒤에도 잠깐 대화 기록을 쓰고 닫는다. 그 사이에 같은 대화를 다시 열면
+	 * "already has an active writer" 로 실패하고, 앞 프로세스의 종료가 새 차례를 끝난 것으로 만들어 세션이 '작업 중' 에 멈췄다.
+	 * 'close' 가 아니라 'exit' 를 기다린다: 에이전트가 띄워 둔 백그라운드 프로세스가 출력을 물려받으면 'close' 는 그것이 끝날 때까지 오지 않는다.
+	 * 끝나지 않으면 CODEX_PREVIOUS_EXIT_MS 뒤에 끄고 더 기다리지 않는다.
+	 */
+	private async previousClosed(): Promise<void> {
+		const previous = this.child;
+		if (!previous || previous.exitCode !== null || previous.signalCode !== null) {
+			return;
+		}
+		await new Promise<void>(resolve => {
+			const timer = setTimeout(() => {
+				killTree(previous);
+				resolve();
+			}, CODEX_PREVIOUS_EXIT_MS);
+			previous.once('exit', () => {
+				clearTimeout(timer);
+				resolve();
+			});
+		});
+	}
+
+	private async run(turn: number, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
+		const options = this.options;
+		await this.previousClosed();
+		if (turn !== this.turn || this.turnEnded || this._store.isDisposed) {
+			return; // 기다리는 동안 중단했거나 다음 차례가 왔다.
+		}
 		const command = await resolveCommand('codex');
 		if (!command) {
 			this.endTurn(false, 'Codex CLI(codex)를 찾지 못했습니다. 설치하고 로그인한 뒤 다시 시도하세요.');
@@ -918,6 +963,8 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 				'-c', `mcp_servers.session-chat.command=${tomlString(options.busServer.nodePath)}`,
 				'-c', `mcp_servers.session-chat.args=[${tomlString(options.busServer.script)}]`,
 				'-c', `mcp_servers.session-chat.env={${pairs.join(',')}}`,
+				// 앙상블이 붙인 버스 도구(work_status, session_send 등)는 승인을 묻지 않는다. exec 에는 물을 사람이 없어 취소된다.
+				'-c', `mcp_servers.session-chat.default_tools_approval_mode='approve'`,
 			);
 		}
 		for (const attachment of attachments) {
@@ -935,7 +982,7 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		let child: ChildProcess;
 		try {
 			const launch = await cliLaunch(command, args);
-			if (this._store.isDisposed) {
+			if (this._store.isDisposed || turn !== this.turn || this.turnEnded) {
 				return;
 			}
 			child = spawnCli(launch, options.cwd, createAgentEnvironment(options.env));
@@ -946,16 +993,31 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 			return;
 		}
 		this.child = child;
-		attachLineReader(child, line => this.onLine(line));
+		this.childTurn = turn;
+		const current = () => turn === this.turn;
+		attachLineReader(child, line => {
+			if (current()) {
+				this.onLine(line);
+			}
+		});
 		child.stderr?.setEncoding('utf8');
-		child.stderr?.on('data', (chunk: string) => { this.stderrTail = (this.stderrTail + chunk).slice(-2000); });
+		child.stderr?.on('data', (chunk: string) => {
+			if (current()) {
+				this.stderrTail = (this.stderrTail + chunk).slice(-2000);
+			}
+		});
 		child.stdin?.on('error', () => { /* 프로세스가 먼저 끝난 경우 */ });
 		child.on('error', error => {
-			this.endTurn(false, `Codex 를 시작하지 못했습니다: ${error.message}`);
+			if (current()) {
+				this.endTurn(false, `Codex 를 시작하지 못했습니다: ${error.message}`);
+			}
 		});
 		child.on('exit', code => {
 			if (this.child === child) {
 				this.child = undefined;
+			}
+			if (!current()) {
+				return; // 앞 차례의 프로세스다. 지금 차례와 상관없다.
 			}
 			if (!this.turnEnded) {
 				this.endTurn(code === 0, code === 0 ? undefined : this.lastError ?? (oneLine(this.stderrTail, 400) || `종료 코드 ${code}`));
@@ -1096,9 +1158,20 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 	}
 
 	interrupt(): void {
+		this.lastError = '사용자가 중단했습니다.';
+		this.killAndCancel();
+	}
+
+	/** 돌고 있는 프로세스를 끄고, 앞 프로세스를 기다리며 아직 띄우지 않은 차례는 띄우지 않고 끝낸다. */
+	private killAndCancel(): void {
+		const own = !!this.child && this.childTurn === this.turn && this.child.exitCode === null;
 		if (this.child) {
-			this.lastError = '사용자가 중단했습니다.';
 			killTree(this.child);
+		}
+		if (!this.turnEnded && !own) {
+			// 앞 차례 프로세스를 기다리던 중이라 이 차례의 프로세스는 아직 없다. 여기서 끝낸다 (run 은 turnEnded 를 보고 띄우지 않는다).
+			this.endTurn(false, this.lastError ?? '중단했습니다.');
+			this._onEvent.fire({ type: 'exit', code: null });
 		}
 	}
 
@@ -1107,9 +1180,7 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 	}
 
 	stop(): void {
-		if (this.child) {
-			killTree(this.child);
-		}
+		this.killAndCancel();
 	}
 
 	override dispose(): void {

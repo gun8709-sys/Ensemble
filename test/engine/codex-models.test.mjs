@@ -255,12 +255,12 @@ describe('Codex 샌드박스 인자', () => {
 			noDir: codexSandboxArgs('auto-review', true, undefined),
 		}, {
 			autoFirst: ['--approve-for-me', '-c', roots],
-			autoResumed: ['-c', `sandbox_mode='workspace-write'`, '-c', roots],
+			autoResumed: ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='on-request'`, '-c', `approvals_reviewer='auto_review'`, '-c', roots],
 			ask: ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='on-request'`, '-c', roots],
 			write: ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='never'`, '-c', roots],
 			readOnly: ['-c', `sandbox_mode='read-only'`, '-c', `approval_policy='never'`],
 			full: ['-c', `sandbox_mode='danger-full-access'`, '-c', `approval_policy='never'`],
-			noDir: ['-c', `sandbox_mode='workspace-write'`],
+			noDir: ['-c', `sandbox_mode='workspace-write'`, '-c', `approval_policy='on-request'`, '-c', `approvals_reviewer='auto_review'`],
 		});
 	});
 });

@@ -187,6 +187,8 @@ interface IRuntime {
 	/** 이번 차례에 에이전트가 Write 도구로 만든 파일. 보고서·이미지·영상이면 보고에 붙인다. */
 	readonly turnFiles: Set<string>;
 	restartWhenIdle: boolean;
+	/** 차례 끝을 처리하는 중인 수 (onTurnEnd, 안에서 다음 차례가 끝나 겹칠 수 있다). 이때는 state 가 아직 busy 라도 차례 끝을 놓친 것이 아니다. */
+	endingTurn?: number;
 	/** 앙상블이 자동 압축(/compact)을 보낸 때. 압축 차례가 끝나면 지운다 (30분이 지나도 남아 있으면 다시 보낼 수 있다). */
 	compactSentAt?: number;
 	/** 지금 차례가 앙상블이 보낸 압축이다. 보고·일감·도우미 결과로 남기지 않는다. */
@@ -2175,6 +2177,15 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	 * drain 이 false 면 다음 메시지는 부르는 쪽이 넘긴다 (프로세스가 끝나 상태를 마저 정한 뒤에 넘겨야 할 때).
 	 */
 	private async onTurnEnd(runtime: IRuntime, ok: boolean, durationMs: number, error: string | undefined, drain = true): Promise<void> {
+		runtime.endingTurn = (runtime.endingTurn ?? 0) + 1;
+		try {
+			await this.finishTurn(runtime, ok, durationMs, error, drain);
+		} finally {
+			runtime.endingTurn = (runtime.endingTurn ?? 1) - 1;
+		}
+	}
+
+	private async finishTurn(runtime: IRuntime, ok: boolean, durationMs: number, error: string | undefined, drain: boolean): Promise<void> {
 		const record = runtime.record;
 		const interrupted = runtime.interrupted;
 		runtime.interrupted = false;
@@ -2649,10 +2660,15 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			runtime.queued.length = 0;
 			this.changed(true, true);
 		}
+		// 에이전트는 차례를 이미 끝냈는데 세션만 '작업 중' 에 남았다 (차례 끝을 놓친 경우). 멈추면 여기서 닫는다.
+		const stale = runtime.process.inTurn === false && !runtime.endingTurn;
 		// Claude 는 멈춘 뒤 작업 중에 받은 메시지를 스스로 이어서 읽는다. Codex 는 줄에 남겨 둔 메시지를 차례 끝에 넘긴다.
 		runtime.process.interrupt();
 		this.touch(runtime, thenRead ? '멈추고 보낸 메시지부터 읽는 중' : '중단 요청');
 		this.changed(false);
+		if (stale) {
+			await this.onTurnEnd(runtime, false, runtime.turnStartedAt ? Date.now() - runtime.turnStartedAt : 0, '사용자가 중단했습니다.');
+		}
 	}
 
 	async wake(sessionId: string): Promise<void> {
