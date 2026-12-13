@@ -1,7 +1,6 @@
 # 앙상블 (Electron · React · Tailwind)
 
 여러 AI 에이전트(Claude, Codex) 세션을 한 화면에서 맡기고 지켜보는 앱입니다.
-VS Code(Code-OSS) 기반 앙상블(`C:\WorkHub\code-oss`)의 세션 엔진을 그대로 옮기고, 화면은 React 로 새로 만들었습니다.
 
 ## 구조
 
