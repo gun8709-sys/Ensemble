@@ -89,6 +89,24 @@ export class DelayedTask {
 	}
 }
 
+/**
+ * 끝낼 때 할 일들을 차례로 한다. 하나가 실패해도 나머지는 한다 (저장 하나가 실패해도 에이전트는 꺼야 한다).
+ * 실패는 onError 로 알린다.
+ */
+export function runEach(steps: readonly (() => void)[], onError?: (error: unknown) => void): void {
+	for (const step of steps) {
+		try {
+			step();
+		} catch (error) {
+			try {
+				onError?.(error);
+			} catch {
+				// 알리기가 실패해도 다음 일을 한다.
+			}
+		}
+	}
+}
+
 /** 끝날 때 할 뒷정리 목록. run 뒤에 넣는 것은 바로 한다. */
 export class Teardown {
 

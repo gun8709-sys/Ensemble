@@ -10,7 +10,7 @@ import { basename, extname, isAbsolute, join } from 'path';
 import {
 	IMobileAdbOptions, IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_ADB_DEFAULT_PORT, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
 } from '../common/mobileConnect.js';
-import { Listen, Signal, Teardown } from '../common/signal.js';
+import { Listen, runEach, Signal, Teardown } from '../common/signal.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, requestedKind, usagePreference } from '../common/sessionDispatch.js';
@@ -1850,8 +1850,11 @@ export class MobileConnectCore implements IMobileConnectService {
 	}
 
 	dispose(): void {
-		this.stop();
-		this.adb.dispose();
-		this.teardown.run();
+		// 하나가 실패해도 나머지(adb 터널·듣기 정리)는 한다.
+		runEach([
+			() => this.stop(),
+			() => this.adb.dispose(),
+			() => this.teardown.run(),
+		], error => this.options.log(`휴대폰 연결을 끄는 중 오류: ${error instanceof Error ? error.message : error}`));
 	}
 }

@@ -12,7 +12,7 @@
 // 사건은 events.jsonl 에 한 줄씩 덧붙이며, 앙상블이 파일 변경을 보고 보드와 작업 흐름을 갱신한다.
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -183,9 +183,17 @@ const event = {
 
 mkdirSync(dir, { recursive: true });
 // 덧붙이고 바로 디스크에 내린다. 곧바로 전기가 나가도 남은 사건이 사라지지 않는다.
-const fd = openSync(join(dir, 'events.jsonl'), 'a');
+// 전에 꺼져 마지막 줄이 반쯤 쓰였으면 줄을 바꾼 뒤 덧붙인다 (이 사건이 깨진 줄에 붙어 함께 버려지지 않게).
+const fd = openSync(join(dir, 'events.jsonl'), 'a+');
 try {
-	writeSync(fd, JSON.stringify(event) + '\n');
+	const size = fstatSync(fd).size;
+	let prefix = '';
+	if (size > 0) {
+		const last = Buffer.alloc(1);
+		readSync(fd, last, 0, 1, size - 1);
+		prefix = last[0] === 0x0a ? '' : '\n';
+	}
+	writeSync(fd, prefix + JSON.stringify(event) + '\n');
 	fsyncSync(fd);
 } finally {
 	closeSync(fd);

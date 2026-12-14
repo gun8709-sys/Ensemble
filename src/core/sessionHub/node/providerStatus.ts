@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import { join } from 'path';
-import { DelayedTask, Signal, Teardown } from '../common/signal.js';
+import { DelayedTask, runEach, Signal, Teardown } from '../common/signal.js';
 import { IProviderLimits, IProviderStatus, IUsageWindow, SessionKind } from '../common/sessionHub.js';
 import { writeFileDurable } from './durableFiles.js';
 import { askCliServer, resolveCommand, runCliOnce } from './sessionHubAgentProcess.js';
@@ -573,8 +573,10 @@ export class ProviderMonitor {
 		if (this.timer) {
 			clearInterval(this.timer);
 		}
-		this.saver.runNow();
-		this.teardown.run();
+		runEach([
+			() => this.saver.runNow(),
+			() => this.teardown.run(),
+		], error => this.log(`사용량 감시를 끄는 중 오류: ${error instanceof Error ? error.message : error}`));
 	}
 }
 

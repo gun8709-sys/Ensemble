@@ -8,7 +8,7 @@ import {
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
 } from '../common/sessionDispatch.js';
-import { DelayedTask, Listen, Signal, StopListening, Teardown } from '../common/signal.js';
+import { DelayedTask, Listen, runEach, Signal, StopListening, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
 import {
 	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
@@ -4115,15 +4115,21 @@ export class SessionHubCore implements ISessionHubService {
 			clearInterval(this.helperPump);
 		}
 		// 끝낼 때는 모아 둔 저장을 모두 지금 디스크에 쓴다. 진행 중인 차례는 그대로 적혀 있어, 다시 켜면 이어서 한다.
-		this.appender.dispose();
-		this.saveScheduler.runNow();
-		this.reportsScheduler.runNow();
-		for (const runtime of this.runtimes.values()) {
-			this.clearIdleTimer(runtime);
-			runtime.listener?.();
-			runtime.process?.dispose();
-		}
-		this.bus?.dispose();
-		this.teardown.run();
+		// 저장 하나가 실패해도 나머지 저장과 에이전트 끄기는 한다 (에이전트가 남아 돌지 않게).
+		const failed = (error: unknown) => this.options.log(`끄는 중 오류: ${error instanceof Error ? error.message : error}`);
+		runEach([
+			() => this.appender.dispose(),
+			() => this.saveScheduler.runNow(),
+			() => this.reportsScheduler.runNow(),
+			...[...this.runtimes.values()].map(runtime => () => {
+				runEach([
+					() => this.clearIdleTimer(runtime),
+					() => runtime.listener?.(),
+					() => runtime.process?.dispose(),
+				], failed);
+			}),
+			() => this.bus?.dispose(),
+			() => this.teardown.run(),
+		], failed);
 	}
 }

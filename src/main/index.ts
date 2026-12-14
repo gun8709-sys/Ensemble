@@ -95,6 +95,8 @@ interface ICode {
 
 /** 새 엔진이 이 시간 안에 죽으면 적용한 패치가 망가진 것으로 보고 되돌린다. */
 const HOT_APPLY_GRACE_MS = 30_000;
+/** 코드를 바꾸려고 끈 엔진이 이만큼 지나도 끝나지 않으면 강제로 끈다. */
+const ENGINE_STOP_TIMEOUT_MS = 15_000;
 /** 패치한 코드로 창을 읽은 뒤 이만큼 지나도 화면(#root)이 비어 있으면 망가진 화면으로 본다. */
 const RENDER_CHECK_MS = 20_000;
 
@@ -144,8 +146,16 @@ function start(): void {
 	let engineRestarts = 0;
 
 	function log(message: string): void {
-		console.log(`[메인] ${message}`);
+		try {
+			console.log(`[메인] ${message}`);
+		} catch {
+			// 출력이 닫혔다 (끄는 중).
+		}
 	}
+
+	// 메인에서 놓친 예외는 오류 창을 띄워 멈춰 세우지 않고 로그로 남긴다 (엔진과 같게).
+	process.on('uncaughtException', error => log(`처리하지 못한 오류: ${error?.stack ?? error}`));
+	process.on('unhandledRejection', error => log(`처리하지 못한 거부: ${error instanceof Error ? error.stack : error}`));
 
 	function startEngine(): void {
 		const child = utilityProcess.fork(join(code.root, 'out', 'main', 'engine.js'), [], {
@@ -226,12 +236,53 @@ function start(): void {
 			// 계속 죽으면 잠깐 쉬었다가 띄운다.
 			const delay = Math.min(30_000, 500 * 2 ** Math.min(engineRestarts++, 6));
 			setTimeout(() => {
-				if (!quitting) {
+				if (!quitting && !exiting) {
 					startEngine();
 				}
 			}, delay);
 		});
 		engine = child;
+	}
+
+	/**
+	 * 엔진을 다른 코드로 바꾸려고 끈다. 저장하고 끝내라고 하고, 끝나면 exit 에서 pendingCode 로 다시 띄운다.
+	 * 엔진이 멈춰 끝나지 않으면 기다리다 강제로 끈다 (새 코드가 영영 뜨지 않고 다음 패치도 막히지 않게).
+	 */
+	function stopEngineToSwap(child: UtilityProcess): void {
+		try {
+			child.postMessage({ type: 'shutdown' });
+		} catch (error) {
+			log(`엔진에 끝내라고 하지 못했습니다: ${error}`);
+		}
+		setTimeout(() => {
+			if (engine === child) {
+				log('엔진이 15초 안에 끝나지 않아 강제로 끕니다.');
+				killEngineTree(child);
+			}
+		}, ENGINE_STOP_TIMEOUT_MS);
+	}
+
+	/**
+	 * 엔진과 그 아래 에이전트 CLI 까지 함께 끈다. Windows 는 부모를 꺼도 자식이 남아,
+	 * 엔진만 끄면 옛 에이전트가 하던 차례를 계속하고 새 엔진이 같은 세션에 또 띄운다.
+	 */
+	function killEngineTree(child: UtilityProcess): void {
+		const pid = child.pid;
+		if (process.platform !== 'win32' || pid === undefined) {
+			child.kill();
+			return;
+		}
+		try {
+			const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+			killer.on('error', () => child.kill());
+			killer.on('exit', code => {
+				if (code !== 0 && engine === child) {
+					child.kill();
+				}
+			});
+		} catch {
+			child.kill();
+		}
 	}
 
 	/**
@@ -260,7 +311,7 @@ function start(): void {
 		pendingCode = { root, build: seq, version: manifest.version, patched: true };
 		log(`패치 ${manifest.version} · 빌드 ${seq} 을(를) 끄지 않고 적용합니다.`);
 		if (engine) {
-			engine.postMessage({ type: 'shutdown' });
+			stopEngineToSwap(engine);
 		} else {
 			previousCode = code;
 			code = pendingCode;
@@ -341,7 +392,7 @@ function start(): void {
 			rollingBack = true;
 			pendingCode = good;
 			if (engine) {
-				engine.postMessage({ type: 'shutdown' });
+				stopEngineToSwap(engine);
 			} else {
 				previousCode = undefined;
 				code = good;

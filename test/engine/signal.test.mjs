@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compiled } from './helpers.mjs';
 
-const { Signal, DelayedTask, Teardown } = await import(compiled('sessionHub/common/signal.js'));
+const { Signal, DelayedTask, Teardown, runEach } = await import(compiled('sessionHub/common/signal.js'));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('엔진 도구', () => {
@@ -101,5 +101,20 @@ describe('엔진 도구', () => {
 		assert.equal(heard, 0, 'hold 로 넣은 것은 닫힌다');
 		teardown.add(() => order.push(4));
 		assert.deepEqual(order, [3, 1, 4]);
+	});
+
+	test('runEach: 하나가 실패해도 나머지를 차례로 하고, 실패는 알린다', () => {
+		const order = [];
+		const errors = [];
+		runEach([
+			() => order.push(1),
+			() => { throw new Error('저장 실패'); },
+			() => order.push(3),
+		], error => errors.push(error.message));
+		assert.deepEqual(order, [1, 3]);
+		assert.deepEqual(errors, ['저장 실패']);
+		// 알리기가 실패해도 다음 일을 한다.
+		runEach([() => { throw new Error('a'); }, () => order.push(4)], () => { throw new Error('알리기 실패'); });
+		assert.deepEqual(order, [1, 3, 4]);
 	});
 });

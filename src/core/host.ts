@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import type { MessagePortMain } from 'electron';
 import { ENGINE_EVENTS, EngineControl, EngineEventName, EngineRequest, HUB_METHODS, IEngineEvent, IRpcRequest, MOBILE_METHODS, RpcResponse, UPDATE_METHODS } from '../shared/protocol.js';
 import { dirname, join } from 'path';
+import { runEach } from './sessionHub/common/signal.js';
 import { MobileConnectCore } from './sessionHub/node/mobileConnectService.js';
 import { WindowsPcPower } from './sessionHub/node/pcPower.js';
 import { PcPatchService } from './sessionHub/node/pcPatchService.js';
@@ -206,14 +207,13 @@ function shutdown(): void {
 		return;
 	}
 	shuttingDown = true;
-	try {
-		// 저장은 동기로 디스크에 내린다. 에이전트 프로세스도 여기서 정리된다.
-		updater.dispose();
-		mobile.dispose();
-		hub.dispose();
-	} catch (error) {
-		log(`끄는 중 오류: ${error}`);
-	}
+	// 저장은 동기로 디스크에 내린다. 에이전트 프로세스도 여기서 정리된다.
+	// 하나가 실패해도 나머지는 끈다 (세션 저장·에이전트 끄기를 건너뛰지 않게).
+	runEach([
+		() => updater.dispose(),
+		() => mobile.dispose(),
+		() => hub.dispose(),
+	], error => log(`끄는 중 오류: ${error instanceof Error ? error.stack ?? error.message : error}`));
 	process.exit(0);
 }
 

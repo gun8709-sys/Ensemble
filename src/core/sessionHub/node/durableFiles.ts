@@ -71,17 +71,31 @@ export function writeFileDurable(path: string, data: string | Uint8Array, mode?:
 	syncDirectory(dirname(path));
 }
 
-/** 파일 끝에 덧붙인다. 돌아오면 덧붙인 내용이 디스크에 닿아 있다. 덧붙인 바이트 수를 돌려준다. */
+/**
+ * 파일 끝에 덧붙인다. 돌아오면 덧붙인 내용이 디스크에 닿아 있다. 덧붙인 바이트 수를 돌려준다.
+ * 전에 꺼져 마지막 줄이 반쯤 쓰였으면(줄바꿈으로 끝나지 않으면) 줄을 바꾼 뒤 덧붙인다. 새 줄이 깨진 줄에 붙어 함께 버려지지 않게.
+ */
 export function appendFileDurable(path: string, data: string): number {
-	const bytes = Buffer.from(data, 'utf8');
-	const fd = fs.openSync(path, 'a');
+	const fd = fs.openSync(path, 'a+');
 	try {
+		const bytes = Buffer.from(endsWithNewline(fd) ? data : '\n' + data, 'utf8');
 		fs.writeFileSync(fd, bytes);
 		fs.fsyncSync(fd);
+		return bytes.length;
 	} finally {
 		fs.closeSync(fd);
 	}
-	return bytes.length;
+}
+
+/** 열린 파일이 비었거나 줄바꿈으로 끝나는지. */
+function endsWithNewline(fd: number): boolean {
+	const size = fs.fstatSync(fd).size;
+	if (size === 0) {
+		return true;
+	}
+	const last = Buffer.alloc(1);
+	fs.readSync(fd, last, 0, 1, size - 1);
+	return last[0] === 0x0a;
 }
 
 /**

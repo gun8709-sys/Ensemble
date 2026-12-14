@@ -30,16 +30,26 @@ export function resolveTaskDir(env: NodeJS.ProcessEnv = process.env, log?: (mess
  * 새 폴더가 이미 있으면 그대로 쓴다. 옮기지 못하면(다른 프로그램이 열고 있음 등) 예전 폴더를 그대로 쓴다.
  * 옮긴 뒤 예전 자리에는 새 폴더로 가는 연결(Windows junction)을 남겨, 예전 경로로 쓰는 늦은 기록도 새 폴더에 모이게 한다.
  * 연결을 못 남기면 옮기기를 되돌려 예전 폴더를 쓴다 (TaskJournal 이 폴더를 열기 전에 불리므로 되돌려도 안전하다).
+ * 옮기는 동안 폴더 안에 표시 파일을 둔다. 옮긴 뒤 연결을 남기기 전에 꺼졌으면, 다음에 켤 때 그 표시를 보고 연결을 마저 남긴다.
  */
 export function moveLegacyTaskDir(current: string, legacy: string, log?: (message: string) => void): string {
 	let stat: fs.Stats | undefined;
 	try {
 		stat = fs.lstatSync(legacy);
-	} catch {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !fs.existsSync(current)) {
+			// 예전 폴더가 있는지조차 알 수 없으면, 빈 새 폴더를 만들지 않고 예전 경로를 그대로 쓴다.
+			log?.(`예전 일감 기록 폴더를 확인하지 못해 예전 폴더를 씁니다: ${(error as Error).message}`);
+			return legacy;
+		}
 		stat = undefined;
 	}
 	const legacyIsRealDir = !!stat && stat.isDirectory() && !stat.isSymbolicLink();
 	if (fs.existsSync(current)) {
+		if (fs.existsSync(join(current, MOVING_MARK))) {
+			// 옮긴 뒤 연결을 남기기 전에 꺼졌다. 예전 자리가 비어 있으면 연결을 마저 남긴다.
+			return stat ? finishMove(current, legacy, log) : linkLegacy(current, legacy, log);
+		}
 		if (legacyIsRealDir) {
 			log?.(`예전 일감 기록 폴더가 새 폴더와 따로 남아 있습니다 (예전 경로로 쓴 기록은 새 폴더에 보이지 않음): ${legacy}`);
 		}
@@ -49,11 +59,33 @@ export function moveLegacyTaskDir(current: string, legacy: string, log?: (messag
 		return current;
 	}
 	try {
+		fs.writeFileSync(join(legacy, MOVING_MARK), '');
+	} catch {
+		// 표시를 못 남겨도 옮긴다 (옮기기와 연결 사이에 꺼질 때만 연결을 다시 못 남긴다).
+	}
+	try {
 		fs.renameSync(legacy, current);
 	} catch (error) {
+		removeMark(legacy);
 		log?.(`일감 기록 폴더를 새 이름으로 옮기지 못해 예전 폴더를 씁니다: ${(error as Error).message}`);
 		return legacy;
 	}
+	return linkLegacy(current, legacy, log);
+}
+
+/** 옮기는 중임을 알리는 표시 파일 (새 폴더에 남아 있으면 연결을 남기기 전에 꺼진 것). */
+const MOVING_MARK = '.moving-to-new-name';
+
+function removeMark(dir: string): void {
+	try {
+		fs.unlinkSync(join(dir, MOVING_MARK));
+	} catch {
+		// 이미 없다.
+	}
+}
+
+/** 옮긴 새 폴더를 가리키는 연결을 예전 자리에 남긴다. 못 남기면 옮기기를 되돌려 예전 폴더를 쓴다. */
+function linkLegacy(current: string, legacy: string, log?: (message: string) => void): string {
 	try {
 		fs.symlinkSync(current, legacy, 'junction');
 	} catch (error) {
@@ -61,14 +93,32 @@ export function moveLegacyTaskDir(current: string, legacy: string, log?: (messag
 		const linkError = (error as Error).message;
 		try {
 			fs.renameSync(current, legacy);
+			removeMark(legacy);
 			log?.(`예전 일감 기록 자리에 새 폴더 연결을 남기지 못해 옮기기를 되돌리고 예전 폴더를 씁니다: ${linkError}`);
 			return legacy;
 		} catch (undoError) {
+			removeMark(current);
 			log?.(`예전 일감 기록 자리에 새 폴더 연결을 남기지 못했고 되돌리지도 못해 새 폴더를 씁니다: ${linkError} / ${(undoError as Error).message}`);
 			return current;
 		}
 	}
+	removeMark(current);
 	log?.(`일감 기록 폴더를 새 이름으로 옮겼습니다: ${current}`);
+	return current;
+}
+
+/** 표시가 남은 새 폴더인데 예전 자리에 무언가 있다 (연결을 남긴 뒤 표시를 지우기 전에 꺼졌거나, 그사이 예전 경로로 쓴 쪽이 폴더를 만들었다). */
+function finishMove(current: string, legacy: string, log?: (message: string) => void): string {
+	removeMark(current);
+	let isLink = false;
+	try {
+		isLink = fs.lstatSync(legacy).isSymbolicLink();
+	} catch {
+		// 그사이 없어졌다.
+	}
+	if (!isLink) {
+		log?.(`예전 일감 기록 폴더가 새 폴더와 따로 남아 있습니다 (예전 경로로 쓴 기록은 새 폴더에 보이지 않음): ${legacy}`);
+	}
 	return current;
 }
 

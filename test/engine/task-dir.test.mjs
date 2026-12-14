@@ -71,11 +71,51 @@ describe('일감 기록 폴더', () => {
 			assert.equal(dir, legacy, '되돌리고 예전 폴더를 쓴다');
 			assert.equal(lstatSync(legacy).isSymbolicLink(), false);
 			assert.equal(await readFile(join(legacy, 'events.jsonl'), 'utf8'), '{"id":"b"}\n');
+			assert.equal(existsSync(join(legacy, '.moving-to-new-name')), false, '되돌린 뒤 표시는 지운다');
 			assert.equal(existsSync(join(base, CURRENT)), false, '새 폴더는 남지 않아 다음에 다시 옮긴다');
 			assert.ok(logs.some(line => line.includes('되돌리고')));
 		} finally {
 			symlink.mock.restore();
 			syncBuiltinESMExports();
+			await removeDir(base);
+		}
+	});
+
+	test('옮긴 뒤 연결을 남기기 전에 꺼졌으면 다음에 켤 때 연결을 마저 남긴다', async () => {
+		const base = await mkdtemp(join(tmpdir(), 'ensemble-taskdir-'));
+		try {
+			const legacy = join(base, LEGACY);
+			const current = join(base, CURRENT);
+			// 옮기기(rename)까지 하고 꺼진 상태: 새 폴더에 표시 파일, 예전 자리는 비어 있음.
+			await mkdir(current);
+			await writeFile(join(current, 'events.jsonl'), '{"id":"c"}\n');
+			await writeFile(join(current, '.moving-to-new-name'), '');
+			const logs = [];
+			assert.equal(journal.resolveTaskDir(baseEnv(base), message => logs.push(message)), current);
+			assert.equal(lstatSync(legacy).isSymbolicLink(), true, '예전 자리에 연결을 마저 남긴다');
+			assert.equal(existsSync(join(current, '.moving-to-new-name')), false, '표시는 지운다');
+			await writeFile(join(legacy, 'late.txt'), '늦은 기록');
+			assert.equal(await readFile(join(current, 'late.txt'), 'utf8'), '늦은 기록');
+
+			// 연결까지 남기고 표시를 지우기 전에 꺼진 상태: 표시만 지우고 갈라졌다고 하지 않는다.
+			await writeFile(join(current, '.moving-to-new-name'), '');
+			const again = [];
+			assert.equal(journal.resolveTaskDir(baseEnv(base), message => again.push(message)), current);
+			assert.equal(existsSync(join(current, '.moving-to-new-name')), false);
+			assert.equal(again.some(line => line.includes('따로 남아 있습니다')), false);
+		} finally {
+			await removeDir(base);
+		}
+	});
+
+	test('예전 폴더를 옮기면 표시 파일은 남지 않는다', async () => {
+		const base = await mkdtemp(join(tmpdir(), 'ensemble-taskdir-'));
+		try {
+			await mkdir(join(base, LEGACY));
+			const dir = journal.resolveTaskDir(baseEnv(base));
+			assert.equal(dir, join(base, CURRENT));
+			assert.equal(existsSync(join(dir, '.moving-to-new-name')), false);
+		} finally {
 			await removeDir(base);
 		}
 	});
