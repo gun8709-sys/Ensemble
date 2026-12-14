@@ -186,8 +186,20 @@ const NODE_H = 64;
 const GAP_X = 36;
 const GAP_Y = 22;
 
-function FlowGraph({ events, units }: { events: readonly ITaskEvent[]; units: ReadonlyMap<string, ITaskWorkUnit> }) {
+/**
+ * 작업 흐름 카드를 눌러 갈 세션: 그 카드를 남긴 세션(줄)이 살아 있고 숨기지 않았으면 그 세션,
+ * 아니면 일감의 지금 작업 세션 (휴대폰 flowTarget 과 같은 기준).
+ */
+function flowTarget(lane: string, sessions: readonly { id: string; name: string; hidden: boolean }[] | undefined, fallback: { id: string; name: string } | undefined) {
+	const own = sessions?.find(session => session.id === lane && !session.hidden);
+	return own ? { id: own.id, name: own.name } : fallback;
+}
+
+function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITaskEvent[]; units: ReadonlyMap<string, ITaskWorkUnit> }) {
 	const layout = useMemo(() => layoutTaskFlow(events), [events]);
+	const sessions = useStore(state => state.snapshot?.sessions);
+	const work = useWorkSession(task);
+	const fallback = work ? { id: work.session.id, name: work.session.name } : undefined;
 	const position = useMemo(() => new Map(layout.nodes.map(node => [node.event.id, { x: node.column * (NODE_W + GAP_X), y: node.row * (NODE_H + GAP_Y) }])), [layout]);
 	const width = Math.max(1, layout.columns) * (NODE_W + GAP_X) - GAP_X;
 	const height = Math.max(1, layout.rows) * (NODE_H + GAP_Y) - GAP_Y;
@@ -229,13 +241,23 @@ function FlowGraph({ events, units }: { events: readonly ITaskEvent[]; units: Re
 					const point = position.get(node.event.id)!;
 					const Icon = eventIcon(node.event);
 					const unit = units.get(node.event.id);
+					const target = flowTarget(node.lane, sessions, fallback);
 					return (
-						<Tip key={node.event.id} label={<span className="whitespace-pre-line">{`${formatClock(node.event.ts)}\n${node.event.summary}`}</span>}>
+						<Tip key={node.event.id} label={<span className="whitespace-pre-line">{`${formatClock(node.event.ts)}\n${node.event.summary}${target ? `\n눌러서 ${target.name} 대화로` : ''}`}</span>}>
 							<motion.div
 								initial={{ opacity: 0, scale: 0.94 }}
 								animate={{ opacity: 1, scale: 1 }}
 								transition={{ duration: 0.22, delay: Math.min(index * 0.015, 0.4), ease: EASE }}
-								className={cx('absolute flex flex-col justify-center rounded-xl border bg-panel px-2.5 py-1.5', node.actor === 'user' ? 'border-accent/50' : 'border-line')}
+								role="button"
+								tabIndex={0}
+								onClick={() => target ? openChat(target.id) : toast('이 작업을 한 세션이 닫혀 갈 대화가 없습니다')}
+								onKeyDown={event => {
+									if (event.key === 'Enter' || event.key === ' ') {
+										event.preventDefault();
+										if (target) { openChat(target.id); } else { toast('이 작업을 한 세션이 닫혀 갈 대화가 없습니다'); }
+									}
+								}}
+								className={cx('absolute flex cursor-pointer flex-col justify-center rounded-xl border bg-panel px-2.5 py-1.5 transition-colors hover:border-accent hover:bg-accent-soft/40', node.actor === 'user' ? 'border-accent/50' : 'border-line')}
 								style={{ left: point.x, top: point.y + 24, width: NODE_W, height: NODE_H }}
 							>
 								<div className="flex items-center gap-1 text-[10.5px] text-faint">
@@ -452,7 +474,7 @@ function TaskDetail({ task }: { task: ITask }) {
 						<span className="flex-1" />
 						<WorkSessionLink task={task} />
 					</div>
-					{events ? <FlowGraph events={events} units={units} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}
+					{events ? <FlowGraph task={task} events={events} units={units} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}
 				</div>
 				{work && work.units.length > 0 && (
 					<div>

@@ -1352,6 +1352,8 @@ export class MobileConnectCore implements IMobileConnectService {
 				effort: work.effort,
 			},
 			names: Object.fromEntries(names),
+			// 흐름 카드를 눌러 갈 수 있는 세션 (살아 있고 숨기지 않은 줄). 없으면 휴대폰이 일감의 지금 작업 세션으로 간다.
+			live: layout.lanes.map(lane => lane.id).filter(id => { const session = sessions.get(id); return !!session && !session.hidden; }),
 		};
 	}
 

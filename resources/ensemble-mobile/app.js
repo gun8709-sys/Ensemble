@@ -5484,6 +5484,8 @@
 			stepMs: data.work.stepMs || {},
 			units: new Map(data.work.units.map(unit => [unit.headId, unit])),
 			finalDoneId: undefined,
+			live: new Set(data.live || []),
+			task,
 		};
 		if (task && task.status === 'done') {
 			for (const event of data.events) {
@@ -5632,6 +5634,17 @@
 		return event.summary || '(내용 없음)';
 	}
 
+	/**
+	 * 흐름 카드를 눌러 갈 세션: 그 카드를 남긴 세션(줄)이 살아 있고 숨기지 않았으면 그 세션, 아니면 일감의 지금 작업 세션 (PC 와 같은 기준).
+	 */
+	function flowTarget(node, context) {
+		if (context.live.has(node.lane)) {
+			return node.lane;
+		}
+		const work = context.task && context.task.workSession;
+		return work && work.id ? work.id : '';
+	}
+
 	function flowCard(node, event, context) {
 		const kind = String(event.kind || '').replace(/[^a-z]/gi, '');
 		// 이름이 겹치지 않게 누가(a-) 와 종류(k-) 에 머리를 붙인다 (.agent 는 관리 화면의 카드다).
@@ -5697,14 +5710,23 @@
 		if (event.cl && event.kind !== 'commit' && event.kind !== 'push') {
 			details.push(['변경', event.cl]);
 		}
+		// 카드를 누르면 그 작업을 한 세션의 대화로 간다. 근거·목적 같은 자세한 내용은 오른쪽 화살표로 펼친다.
+		const target = flowTarget(node, context);
+		let toggle = null;
 		if (details.length) {
-			// 누르면 근거·목적 같은 자세한 내용을 펼친다.
 			card.classList.add('has-details');
 			card.classList.toggle('expanded', expandedEvents.has(event.id));
-			const more = el('span', 'tf-more');
+			const more = button('tf-more', null, domEvent => {
+				domEvent.stopPropagation();
+				toggle();
+			});
 			more.appendChild(svgIcon('chevron'));
+			more.setAttribute('aria-label', '자세히 펼치기');
+			more.setAttribute('aria-expanded', String(expandedEvents.has(event.id)));
 			head.insertBefore(more, head.lastChild);
 			const box = el('div', 'tf-details');
+			// 펼친 근거·목적 칸을 눌러도(고르기·복사) 세션으로 가지 않는다.
+			box.addEventListener('click', domEvent => domEvent.stopPropagation());
 			for (const [label, value] of details) {
 				const row = el('div', 'tf-detail');
 				row.appendChild(el('span', 'tf-detail-label', label));
@@ -5712,13 +5734,10 @@
 				box.appendChild(row);
 			}
 			card.appendChild(box);
-			card.setAttribute('role', 'button');
-			card.setAttribute('aria-expanded', String(expandedEvents.has(event.id)));
-			card.tabIndex = 0;
-			const toggle = () => {
+			toggle = () => {
 				const open = !card.classList.contains('expanded');
 				card.classList.toggle('expanded', open);
-				card.setAttribute('aria-expanded', String(open));
+				more.setAttribute('aria-expanded', String(open));
 				if (open) {
 					expandedEvents.add(event.id);
 				} else {
@@ -5728,14 +5747,35 @@
 					scheduleTaskEdges(taskPage);
 				}
 			};
-			card.addEventListener('click', toggle);
-			card.addEventListener('keydown', domEvent => {
-				if (domEvent.key === 'Enter' || domEvent.key === ' ') {
-					domEvent.preventDefault();
-					toggle();
-				}
-			});
 		}
+		card.tabIndex = 0;
+		card.setAttribute('role', target ? 'link' : details.length ? 'button' : 'article');
+		if (target) {
+			// 카드 전체에는 이름표(tip)를 달지 않는다. 달면 카드 글을 길게 눌러 고를 수 없고 화면 읽기가 카드 내용을 못 읽는다.
+			// 머리줄 끝의 작은 '→ 이름' 표시가 누를 수 있다는 표시이자 이름표다.
+			card.classList.add('goes');
+			const name = target === node.lane ? context.names[target] || '세션' : workSessionName(context.task);
+			const go = el('span', 'tf-go');
+			go.appendChild(el('span', 'tf-go-name', name));
+			go.appendChild(svgIcon('external'));
+			head.appendChild(tip(go, name + ' 대화로 가기'));
+		}
+		const activate = () => {
+			if (target) {
+				location.hash = '#/s/' + target;
+			} else if (toggle) {
+				toggle(); // 갈 세션이 없으면(닫힘) 예전처럼 펼친다.
+			} else {
+				toast('이 작업을 한 세션이 닫혀 갈 대화가 없습니다.');
+			}
+		};
+		card.addEventListener('click', activate);
+		card.addEventListener('keydown', domEvent => {
+			if (domEvent.target === card && (domEvent.key === 'Enter' || domEvent.key === ' ')) {
+				domEvent.preventDefault();
+				activate();
+			}
+		});
 		return card;
 	}
 

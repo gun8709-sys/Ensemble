@@ -5708,3 +5708,56 @@ button.top-stat:active {
 
 /* 줄 가운데 맞춤이라 기본 점의 위 여백을 뺀다 */
 .task-work-session .dot { margin-top: 0; }
+
+/* 작업 흐름 카드: 누르면 그 작업을 한 세션의 대화로 간다 */
+.tf-card.goes {
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+	transition: background-color 0.12s, border-color 0.12s;
+}
+
+.tf-card.goes:active {
+	border-color: color-mix(in srgb, var(--lane) 60%, var(--border));
+	background: color-mix(in srgb, var(--lane) 10%, var(--surface));
+}
+
+/* 자세히 펼치기 화살표는 따로 누르는 단추 (손가락으로 누르기 쉽게 둘레를 넓힌다) */
+button.tf-more {
+	min-width: 32px;
+	min-height: 32px;
+	margin: -8px -6px;
+	padding: 8px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--muted);
+	cursor: pointer;
+}
+
+button.tf-more:active {
+	background: color-mix(in srgb, var(--muted) 15%, transparent);
+}
+
+/* 흐름 카드 머리줄 끝: 누르면 갈 세션 */
+.tf-go {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	max-width: 40%;
+	color: var(--muted);
+	font-size: 11.5px;
+}
+
+.tf-go-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tf-go svg {
+	flex: none;
+	width: 13px;
+	height: 13px;
+}
