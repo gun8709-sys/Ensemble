@@ -3,7 +3,7 @@ import { basename, isAbsolute, join, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import {
-	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, withoutSettingRequests,
+	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, pickIdleHelpers, planDispatch, withoutKindRequest,
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
@@ -263,6 +263,12 @@ const CLAUDE_MODELS: IChoice[] = [
 	{ id: 'haiku', label: 'Haiku', description: '가장 빠른 모델' },
 ];
 const CLAUDE_EFFORTS: IChoice[] = ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, label: id }));
+
+/** 지시에 설정처럼 적었는데 읽지 못한 말을 알리는 한 줄 ("오퍼그 높음 으로" 등). 없으면 undefined. */
+function unreadSettingsNote(text: string, options: IProviderOptions, kind: SessionKind): string | undefined {
+	const unread = unreadSettings(text, options);
+	return unread ? `설정을 못 읽었습니다: "${unread}" (예: ${kind === SessionKind.Codex ? '"생각 high로"' : '"오퍼스로 생각 높음으로"'})` : undefined;
+}
 
 /** 설정을 사람이 읽을 글로: "모델 Opus · 생각 high · 권한 확인 생략". 없으면 빈 글. */
 function describeSettings(options: IProviderOptions, settings: { readonly model?: string; readonly effort?: string; readonly permissionMode?: string }): string {
@@ -3462,7 +3468,8 @@ export class SessionHubCore implements ISessionHubService {
 		const kind = plan.sessionId ? this.runtimes.get(plan.sessionId)?.record.kind : plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 		const options = kind ? await this.getProviderOptions(kind) : undefined;
 		const settings = options ? describeSettings(options, requestedSettings(text, options)) : '';
-		const reason = settings ? `${plan.reason} · ${settings}` : plan.reason;
+		const unread = options && kind ? unreadSettingsNote(text, options, kind) : undefined;
+		const reason = [plan.reason, settings, unread].filter(Boolean).join(' · ');
 		if (plan.route === 'new') {
 			const folder = topic?.folder ?? await this.defaultFolder();
 			return { ...plan, reason: `${reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}${topic ? ` (주제 "${topic.word}")` : ''}` };
@@ -3520,8 +3527,9 @@ export class SessionHubCore implements ISessionHubService {
 				created = true;
 			}
 			// 새로 맡은 일에 맞춰 이름을 짓는다. 에이전트가 work_status 로 더 나은 이름을 주면 바뀐다.
+			// 설정을 먼저 지운다: "클로드로 높음으로" 처럼 맡길 AI 뒤에서만 설정으로 읽는 말은 "클로드로" 가 있어야 찾는다.
 			if (plan.route !== 'continue') {
-				this.setAlias(runtime, aliasFromText(withoutSettingRequests(withoutKindRequest(body))) || aliasFromText(body));
+				this.setAlias(runtime, aliasFromText(withoutKindRequest(withoutSettingRequests(body))) || aliasFromText(body));
 			}
 		}
 		if (!created) {
@@ -3535,7 +3543,9 @@ export class SessionHubCore implements ISessionHubService {
 					: `하던 일이 있어 작업 폴더는 그대로 (주제 "${topic.word}" 폴더: ${basename(topic.folder)})`;
 			}
 		}
-		settingsNote = [settingsNote, folderNote].filter(Boolean).join(' · ') || undefined;
+		// 설정처럼 적었는데 읽지 못한 말이 있으면 알린다 (모델·생각 깊이가 바뀌지 않은 것을 바로 알게).
+		const unreadNote = unreadSettingsNote(body, await this.getProviderOptions(runtime.record.kind), runtime.record.kind);
+		settingsNote = [settingsNote, folderNote, unreadNote].filter(Boolean).join(' · ') || undefined;
 		await this.journal.ensureLoaded();
 		// 일감 키를 말했으면 그 일감을 따른다. 끝난 일감·끝낸 도우미 일에 묶인 세션은 submit 이 풀어 새 일감으로 한다.
 		this.adoptMentionedTask(runtime, body);

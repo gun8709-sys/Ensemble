@@ -571,7 +571,13 @@ export function modelDisplayName(model: string | undefined): string | undefined 
 //   - 설정 이름 뒤 값: 값 뒤가 (으)로 · 쉼표 · ; · / · 글 끝일 때 ("권한 전체로", "생각 high,"). "권한 전체를 갖게" 는 아니다.
 //   - 값 뒤 설정 이름: 이름 뒤에 (으)로 가 붙을 때 ("편집 권한으로", "opus 모델로"). "모든 권한 검사" 는 아니다.
 //   - 이름표 없는 모델 이름("opus로"): 지시 맨 앞에 설정을 늘어놓은 부분이거나, 판 번호·맡기는 말이 붙을 때 ("오퍼스 4.5 로", "opus로 맡겨").
-// 그 AI 가 받지 않는 값(Codex 에 opus 등)은 버린다.
+//   - 모델 이름 바로 뒤의 깊이 말: "오퍼스 높음으로", "opus high,". 어디서든 읽는다 (모델과 깊이 말이 붙어 (으)로 로 끝나는 꼴은 일의 내용이 거의 아니다).
+//   - 맡길 AI 를 말한 바로 뒤("클로드로 …")도 설정을 늘어놓는 자리로 본다: "클로드로 오퍼스, 생각 높음으로", "클로드로 높음으로".
+//     이 자리에서는 쉼표로 끝낸 모델 이름("오퍼스,")과 이름표 없는 깊이 말도 읽는다. 앞에 모델 없이 홀로 쓴 깊이 말은
+//     수준 이름꼴(높음·낮음·high 등)만 읽는다 ("클로드로 최대로 빨리 끝내줘", "클로드로 중간으로 옮겨줘" 는 아니다).
+//   - 늘어놓은 자리에서 쉼표·빈칸으로 끝낸 모델 이름은 뒤에 다른 설정이 이어질 때만 읽는다 ("opus, sonnet 비교해줘" 는 아니다).
+//   - 모델 이름(또는 모델+깊이 말) 뒤에 또 모델 이름이 이어지면 늘어놓은 목록이라 읽지 않는다 ("opus high, sonnet medium 고르게").
+// 그 AI 가 받지 않는 값(Codex 에 opus 등)은 버린다. 설정처럼 보이는데 못 읽은 말은 unreadSettings 로 알린다.
 
 /** 설정을 고를 목록 (공급자 선택지에서 필요한 것만). */
 interface ISettingChoices {
@@ -596,6 +602,17 @@ const EFFORT_ALIASES: Record<string, string> = {
 	xhigh: 'xhigh', 'x-high': 'xhigh', 'extra high': 'xhigh', '아주 높게': 'xhigh', '매우 높게': 'xhigh', '아주 높음': 'xhigh', '매우 높음': 'xhigh', '아주 깊게': 'xhigh', '매우 깊게': 'xhigh',
 	max: 'max', maximum: 'max', 최대: 'max', 최대로: 'max', 최고: 'max', 최고로: 'max', '가장 높게': 'max', '가장 깊게': 'max',
 };
+/**
+ * 수준을 뜻하는 이름꼴의 깊이 말. 앞에 모델 이름 없이 맡길 AI 뒤에 홀로 올 때는 이것만 깊이로 읽는다
+ * ("클로드로 높음으로"). "최대로 빨리", "중간으로 옮겨", "보통으로 정리", "minimal로 디자인" 의 부사·보통 낱말은 일의 내용이다.
+ */
+const LEVEL_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'x-high', 'extra high', 'max', '낮음', '높음', '아주 높음', '매우 높음']);
+
+/** 홀로 써도 깊이로 읽는 말: 수준 이름꼴이거나, 별칭이 아닌 공급자의 깊이 ID. */
+function levelEffort(word: string): boolean {
+	const lower = word.toLowerCase();
+	return LEVEL_EFFORTS.has(lower) || !Object.prototype.hasOwnProperty.call(EFFORT_ALIASES, lower);
+}
 /** 권한 뜻 → 공급자마다의 권한 ID 후보 (앞의 것부터 그 공급자에 있는 것을 쓴다). */
 const PERMISSION_ALIASES: Record<string, readonly string[]> = {
 	전체: ['bypassPermissions', 'full-access'], 전부: ['bypassPermissions', 'full-access'], 모두: ['bypassPermissions', 'full-access'], 모든: ['bypassPermissions', 'full-access'],
@@ -676,61 +693,166 @@ interface ISettingVocabulary {
 	readonly permissions: readonly string[];
 }
 
-/**
- * 설정을 말한 곳을 찾는다. 설정 이름과 붙은 값은 설정을 말하는 모양일 때만, 이름표 없는 모델 이름은 지시 맨 앞에
- * 설정을 늘어놓은 부분에 있거나 판 번호·맡기는 말이 붙었을 때만 본다 ("이 문장을 하이쿠로 바꿔줘" 는 아니다).
- */
-function findSettings(text: string, vocabulary: ISettingVocabulary): ISettingHit[] {
-	const groups: [ISettingHit['kind'], ISettingPatterns | undefined][] = [
-		['model', settingPatterns(MODEL_KEY, vocabulary.models, 'iu')],
-		['effort', settingPatterns(EFFORT_KEY, vocabulary.efforts, 'iu')],
-		['permission', settingPatterns(PERMISSION_KEY, vocabulary.permissions, 'iu')],
-	];
-	const hits: ISettingHit[] = [];
-	const add = (kind: ISettingHit['kind'], match: RegExpExecArray, offset: number) =>
-		hits.push({ kind, value: match.groups!['value'], start: offset + match.index, end: offset + match.index + match[0].length });
+/** 설정을 늘어놓는 자리의 시작: 지시 맨 앞, 그리고 맡길 AI 를 말한 바로 뒤 ("클로드로 …"). afterKind 는 뒤의 것. */
+function listStarts(text: string): { readonly at: number; readonly afterKind: boolean }[] {
+	const starts = [{ at: 0, afterKind: false }];
+	for (const match of text.matchAll(new RegExp(KIND_REQUEST.source, 'giu'))) {
+		starts.push({ at: match.index! + match[0].length, afterKind: true });
+	}
+	return starts;
+}
 
-	// 지시 맨 앞에 늘어놓은 설정: "opus로 생각 high, 권한 전체로 …"
-	const bare = bareModelPattern(vocabulary.models, 'iu');
-	let position = 0;
+/** 설정 말을 찾는 틀 (한 번 만들어 여러 번 쓴다). */
+interface ISettingMatchers {
+	readonly groups: readonly (readonly [ISettingHit['kind'], ISettingPatterns | undefined])[];
+	/** 이름표 없는 모델 + (으)로: "opus로", "오퍼스 4.5 로 맡겨". */
+	readonly bare?: RegExp;
+	/** 모델 바로 뒤 깊이 말 (늘어놓은 자리에서): "오퍼스 높음으로", "opus, high,", "오퍼스 높음." */
+	readonly pair?: RegExp;
+	/** 모델 바로 뒤 깊이 말 (문장 가운데에서): 마침표 끝은 읽지 않는다 ("기본값은 opus high. 도우미는 …" 은 일의 내용). */
+	readonly pairAnywhere?: RegExp;
+	/** 쉼표·빈칸으로 끝낸 모델 이름 (늘어놓은 자리에서만): "오퍼스,", "오퍼스 생각 높음으로" 의 "오퍼스". */
+	readonly loose?: RegExp;
+	/** 이름표 없는 깊이 말 + (으)로·쉼표 (모델 뒤에서): "오퍼스, 중간으로". */
+	readonly effort?: RegExp;
+	/** 수준 이름꼴 깊이 말만 (앞에 모델 없이 맡길 AI 뒤에서): "클로드로 높음으로". */
+	readonly level?: RegExp;
+}
+
+function settingMatchers(vocabulary: ISettingVocabulary, flags: string): ISettingMatchers {
+	const models = escapeAlternation(vocabulary.models);
+	const efforts = escapeAlternation(vocabulary.efforts);
+	const levels = escapeAlternation(vocabulary.efforts.filter(levelEffort));
+	// 뒤에 또 모델 이름이 이어지면 고른 것이 아니라 늘어놓은 목록이다 ("opus, sonnet 비교", "opus high, sonnet medium 고르게").
+	const notList = models ? String.raw`(?!\s*[,;/·]?\s*(?:${models})(?![\p{L}\p{N}]))` : '';
+	/** 설정 하나의 끝: (으)로 · 쉼표(뒤가 모델 목록이 아닐 때) · 마침표(period 일 때) · 글 끝. */
+	const ends = (list: string, period: boolean) => String.raw`(?:${TO}|(?=\s*(?:[,;/·]${list}${period ? String.raw`|\.(?=\s|$)` : ''}|$)))`;
+	// 판 번호는 중간에서 끊겨 맞지 않는다 ("opus 4.5" 를 "opus 4" 로 읽지 않는다).
+	const version = String.raw`(?<version>\s?\d+(?:\.\d+)?(?!\.?\d))?`;
+	const pair = (period: boolean) => new RegExp(String.raw`(?<![\p{L}\p{N}])(?<value>${models})${version}\s*,?\s*(?<effort>${efforts})\s*${ends(notList, period)}`, flags);
+	return {
+		groups: [
+			['model', settingPatterns(MODEL_KEY, vocabulary.models, flags)],
+			['effort', settingPatterns(EFFORT_KEY, vocabulary.efforts, flags)],
+			['permission', settingPatterns(PERMISSION_KEY, vocabulary.permissions, flags)],
+		],
+		bare: bareModelPattern(vocabulary.models, flags),
+		pair: models && efforts ? pair(true) : undefined,
+		pairAnywhere: models && efforts ? pair(false) : undefined,
+		loose: models ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?<value>${models})${version}(?![\p{L}\p{N}])(?<comma>\s*[,;/·])?${notList}`, flags) : undefined,
+		// 모델 뒤 깊이 말도 뒤에 모델 목록이 이어지면 목록이다 ("opus high, sonnet medium" 의 "high,").
+		effort: efforts ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?<value>${efforts})\s*${ends(notList, true)}`, flags) : undefined,
+		// 홀로 쓴 깊이 말은 뒤에 모델이 이어져도 된다 ("클로드로 높음, 오퍼스로").
+		level: levels ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?<value>${levels})\s*${ends('', true)}`, flags) : undefined,
+	};
+}
+
+/** 이름표 없이 쓴 보통 낱말 모델 이름(하이쿠 등)은 판 번호가 있어야 모델이다. */
+function plainWordModel(match: RegExpExecArray): boolean {
+	return COMMON_WORD_MODELS.has(match.groups!['value']) && !match.groups!['version'];
+}
+
+/**
+ * 설정을 늘어놓은 자리 하나를 앞에서부터 읽는다. 읽은 설정과 읽기를 멈춘 자리를 돌려준다.
+ * 쉼표·빈칸으로 끝낸 모델 이름은 맡길 AI 를 말한 뒤 쉼표로 끝냈거나, 뒤에 다른 설정이 이어질 때만 쓴다.
+ */
+function readList(text: string, start: number, afterKind: boolean, matchers: ISettingMatchers): { hits: ISettingHit[]; end: number } {
+	const hits: ISettingHit[] = [];
+	let pending: ISettingHit[] = [];
+	let position = start;
+	let end = start;
+	let lastWasModel = false;
+	const hit = (kind: ISettingHit['kind'], value: string, from: number, length: number): ISettingHit => ({ kind, value, start: from, end: from + length });
 	for (;;) {
 		const skipped = /^[\s,;/·]*/u.exec(text.slice(position))![0].length;
-		const rest = text.slice(position + skipped);
+		const at = position + skipped;
+		const rest = text.slice(at);
 		const sticky = (pattern: RegExp | undefined) => {
 			const match = pattern ? new RegExp(pattern.source, pattern.flags).exec(rest) : null;
 			return match && match.index === 0 ? match : null;
 		};
-		let matched = false;
-		for (const [kind, patterns] of groups) {
-			const match = sticky(patterns?.after) ?? sticky(patterns?.before);
+		const confirm = (found: ISettingHit[], length: number, model: boolean) => {
+			hits.push(...pending, ...found);
+			pending = [];
+			position = at + length;
+			end = position;
+			lastWasModel = model;
+		};
+		let match: RegExpExecArray | null = null;
+		let read = false;
+		for (const [kind, patterns] of matchers.groups) {
+			match = sticky(patterns?.after) ?? sticky(patterns?.before);
 			if (match) {
-				add(kind, match, position + skipped);
-				position += skipped + match[0].length;
-				matched = true;
+				confirm([hit(kind, match.groups!['value'], at, match[0].length)], match[0].length, kind === 'model');
+				read = true;
 				break;
 			}
 		}
-		if (!matched) {
-			const match = sticky(bare);
-			if (!match || (COMMON_WORD_MODELS.has(match.groups!['value']) && !match.groups!['version'])) {
-				break;
-			}
-			add('model', match, position + skipped);
-			position += skipped + match[0].length;
+		if (read) {
+			continue;
 		}
+		if ((match = sticky(matchers.pair)) && !plainWordModel(match)) {
+			const effortAt = at + match[0].indexOf(match.groups!['effort'], match.groups!['value'].length);
+			confirm([hit('model', match.groups!['value'], at, match[0].length), hit('effort', match.groups!['effort'], effortAt, match[0].length - (effortAt - at))], match[0].length, false);
+			continue;
+		}
+		if ((match = sticky(matchers.bare)) && !plainWordModel(match)) {
+			confirm([hit('model', match.groups!['value'], at, match[0].length)], match[0].length, true);
+			continue;
+		}
+		// 이름표 없는 깊이 말: 모델 뒤에서는 별칭 모두, 맡길 AI 뒤에 홀로 오면 수준 이름꼴만 ("클로드로 최대로 빨리" 는 아니다).
+		const effortPattern = lastWasModel ? matchers.effort : afterKind ? matchers.level : undefined;
+		if (effortPattern && (match = sticky(effortPattern))) {
+			confirm([hit('effort', match.groups!['value'], at, match[0].length)], match[0].length, false);
+			continue;
+		}
+		if ((match = sticky(matchers.loose)) && !plainWordModel(match)) {
+			const found = hit('model', match.groups!['value'], at, match[0].length);
+			const restAfter = rest.slice(match[0].length);
+			if (afterKind && match.groups!['comma'] !== undefined || afterKind && /^\s*$/u.test(restAfter)) {
+				confirm([found], match[0].length, true);
+			} else {
+				// 뒤에 다른 설정이 이어져야 쓴다 ("opus, sonnet 비교해줘" 는 모델을 고른 것이 아니다).
+				pending.push(found);
+				position = at + match[0].length;
+				lastWasModel = true;
+			}
+			continue;
+		}
+		break;
+	}
+	return { hits, end };
+}
+
+/**
+ * 설정을 말한 곳을 찾는다. 설정 이름과 붙은 값은 설정을 말하는 모양일 때만, 이름표 없는 모델 이름은 지시 맨 앞·맡길 AI 를 말한 뒤에
+ * 설정을 늘어놓은 부분에 있거나 판 번호·맡기는 말·깊이 말이 붙었을 때만 본다 ("이 문장을 하이쿠로 바꿔줘" 는 아니다).
+ */
+function findSettings(text: string, vocabulary: ISettingVocabulary): ISettingHit[] {
+	const matchers = settingMatchers(vocabulary, 'iu');
+	const hits: ISettingHit[] = [];
+	for (const { at, afterKind } of listStarts(text)) {
+		hits.push(...readList(text, at, afterKind, matchers).hits);
 	}
 
-	// 그 밖의 곳: 설정 이름과 붙은 값, 판 번호·맡기는 말이 붙은 모델 이름
-	for (const [kind, patterns] of groups) {
+	// 그 밖의 곳: 설정 이름과 붙은 값, 깊이 말이 붙은 모델 이름, 판 번호·맡기는 말이 붙은 모델 이름
+	const add = (kind: ISettingHit['kind'], value: string, start: number, end: number) => hits.push({ kind, value, start, end });
+	for (const [kind, patterns] of matchers.groups) {
 		for (const pattern of [patterns?.after, patterns?.before]) {
 			for (const match of pattern ? text.matchAll(new RegExp(pattern.source, 'giu')) : []) {
-				add(kind, match as RegExpExecArray, 0);
+				add(kind, match.groups!['value'], match.index!, match.index! + match[0].length);
 			}
 		}
 	}
-	for (const match of bare ? text.matchAll(new RegExp(bare.source, 'giu')) : []) {
+	for (const match of matchers.pairAnywhere ? text.matchAll(new RegExp(matchers.pairAnywhere.source, 'giu')) : []) {
+		if (!plainWordModel(match as RegExpExecArray)) {
+			add('model', match.groups!['value'], match.index!, match.index! + match[0].length);
+			add('effort', match.groups!['effort'], match.index!, match.index! + match[0].length);
+		}
+	}
+	for (const match of matchers.bare ? text.matchAll(new RegExp(matchers.bare.source, 'giu')) : []) {
 		if (match.groups!['version'] || (match.groups!['delegate'] && !COMMON_WORD_MODELS.has(match.groups!['value']))) {
-			add('model', match as RegExpExecArray, 0);
+			add('model', match.groups!['value'], match.index!, match.index! + match[0].length);
 		}
 	}
 	return hits.sort((a, b) => a.start - b.start);
@@ -787,6 +909,74 @@ export function requestedSettings(text: string, choices: ISettingChoices): IRequ
 		result.permissionMode = direct?.id ?? meant.find(id => choices.permissionModes.some(choice => choice.id === id));
 	}
 	return Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined)) as IRequestedSettings;
+}
+
+/** 두 낱말의 편집 거리 (넣기·빼기·바꾸기·이웃 바꿈 한 번씩 1). 짧은 낱말만 견준다. */
+function editDistance(a: string, b: string): number {
+	const x = [...a], y = [...b];
+	const d = Array.from({ length: x.length + 1 }, (_, i) => Array.from({ length: y.length + 1 }, (_, j) => i === 0 ? j : j === 0 ? i : 0));
+	for (let i = 1; i <= x.length; i++) {
+		for (let j = 1; j <= y.length; j++) {
+			d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+			if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) {
+				d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+			}
+		}
+	}
+	return d[x.length][y.length];
+}
+
+/**
+ * 모델 이름을 잘못 쓴 것 같은 낱말 ("오퍼그", "opsu"): 아는 이름과 한 글자만 다르다.
+ * 아는 이름 그대로이거나 아는 이름에 조사가 붙은 낱말("오퍼스가", "opus와")은 아니다.
+ */
+function nearModelName(word: string): boolean {
+	const lower = word.toLowerCase();
+	const names = Object.keys(CLAUDE_MODEL_ALIASES);
+	return [...lower].length >= 3 && !names.some(name => lower.startsWith(name)) && names.some(name => [...name].length >= 3 && editDistance(lower, name) === 1);
+}
+
+/**
+ * 설정을 늘어놓는 자리(지시 맨 앞, 맡길 AI 를 말한 뒤)에 설정처럼 보이는데 읽지 못한 말이 있으면 그 말 ("오퍼그 높음 으로").
+ * 맡긴 뒤 "설정을 못 읽었습니다" 로 알려, 모델·생각 깊이가 바뀌지 않은 것을 바로 알게 한다. 없으면 undefined.
+ */
+export function unreadSettings(text: string, choices: ISettingChoices): string | undefined {
+	const read = requestedSettings(text, choices);
+	const vocabulary: ISettingVocabulary = { ...ANY_SETTINGS, models: [...ANY_SETTINGS.models, ...choices.models.map(choice => choice.id)] };
+	const matchers = settingMatchers(vocabulary, 'iu');
+	const effortWords = new Set(Object.keys(EFFORT_ALIASES));
+	const levelWords = new Set(Object.keys(EFFORT_ALIASES).filter(levelEffort));
+	for (const { at, afterKind } of listStarts(text)) {
+		const { end } = readList(text, at, afterKind, matchers);
+		// 멈춘 자리부터 문장 끝까지의 앞 낱말 셋
+		const rest = /^[\s,;/·]*([^.?!。\n]*)/u.exec(text.slice(end))![1];
+		const words = rest.split(/\s+/).filter(Boolean).slice(0, 3);
+		let flagged = -1;
+		let missing = false;
+		for (let i = 0; i < words.length; i++) {
+			const word = words[i].replace(/[,;/·]+$/u, '');
+			const stem = word.replace(/(?:으로|로)$/u, '');
+			const toFollows = stem !== word || /^(?:으로|로)$/u.test(words[i + 1] ?? '') || /[,;/·]$/u.test(words[i]);
+			const effortNext = effortWords.has((words[i + 1] ?? '').replace(/(?:으로|로)?[,;/·]*$/u, '').toLowerCase());
+			// 지시 맨 앞의 낱말("오피스 문서 정리")은 (으)로·쉼표·깊이 말이 붙었을 때만 잘못 쓴 모델 이름으로 본다.
+			if (nearModelName(stem) && !read.model && (afterKind || toFollows || effortNext)) {
+				flagged = i;
+				missing = true;
+			} else if ((flagged >= 0 ? effortWords : afterKind ? levelWords : new Set<string>()).has(stem.toLowerCase()) && toFollows && !read.effort) {
+				// 잘못 쓴 모델 이름 뒤에서는 깊이 별칭 모두, 맡길 AI 뒤에 홀로 오면 읽기와 같이 수준 이름꼴만 본다.
+				flagged = i;
+				missing = true;
+			} else if (flagged < 0) {
+				// 설정처럼 보이는 말이 앞에 없으면 더 보지 않는다 (지시의 본문).
+				break;
+			}
+		}
+		if (missing) {
+			const last = /^(?:으로|로)$/u.test(words[flagged + 1] ?? '') ? flagged + 1 : flagged;
+			return words.slice(0, last + 1).join(' ');
+		}
+	}
+	return undefined;
 }
 
 /** AI 를 가리지 않고 설정을 찾을 때 쓰는 말 (별칭을 지을 때, Claude 모델 이름으로 AI 를 고를 때). */

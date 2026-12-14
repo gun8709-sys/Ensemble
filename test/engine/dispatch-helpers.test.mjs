@@ -132,6 +132,82 @@ describe('알아서 맡기기 규칙', () => {
 		assert.deepEqual([made.sessionName, made.reason], ['결제 문서 정리', '남는 Codex 세션이 없어 Codex로 새로 만듦']);
 	});
 
+	test('모델 뒤 깊이 말과 맡길 AI 뒤에 늘어놓은 설정을 읽고, 설정처럼 적었는데 못 읽은 말을 알린다', () => {
+		const claude = {
+			models: ['fable', 'opus', 'sonnet', 'haiku'].map(id => ({ id, label: id[0].toUpperCase() + id.slice(1) })),
+			efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id })),
+			permissionModes: [{ id: 'manual', label: '실행 전 확인' }, { id: 'bypassPermissions', label: '권한 확인 생략' }],
+		};
+		const codex = { models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' }], efforts: ['low', 'medium', 'high', 'xhigh'].map(id => ({ id })), permissionModes: [] };
+		const read = (text, choices = claude) => dispatch.requestedSettings(text, choices);
+		const opusHigh = { model: 'opus', effort: 'high' };
+		assert.deepStrictEqual({
+			pair: read('모바일 바탕색이 왜 바뀌는지 오퍼스 높음 으로 알아봐'),
+			pairEnglish: read('로그 원인 opus high, 찾아줘'),
+			afterKindComma: read('바탕이 왜 바뀌지? 클로드로 오퍼스, 생각 높음으로 알아봐'),
+			afterKindSpace: read('클로드로 오퍼스 생각 높음으로 알아봐'),
+			afterKindEffort: read('클로드로 높음으로 알아봐'),
+			afterKindModelOnly: read('클로드로 오퍼스, 알아봐'),
+			listStart: read('오퍼스, 생각 높음으로 문서 정리해'),
+			codexEffort: read('코덱스로 높음으로 점검해', codex),
+		}, {
+			pair: opusHigh, pairEnglish: opusHigh, afterKindComma: opusHigh, afterKindSpace: opusHigh,
+			afterKindEffort: { effort: 'high' }, afterKindModelOnly: { model: 'opus' }, listStart: opusHigh, codexEffort: { effort: 'high' },
+		});
+		assert.deepStrictEqual({
+			period: read('클로드로 오퍼스 높음. 바탕색 원인 알아봐'),
+			periodListStart: read('오퍼스 높음. 바탕색 원인 알아봐'),
+			pairThenWork: read('클로드로 오퍼스 높음, 로그 원인 찾아'),
+			levelThenModel: read('클로드로 높음, 오퍼스로 알아봐'),
+			afterModelAnyEffort: read('클로드로 오퍼스, 중간으로 정리해'),
+			afterKindLevel: read('클로드에게 아주 높음으로 알아봐'),
+		}, {
+			period: opusHigh, periodListStart: opusHigh, pairThenWork: opusHigh, levelThenModel: opusHigh,
+			afterModelAnyEffort: { model: 'opus', effort: 'medium' }, afterKindLevel: { effort: 'xhigh' },
+		});
+		// 늘어놓은 모델 이름·깊이 말이 일의 내용이면 읽지 않는다
+		const content = [
+			'opus, sonnet 비교해줘', 'opus, sonnet, haiku 모델 지원 추가해줘', 'opus 높은 품질로 써줘', '클로드로 깊게 알아봐', '중간으로 옮겨줘', '최대로 키워줘', '우선순위를 높음으로 바꿔줘', '오퍼스 높음으로 바꾸면 멈춰',
+			// 맡길 AI 뒤라도 모델 이름을 늘어놓은 목록이면 고른 것이 아니다
+			'클로드로 opus, sonnet 비교해줘', '클로드로 오퍼스, 소네트, 하이쿠 중에 뭐가 나아?',
+			// 맡길 AI 뒤에 홀로 쓴 부사·보통 낱말은 깊이가 아니다
+			'클로드에게 최고로 멋진 로고 만들어줘', '클로드로 최대로 빨리 끝내줘', '클로드로 중간으로 옮겨줘', '클로드로 보통으로 정리해',
+			// 모델+깊이 말 뒤에 또 모델이 이어지면 일의 내용인 목록이다
+			'모바일에서 새 세션 만들 때 opus high, sonnet medium 고를 수 있게 해줘', '영어 haiku 많이, sonnet 조금 섞어서 시를 써줘', '요금표에 opus 최고, haiku 최저 가격 적어줘',
+			// 늘어놓는 자리(지시 맨 앞, 맡길 AI 뒤)에서도 모델+깊이 목록은 고른 것이 아니다
+			'opus high, sonnet medium 비교해줘', '클로드로 opus high, sonnet medium 비교해줘', '오퍼스 높음, 소네트 낮음 차이 알려줘',
+			'클로드로 오퍼스 높음, 소네트 낮음 비교', '클로드로 opus 4.5 high, sonnet 4.5 medium 비교', '클로드로 opus 4.5, sonnet 4.5 비교해줘',
+			// 문장 가운데의 마침표 끝 모델+깊이 말은 일의 내용이다
+			'모델별 기본값은 opus high. 도우미는 sonnet medium.', '가격표: opus high. 그 다음 줄 정리',
+			// 홀로 쓴 보통 영어 낱말은 깊이가 아니다
+			'클로드로 minimal로 디자인해줘',
+		];
+		assert.deepStrictEqual(content.map(text => [text, read(text)]), content.map(text => [text, {}]));
+		// 목록 뒤 이름표 붙은 설정만 읽고, 별칭 글에는 목록이 남는다
+		const listThenEffort = 'opus, sonnet, 생각 높음으로 비교해';
+		assert.deepStrictEqual(read(listThenEffort), { effort: 'high' });
+		assert.match(dispatch.withoutSettingRequests(listThenEffort), /^opus, sonnet,? 비교해$/);
+		assert.match(dispatch.withoutSettingRequests('모바일에서 새 세션 만들 때 opus high, sonnet medium 고를 수 있게 해줘'), /opus high, sonnet medium/);
+		assert.match(dispatch.withoutSettingRequests('opus high, sonnet medium 비교해줘'), /^opus high, sonnet medium 비교해줘$/);
+		assert.deepStrictEqual(read('opus 4.5, sonnet 4.5, 생각 높음으로 비교'), { effort: 'high' });
+		assert.match(dispatch.withoutSettingRequests('opus 4.5, sonnet 4.5, 생각 높음으로 비교'), /^opus 4\.5, sonnet 4\.5,? 비교$/);
+		assert.deepStrictEqual([
+			'앙상블 모바일 처음 켜질 때 화면바탕이 하얀색에서 조금 뒤 베이지로 바뀌는데 왜 그러지? 클로드로 오퍼그 높음 으로 알아봐',
+			'클로드로 오퍼그로 해줘', 'opsu로 문서 정리해', '클로드로 sonet로 해줘', '클로드로 오퍼스 높음으로 알아봐', '오피스 문서 정리해줘', '클로드로 깊게 알아봐', '높은 산을 그려줘',
+			// 맞게 쓴 모델 이름에 조사가 붙은 것은 잘못 쓴 것이 아니다
+			'클로드로 오퍼스가 왜 느린지 알아봐', '클로드로 opus와 sonnet 비교해줘', '클로드로 하이쿠를 써줘', '클로드로 opus를 쓰는 곳 찾아줘', '클로드로 오퍼스는 빼고 정리해',
+			// 읽지 않는 부사·보통 낱말은 못 읽은 설정으로 알리지도 않는다
+			'클로드로 최대로 빨리 끝내줘', '클로드로 중간으로 옮겨줘',
+		].map(text => dispatch.unreadSettings(text, claude)), ['오퍼그 높음 으로', '오퍼그로', 'opsu로', 'sonet로', ...Array(11).fill(undefined)]);
+		assert.equal(dispatch.requestedKind('왜 바뀌는지 오퍼스 높음으로 알아봐'), 'claude');
+		// 별칭: 설정을 먼저 지우고 맡길 AI 말을 지운다 (맡길 AI 뒤에서만 읽는 설정도 빠진다)
+		const alias = text => dispatch.aliasFromText(dispatch.withoutKindRequest(dispatch.withoutSettingRequests(text)));
+		assert.deepStrictEqual(
+			['클로드로 오퍼스, 생각 높음으로 바탕색 원인 알아봐', '클로드로 높음으로 알아봐', '클로드로 오퍼스, 로그 보고 원인 찾아'].map(alias),
+			['바탕색 원인 알아봐', '알아봐', '로그 보고 원인 찾기'],
+		);
+	});
+
 	test('지시에 적은 모델·생각 깊이·권한을 읽고, 그 AI 가 받지 않는 값은 버린다', () => {
 		const claude = {
 			models: [{ id: 'fable', label: 'Fable' }, { id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku' }],
