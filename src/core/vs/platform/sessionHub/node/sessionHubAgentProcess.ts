@@ -1,9 +1,8 @@
 import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
-import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { basename, delimiter, dirname, join } from 'path';
+import { Listen, Signal, Teardown } from '../common/signal.js';
 import { IProviderLimits, ISessionAttachment, ISessionUsage, SessionKind } from '../common/sessionHub.js';
 import { isWorkStatusTool, IWorkStep, parseCodexTodos, parseWorkStatus } from '../common/sessionWork.js';
 import { claudeLimits, codexContext, codexLimits, findCodexRollout, readCodexTokenCount } from './providerStatus.js';
@@ -33,7 +32,7 @@ export type AgentEvent =
 	| { readonly type: 'exit'; readonly code: number | null; readonly error?: string };
 
 export interface IAgentProcess {
-	readonly onEvent: Event<AgentEvent>;
+	readonly onEvent: Listen<AgentEvent>;
 	/** 프로세스가 살아 있는지. 대기 중이어도 true 다. */
 	readonly alive: boolean;
 	readonly pid: number | undefined;
@@ -391,10 +390,12 @@ function autoCompactSettings(window: number | undefined): Json {
 	return { autoCompactEnabled: true, autoCompactWindow: window ?? null };
 }
 
-class ClaudeAgentProcess extends Disposable implements IAgentProcess {
+class ClaudeAgentProcess implements IAgentProcess {
 
-	private readonly _onEvent = this._register(new Emitter<AgentEvent>());
-	readonly onEvent = this._onEvent.event;
+	private readonly teardown = new Teardown();
+
+	private readonly eventSignal = this.teardown.hold(new Signal<AgentEvent>());
+	readonly onEvent = this.eventSignal.listen;
 
 	private child: ChildProcess | undefined;
 	private starting: Promise<void> | undefined;
@@ -413,7 +414,6 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 	private blockCounter = 0;
 
 	constructor(private readonly options: IAgentProcessOptions) {
-		super();
 		// 자동 압축 설정은 첫 메시지보다 먼저 보낸다 (프로세스가 뜨면 줄 선 순서대로 넘어간다).
 		if (options.autoCompact !== undefined) {
 			this.write({ type: 'control_request', request_id: `ctl-${this.controlId++}`, request: { subtype: 'apply_flag_settings', settings: autoCompactSettings(options.autoCompact) } });
@@ -484,7 +484,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 			this.fail(`Claude 를 시작하지 못했습니다: ${(error as Error).message}`);
 			return;
 		}
-		if (this._store.isDisposed) {
+		if (this.teardown.done) {
 			return;
 		}
 
@@ -507,7 +507,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 			}
 			this.exited = true;
 			const error = code && code !== 0 ? oneLine(this.stderrTail, 400) || `종료 코드 ${code}` : undefined;
-			this._onEvent.fire({ type: 'exit', code, error });
+			this.eventSignal.send({ type: 'exit', code, error });
 		});
 		for (const line of this.queue.splice(0)) {
 			child.stdin?.write(line);
@@ -519,7 +519,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 			return;
 		}
 		this.exited = true;
-		this._onEvent.fire({ type: 'exit', code: null, error: message });
+		this.eventSignal.send({ type: 'exit', code: null, error: message });
 	}
 
 	private write(message: unknown): void {
@@ -633,12 +633,12 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 		switch (message['type']) {
 			case 'system':
 				if (message['subtype'] === 'init') {
-					this._onEvent.fire({ type: 'init', providerSessionId: message['session_id'], model: message['model'], slashCommands: message['slash_commands'] });
+					this.eventSignal.send({ type: 'init', providerSessionId: message['session_id'], model: message['model'], slashCommands: message['slash_commands'] });
 				} else if (message['subtype'] === 'status' && message['status'] === 'requesting' && !isSubagent) {
-					this._onEvent.fire({ type: 'turn-start' });
+					this.eventSignal.send({ type: 'turn-start' });
 				} else if (message['subtype'] === 'compact_boundary' && !isSubagent) {
 					const metadata = message['compact_metadata'] ?? {};
-					this._onEvent.fire({ type: 'compacted', trigger: typeof metadata['trigger'] === 'string' ? metadata['trigger'] : undefined, preTokens: typeof metadata['pre_tokens'] === 'number' ? metadata['pre_tokens'] : undefined, postTokens: typeof metadata['post_tokens'] === 'number' ? metadata['post_tokens'] : undefined });
+					this.eventSignal.send({ type: 'compacted', trigger: typeof metadata['trigger'] === 'string' ? metadata['trigger'] : undefined, preTokens: typeof metadata['pre_tokens'] === 'number' ? metadata['pre_tokens'] : undefined, postTokens: typeof metadata['post_tokens'] === 'number' ? metadata['post_tokens'] : undefined });
 				}
 				return;
 			case 'stream_event': {
@@ -651,7 +651,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 					this.blockByIndex.clear();
 					const usage = event['message']?.['usage'];
 					if (usage) {
-						this._onEvent.fire({
+						this.eventSignal.send({
 							type: 'usage', usage: {
 								inputTokens: usage['input_tokens'] ?? 0,
 								outputTokens: usage['output_tokens'] ?? 0,
@@ -663,13 +663,13 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 					const blockType = event['content_block']?.['type'];
 					if (blockType === 'text' || blockType === 'thinking') {
 						const thinking = blockType === 'thinking';
-						this._onEvent.fire({ type: 'text-start', id: this.newBlock(messageId, event['index'], thinking), thinking });
+						this.eventSignal.send({ type: 'text-start', id: this.newBlock(messageId, event['index'], thinking), thinking });
 					}
 				} else if (event['type'] === 'content_block_delta') {
 					const block = this.blockByIndex.get(event['index']);
 					const delta = event['delta']?.['text'] ?? event['delta']?.['thinking'];
 					if (block && typeof delta === 'string' && delta) {
-						this._onEvent.fire({ type: 'text-delta', id: block.id, delta });
+						this.eventSignal.send({ type: 'text-delta', id: block.id, delta });
 					}
 				}
 				return;
@@ -690,9 +690,9 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 							id = open.splice(position, 1)[0].id;
 						} else {
 							id = `b${++this.blockCounter}`;
-							this._onEvent.fire({ type: 'text-start', id, thinking });
+							this.eventSignal.send({ type: 'text-start', id, thinking });
 						}
-						this._onEvent.fire({ type: 'text-end', id, text, thinking });
+						this.eventSignal.send({ type: 'text-end', id, text, thinking });
 					} else if (block['type'] === 'tool_use') {
 						let input: string | undefined;
 						try {
@@ -700,7 +700,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 						} catch {
 							input = undefined;
 						}
-						this._onEvent.fire({ type: 'tool-start', id: block['id'], name: block['name'], title: describeTool(block['name'], block['input']), input, rawInput: block['input'] });
+						this.eventSignal.send({ type: 'tool-start', id: block['id'], name: block['name'], title: describeTool(block['name'], block['input']), input, rawInput: block['input'] });
 					}
 				}
 				if (!open.length) {
@@ -716,7 +716,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 				if (Array.isArray(content)) {
 					for (const block of content as Json[]) {
 						if (block['type'] === 'tool_result') {
-							this._onEvent.fire({ type: 'tool-end', id: block['tool_use_id'], output: clip(toolResultText(block['content']), 6000), error: !!block['is_error'] });
+							this.eventSignal.send({ type: 'tool-end', id: block['tool_use_id'], output: clip(toolResultText(block['content']), 6000), error: !!block['is_error'] });
 						}
 					}
 				}
@@ -743,7 +743,7 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 					} catch {
 						detail = '';
 					}
-					this._onEvent.fire({ type: 'permission', id: requestId, toolName: request['tool_name'], title: describeTool(request['tool_name'], request['input']), detail, input: request['input'] });
+					this.eventSignal.send({ type: 'permission', id: requestId, toolName: request['tool_name'], title: describeTool(request['tool_name'], request['input']), detail, input: request['input'] });
 				} else {
 					this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: '지원하지 않는 요청입니다.' } });
 				}
@@ -754,18 +754,18 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 				const limits = claudeLimits(info, this.lastLimits);
 				if (limits) {
 					this.lastLimits = limits;
-					this._onEvent.fire({ type: 'limits', limits });
+					this.eventSignal.send({ type: 'limits', limits });
 				}
 				// allowed_warning 은 한도에 가까워졌다는 뜻일 뿐이라 차례마다 알리지 않는다. 막혔을 때만 알린다.
 				if (info['status'] && info['status'] !== 'allowed' && info['status'] !== 'allowed_warning') {
-					this._onEvent.fire({ type: 'notice', level: 'warning', text: `사용량 한도에 걸렸습니다 (${info['status']}). 한도가 풀린 뒤 다시 보내세요.` });
+					this.eventSignal.send({ type: 'notice', level: 'warning', text: `사용량 한도에 걸렸습니다 (${info['status']}). 한도가 풀린 뒤 다시 보내세요.` });
 				}
 				return;
 			}
 			case 'result': {
 				const usage: Json = message['usage'] ?? {};
 				const models = Object.values((message['modelUsage'] ?? {}) as Record<string, Json>);
-				this._onEvent.fire({
+				this.eventSignal.send({
 					type: 'usage', usage: {
 						inputTokens: (usage['input_tokens'] ?? 0) + (usage['cache_creation_input_tokens'] ?? 0) + (usage['cache_read_input_tokens'] ?? 0),
 						outputTokens: usage['output_tokens'] ?? 0,
@@ -775,19 +775,19 @@ class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 				});
 				const ok = message['subtype'] === 'success' && !message['is_error'];
 				const text = typeof message['result'] === 'string' ? message['result'] : undefined;
-				this._onEvent.fire({ type: 'turn-end', ok, durationMs: message['duration_ms'] ?? 0, text, error: ok ? undefined : (text || String(message['subtype'] ?? '실패')) });
+				this.eventSignal.send({ type: 'turn-end', ok, durationMs: message['duration_ms'] ?? 0, text, error: ok ? undefined : (text || String(message['subtype'] ?? '실패')) });
 				return;
 			}
 		}
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		if (this.child) {
 			killTree(this.child);
 		}
 		this.exited = true;
 		void this.starting;
-		super.dispose();
+		this.teardown.run();
 	}
 }
 
@@ -851,10 +851,12 @@ export function codexWarningText(text: string): string {
 /** 다음 차례를 띄우기 전에 앞 차례 codex 프로세스가 스스로 끝나기를 기다리는 시간. */
 const CODEX_PREVIOUS_EXIT_MS = 15_000;
 
-export class CodexAgentProcess extends Disposable implements IAgentProcess {
+export class CodexAgentProcess implements IAgentProcess {
 
-	private readonly _onEvent = this._register(new Emitter<AgentEvent>());
-	readonly onEvent = this._onEvent.event;
+	private readonly teardown = new Teardown();
+
+	private readonly eventSignal = this.teardown.hold(new Signal<AgentEvent>());
+	readonly onEvent = this.eventSignal.listen;
 
 	private child: ChildProcess | undefined;
 	private threadId: string | undefined;
@@ -870,7 +872,6 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 	private childTurn = 0;
 
 	constructor(private readonly options: IAgentProcessOptions) {
-		super();
 		this.threadId = options.providerSessionId;
 		this.first = !options.providerSessionId;
 	}
@@ -923,13 +924,13 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 	private async run(turn: number, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
 		const options = this.options;
 		await this.previousClosed();
-		if (turn !== this.turn || this.turnEnded || this._store.isDisposed) {
+		if (turn !== this.turn || this.turnEnded || this.teardown.done) {
 			return; // 기다리는 동안 중단했거나 다음 차례가 왔다.
 		}
 		const command = await resolveCommand('codex');
 		if (!command) {
 			this.endTurn(false, 'Codex CLI(codex)를 찾지 못했습니다. 설치하고 로그인한 뒤 다시 시도하세요.');
-			this._onEvent.fire({ type: 'exit', code: null });
+			this.eventSignal.send({ type: 'exit', code: null });
 			return;
 		}
 		const args = ['exec'];
@@ -978,14 +979,14 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		let child: ChildProcess;
 		try {
 			const launch = await cliLaunch(command, args);
-			if (this._store.isDisposed || turn !== this.turn || this.turnEnded) {
+			if (this.teardown.done || turn !== this.turn || this.turnEnded) {
 				return;
 			}
 			child = spawnCli(launch, options.cwd, createAgentEnvironment(options.env));
 			this.first = false;
 		} catch (error) {
 			this.endTurn(false, `Codex 를 시작하지 못했습니다: ${(error as Error).message}`);
-			this._onEvent.fire({ type: 'exit', code: null });
+			this.eventSignal.send({ type: 'exit', code: null });
 			return;
 		}
 		this.child = child;
@@ -1018,7 +1019,7 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 			if (!this.turnEnded) {
 				this.endTurn(code === 0, code === 0 ? undefined : this.lastError ?? (oneLine(this.stderrTail, 400) || `종료 코드 ${code}`));
 			}
-			this._onEvent.fire({ type: 'exit', code });
+			this.eventSignal.send({ type: 'exit', code });
 		});
 		child.stdin?.end(prompt);
 	}
@@ -1029,10 +1030,10 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		}
 		this.turnEnded = true;
 		for (const id of this.toolIds) {
-			this._onEvent.fire({ type: 'tool-end', id, error: !ok });
+			this.eventSignal.send({ type: 'tool-end', id, error: !ok });
 		}
 		this.toolIds.clear();
-		this._onEvent.fire({ type: 'turn-end', ok, durationMs: Date.now() - this.turnStartedAt, error });
+		this.eventSignal.send({ type: 'turn-end', ok, durationMs: Date.now() - this.turnStartedAt, error });
 	}
 
 	private readableError(raw: unknown): string {
@@ -1055,10 +1056,10 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		switch (message['type']) {
 			case 'thread.started':
 				this.threadId = message['thread_id'];
-				this._onEvent.fire({ type: 'init', providerSessionId: message['thread_id'] });
+				this.eventSignal.send({ type: 'init', providerSessionId: message['thread_id'] });
 				return;
 			case 'turn.started':
-				this._onEvent.fire({ type: 'turn-start' });
+				this.eventSignal.send({ type: 'turn-start' });
 				return;
 			case 'item.started':
 			case 'item.updated':
@@ -1072,10 +1073,10 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 				const rollout = this.threadId ? findCodexRollout(this.threadId) : undefined;
 				const token = rollout ? readCodexTokenCount(rollout) : undefined;
 				const context = codexContext(token?.info);
-				this._onEvent.fire({ type: 'usage', usage: { inputTokens: usage['input_tokens'] ?? 0, outputTokens: usage['output_tokens'] ?? 0, contextTokens: context?.contextTokens, contextWindow: context?.contextWindow } });
+				this.eventSignal.send({ type: 'usage', usage: { inputTokens: usage['input_tokens'] ?? 0, outputTokens: usage['output_tokens'] ?? 0, contextTokens: context?.contextTokens, contextWindow: context?.contextWindow } });
 				const limits = token?.rateLimits ? codexLimits(token.rateLimits, token.at) : undefined;
 				if (limits) {
-					this._onEvent.fire({ type: 'limits', limits });
+					this.eventSignal.send({ type: 'limits', limits });
 				}
 				this.endTurn(true);
 				return;
@@ -1094,20 +1095,20 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		const startTool = (name: string, title: string, input?: string, rawInput?: unknown) => {
 			if (!this.toolIds.has(id)) {
 				this.toolIds.add(id);
-				this._onEvent.fire({ type: 'tool-start', id, name, title, input, rawInput });
+				this.eventSignal.send({ type: 'tool-start', id, name, title, input, rawInput });
 			}
 		};
 		const endTool = (output: string | undefined, error: boolean) => {
 			this.toolIds.delete(id);
-			this._onEvent.fire({ type: 'tool-end', id, output: output ? clip(output, 6000) : undefined, error });
+			this.eventSignal.send({ type: 'tool-end', id, output: output ? clip(output, 6000) : undefined, error });
 		};
 		switch (item['type']) {
 			case 'agent_message':
 			case 'reasoning':
 				if (completed && typeof item['text'] === 'string' && item['text']) {
 					const thinking = item['type'] === 'reasoning';
-					this._onEvent.fire({ type: 'text-start', id, thinking });
-					this._onEvent.fire({ type: 'text-end', id, text: item['text'], thinking });
+					this.eventSignal.send({ type: 'text-start', id, thinking });
+					this.eventSignal.send({ type: 'text-end', id, text: item['text'], thinking });
 				}
 				return;
 			case 'command_execution':
@@ -1139,15 +1140,15 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 			case 'todo_list':
 				if (completed) {
 					const lines = ((item['items'] ?? []) as Json[]).map(todo => `${todo['completed'] ? '완료' : '예정'} · ${todo['text']}`);
-					this._onEvent.fire({ type: 'notice', level: 'info', text: `할 일 목록\n${lines.join('\n')}` });
+					this.eventSignal.send({ type: 'notice', level: 'info', text: `할 일 목록\n${lines.join('\n')}` });
 				}
 				if (Array.isArray(item['items'])) {
-					this._onEvent.fire({ type: 'plan', steps: parseCodexTodos(item['items']) });
+					this.eventSignal.send({ type: 'plan', steps: parseCodexTodos(item['items']) });
 				}
 				return;
 			case 'error':
 				if (completed) {
-					this._onEvent.fire({ type: 'notice', level: 'warning', text: codexWarningText(this.readableError(item['message'])) });
+					this.eventSignal.send({ type: 'notice', level: 'warning', text: codexWarningText(this.readableError(item['message'])) });
 				}
 				return;
 		}
@@ -1167,7 +1168,7 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		if (!this.turnEnded && !own) {
 			// 앞 차례 프로세스를 기다리던 중이라 이 차례의 프로세스는 아직 없다. 여기서 끝낸다 (run 은 turnEnded 를 보고 띄우지 않는다).
 			this.endTurn(false, this.lastError ?? '중단했습니다.');
-			this._onEvent.fire({ type: 'exit', code: null });
+			this.eventSignal.send({ type: 'exit', code: null });
 		}
 	}
 
@@ -1179,11 +1180,11 @@ export class CodexAgentProcess extends Disposable implements IAgentProcess {
 		this.killAndCancel();
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		if (this.child) {
 			killTree(this.child);
 		}
-		super.dispose();
+		this.teardown.run();
 	}
 }
 

@@ -7,7 +7,7 @@
 | 폴더 | 하는 일 |
 | --- | --- |
 | `src/main` | Electron 주 프로세스. 창, 엔진 프로세스 실행·재시작, 폴더 고르기·파일 열기·알림 |
-| `src/core` | 세션 엔진 (code-oss 의 `vs/platform/sessionHub` 를 옮김). `host.ts` 가 별도 프로세스(utilityProcess)로 띄운다 |
+| `src/core` | 세션 엔진 (앙상블이 직접 만든 코드, VS Code 코드는 쓰지 않음). `host.ts` 가 별도 프로세스(utilityProcess)로 띄운다 |
 | `src/preload` | 창과 엔진을 MessagePort 로 잇는 다리 (`window.ensemble`) |
 | `src/shared` | 창과 엔진 사이 약속 (부를 수 있는 메서드, 사건 이름) |
 | `src/renderer` | React 화면: 관리창, 대화, AI일감, 보고, 설정 |

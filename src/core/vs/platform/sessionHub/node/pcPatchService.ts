@@ -12,8 +12,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as net from 'net';
 import { dirname, join } from 'path';
-import { Emitter } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { Signal, Teardown } from '../common/signal.js';
 import { RELAY_DEFAULT_PORT } from '../common/mobileConnect.js';
 import { IPcPatchNotes, IPcUpdateService, IPcUpdateStatus, PcUpdateState } from '../common/pcUpdate.js';
 import { IRelaySettings, relayHmac, relayId, relayUsable } from './mobileRelayClient.js';
@@ -171,10 +170,12 @@ async function dial(settings: IRelaySettings): Promise<net.Socket> {
 	throw last;
 }
 
-export class PcPatchService extends Disposable implements IPcUpdateService {
+export class PcPatchService implements IPcUpdateService {
 
-	private readonly _onDidChangeStatus = this._register(new Emitter<IPcUpdateStatus>());
-	readonly onDidChangeStatus = this._onDidChangeStatus.event;
+	private readonly teardown = new Teardown();
+
+	private readonly statusSignal = this.teardown.hold(new Signal<IPcUpdateStatus>());
+	readonly onDidChangeStatus = this.statusSignal.listen;
 
 	private state: PcUpdateState = 'idle';
 	private message: string | undefined;
@@ -198,7 +199,6 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 	private localSeen: string | undefined;
 
 	constructor(private readonly options: IPcPatchServiceOptions) {
-		super();
 		this.setReady(this.findReady());
 		if (this.ready) {
 			this.state = 'ready';
@@ -244,7 +244,7 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 		const busy = this.options.busyCount?.() ?? 0;
 		if (busy !== this.lastBusy) {
 			this.lastBusy = busy;
-			this._onDidChangeStatus.fire(this.status());
+			this.statusSignal.send(this.status());
 		}
 		if (!this.options.autoApply || this.requested === this.ready.seq) {
 			return;
@@ -266,7 +266,7 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 		}
 		this.requested = ready.seq;
 		this.options.log(`${reason} 새 코드(빌드 ${ready.seq})를 끄지 않고 적용합니다.`);
-		this._onDidChangeStatus.fire(this.status());
+		this.statusSignal.send(this.status());
 		this.options.requestApply(ready.seq);
 	}
 
@@ -408,7 +408,7 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 	private set(state: PcUpdateState, message?: string): void {
 		this.state = state;
 		this.message = message;
-		this._onDidChangeStatus.fire(this.status());
+		this.statusSignal.send(this.status());
 	}
 
 	/**
@@ -546,11 +546,11 @@ export class PcPatchService extends Disposable implements IPcUpdateService {
 		}
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		this.disposed = true;
 		clearTimeout(this.timer);
 		clearInterval(this.quietTimer);
 		clearInterval(this.localTimer);
-		super.dispose();
+		this.teardown.run();
 	}
 }

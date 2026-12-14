@@ -68,7 +68,8 @@ export class MockAgent {
 		}
 		this.onEvent = listener => {
 			this.listeners.add(listener);
-			return { dispose: () => this.listeners.delete(listener) };
+			// 그만 듣는 함수를 돌려준다 (엔진의 Listen 과 같은 모양).
+			return () => { this.listeners.delete(listener); };
 		};
 	}
 

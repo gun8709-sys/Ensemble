@@ -1,9 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
-import { RunOnceScheduler } from '../../../base/common/async.js';
-import { Emitter } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { join } from 'path';
+import { DelayedTask, Signal, Teardown } from '../common/signal.js';
 import { IProviderLimits, IProviderStatus, IUsageWindow, SessionKind } from '../common/sessionHub.js';
 import { writeFileDurable } from './durableFiles.js';
 import { askCliServer, resolveCommand, runCliOnce } from './sessionHubAgentProcess.js';
@@ -407,10 +405,12 @@ interface IStored {
 }
 
 /** AI 계정 상태를 모아 두고, 바뀌면 알린다. */
-export class ProviderMonitor extends Disposable {
+export class ProviderMonitor {
 
-	private readonly _onDidChange = this._register(new Emitter<readonly IProviderStatus[]>());
-	readonly onDidChange = this._onDidChange.event;
+	private readonly teardown = new Teardown();
+
+	private readonly changeSignal = this.teardown.hold(new Signal<readonly IProviderStatus[]>());
+	readonly onDidChange = this.changeSignal.listen;
 
 	private readonly statuses = new Map<SessionKind, IProviderStatus>();
 	private limits: Partial<Record<SessionKind, IProviderLimits>> = {};
@@ -419,12 +419,11 @@ export class ProviderMonitor extends Disposable {
 	/** 마지막으로 공급자에 직접 물은 때. */
 	private readonly lastAsked: Partial<Record<SessionKind, number>> = {};
 	private checking: Promise<void> | undefined;
-	private readonly saver = this._register(new RunOnceScheduler(() => this.save(), 1000));
+	private readonly saver = this.teardown.hold(new DelayedTask(() => this.save(), 1000));
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private readonly path: string;
 
 	constructor(dataDir: string, private readonly log: (message: string) => void) {
-		super();
 		this.path = join(dataDir, 'providers.json');
 		try {
 			const stored: IStored = JSON.parse(fs.readFileSync(this.path, 'utf8'));
@@ -460,7 +459,7 @@ export class ProviderMonitor extends Disposable {
 		this.limits[kind] = limits;
 		this.usageErrors[kind] = undefined;
 		this.update(kind, {});
-		this.saver.schedule();
+		this.saver.start();
 	}
 
 	/**
@@ -501,7 +500,7 @@ export class ProviderMonitor extends Disposable {
 						const answer = await fetchClaudeUsage({ log: this.log, previous: this.limits[SessionKind.Claude] });
 						if (answer.limits) {
 							this.limits[SessionKind.Claude] = answer.limits;
-							this.saver.schedule();
+							this.saver.start();
 						}
 						this.usageErrors[SessionKind.Claude] = answer.error;
 					}
@@ -530,7 +529,7 @@ export class ProviderMonitor extends Disposable {
 					}
 					if (limits && (!this.limits[SessionKind.Codex] || limits.at >= this.limits[SessionKind.Codex]!.at)) {
 						this.limits[SessionKind.Codex] = limits;
-						this.saver.schedule();
+						this.saver.start();
 					}
 					this.update(provider.kind, { installed: true, loggedIn, plan: loggedIn ? method : undefined, checkedAt: Date.now() });
 				}
@@ -547,7 +546,7 @@ export class ProviderMonitor extends Disposable {
 			return;
 		}
 		this.statuses.set(kind, this.compose(kind, { ...current, ...change }));
-		this._onDidChange.fire(this.getAll());
+		this.changeSignal.send(this.getAll());
 	}
 
 	private compose(kind: SessionKind, state: Pick<IProviderStatus, 'installed' | 'loggedIn' | 'plan' | 'checkedAt'>): IProviderStatus {
@@ -570,15 +569,12 @@ export class ProviderMonitor extends Disposable {
 		}
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		if (this.timer) {
 			clearInterval(this.timer);
 		}
-		if (this.saver.isScheduled()) {
-			this.saver.cancel();
-			this.save();
-		}
-		super.dispose();
+		this.saver.runNow();
+		this.teardown.run();
 	}
 }
 

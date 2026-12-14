@@ -1,10 +1,8 @@
 import * as fs from 'fs';
 import { homedir } from 'os';
-import { RunOnceScheduler } from '../../../base/common/async.js';
-import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
+import { DelayedTask, Listen, Signal, Teardown } from '../common/signal.js';
 import { ITask, ITaskEvent, TaskStatus } from '../common/sessionHub.js';
 import { summarizeTaskEvents, taskProgress } from '../common/taskFlow.js';
 import { appendFileDurable, writeFileDurable } from './durableFiles.js';
@@ -53,10 +51,12 @@ function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides |
 	return status;
 }
 
-export class TaskJournal extends Disposable {
+export class TaskJournal {
 
-	private readonly _onDidChange = this._register(new Emitter<void>());
-	readonly onDidChange: Event<void> = this._onDidChange.event;
+	private readonly teardown = new Teardown();
+
+	private readonly changeSignal = this.teardown.hold(new Signal<void>());
+	readonly onDidChange: Listen<void> = this.changeSignal.listen;
 
 	private readonly eventsPath: string;
 	private readonly tasksPath: string;
@@ -64,14 +64,13 @@ export class TaskJournal extends Disposable {
 	private overrides: Record<string, ITaskOverrides> | undefined;
 	private loadedSize = -1;
 	private watcher: fs.FSWatcher | undefined;
-	private readonly changeScheduler = this._register(new RunOnceScheduler(() => this.onFileChanged(), 250));
+	private readonly changeScheduler = this.teardown.hold(new DelayedTask(() => this.onFileChanged(), 250));
 	/** 일감 키 → 상태. 기록이 바뀌면 다시 셈한다. */
 	private statusCache: Map<string, TaskStatus> | undefined;
 	private loading: Promise<void> | undefined;
 	private disposed = false;
 
 	constructor(readonly dir: string) {
-		super();
 		this.eventsPath = join(dir, 'events.jsonl');
 		this.tasksPath = join(dir, 'tasks.json');
 	}
@@ -98,7 +97,7 @@ export class TaskJournal extends Disposable {
 			return;
 		}
 		try {
-			this.watcher = fs.watch(this.dir, () => this.changeScheduler.schedule());
+			this.watcher = fs.watch(this.dir, () => this.changeScheduler.start());
 			this.watcher.on('error', () => { /* 감시가 끊겨도 직접 기록한 사건은 계속 반영된다 */ });
 		} catch {
 			// 감시를 지원하지 않는 위치다.
@@ -167,7 +166,7 @@ export class TaskJournal extends Disposable {
 			return;
 		}
 		this.reload();
-		this._onDidChange.fire();
+		this.changeSignal.send();
 	}
 
 	/**
@@ -191,7 +190,7 @@ export class TaskJournal extends Disposable {
 			this.overrides![full.issueKey] = { ...this.overrides![full.issueKey], title };
 			this.saveOverrides();
 		}
-		this._onDidChange.fire();
+		this.changeSignal.send();
 		return full;
 	}
 
@@ -214,7 +213,7 @@ export class TaskJournal extends Disposable {
 		this.overrides![issueKey] = { ...this.overrides![issueKey], status, statusAt: Date.now() };
 		this.statusCache = undefined;
 		this.saveOverrides();
-		this._onDidChange.fire();
+		this.changeSignal.send();
 	}
 
 	async setTitle(issueKey: string, title: string): Promise<void> {
@@ -222,7 +221,7 @@ export class TaskJournal extends Disposable {
 		if (this.overrides![issueKey]?.title !== title) {
 			this.overrides![issueKey] = { ...this.overrides![issueKey], title };
 			this.saveOverrides();
-			this._onDidChange.fire();
+			this.changeSignal.send();
 		}
 	}
 
@@ -230,7 +229,7 @@ export class TaskJournal extends Disposable {
 		await this.ensureLoaded();
 		this.overrides![issueKey] = { ...this.overrides![issueKey], removedFromBoard: removed };
 		this.saveOverrides();
-		this._onDidChange.fire();
+		this.changeSignal.send();
 	}
 
 	/** 일감을 지운다. 사건은 그대로 두고(번호를 다시 쓰지 않게) 보이지만 않게 한다. */
@@ -239,7 +238,7 @@ export class TaskJournal extends Disposable {
 		this.overrides![issueKey] = { ...this.overrides![issueKey], deleted: deleted || undefined };
 		this.statusCache = undefined;
 		this.saveOverrides();
-		this._onDidChange.fire();
+		this.changeSignal.send();
 	}
 
 	/** 지운 일감인지. 읽기 전이면 false. */
@@ -350,9 +349,9 @@ export class TaskJournal extends Disposable {
 		return tasks;
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		this.disposed = true;
 		this.watcher?.close();
-		super.dispose();
+		this.teardown.run();
 	}
 }

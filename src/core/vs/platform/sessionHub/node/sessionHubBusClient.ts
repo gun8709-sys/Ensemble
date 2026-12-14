@@ -1,10 +1,9 @@
+import { Listen, Signal, Teardown } from '../common/signal.js';
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import { connect, Socket } from 'net';
 import { homedir, userInfo } from 'os';
-import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { join, resolve } from 'path';
 
 const isWindows = process.platform === 'win32';
@@ -61,16 +60,18 @@ interface IPendingRequest {
 	timer: ReturnType<typeof setTimeout>;
 }
 
-export class SessionHubBusClient extends Disposable {
+export class SessionHubBusClient {
 
-	private readonly _onDidReceiveMessage = this._register(new Emitter<IBusMessage>());
-	readonly onDidReceiveMessage: Event<IBusMessage> = this._onDidReceiveMessage.event;
+	private readonly teardown = new Teardown();
 
-	private readonly _onDidChangeSessions = this._register(new Emitter<IBusSessionInfo[]>());
-	readonly onDidChangeSessions: Event<IBusSessionInfo[]> = this._onDidChangeSessions.event;
+	private readonly messageSignal = this.teardown.hold(new Signal<IBusMessage>());
+	readonly onDidReceiveMessage: Listen<IBusMessage> = this.messageSignal.listen;
 
-	private readonly _onDidClose = this._register(new Emitter<void>());
-	readonly onDidClose: Event<void> = this._onDidClose.event;
+	private readonly sessionsSignal = this.teardown.hold(new Signal<IBusSessionInfo[]>());
+	readonly onDidChangeSessions: Listen<IBusSessionInfo[]> = this.sessionsSignal.listen;
+
+	private readonly closeSignal = this.teardown.hold(new Signal<void>());
+	readonly onDidClose: Listen<void> = this.closeSignal.listen;
 
 	private socket: Socket | undefined;
 	private nextId = 1;
@@ -78,7 +79,6 @@ export class SessionHubBusClient extends Disposable {
 	readonly endpoint: string;
 
 	constructor(readonly stateDir: string) {
-		super();
 		this.endpoint = resolveBusEndpoint(stateDir);
 	}
 
@@ -164,7 +164,7 @@ export class SessionHubBusClient extends Disposable {
 				request.reject(new Error('세션 버스 연결이 끊겼습니다.'));
 			}
 			this.pending.clear();
-			this._onDidClose.fire();
+			this.closeSignal.send();
 		});
 
 		await this.request('hello', { client: 'ensemble', pid: process.pid });
@@ -178,11 +178,11 @@ export class SessionHubBusClient extends Disposable {
 			return;
 		}
 		if (message.event === 'message' && message.message) {
-			this._onDidReceiveMessage.fire(message.message);
+			this.messageSignal.send(message.message);
 			return;
 		}
 		if (message.event === 'sessions' && message.sessions) {
-			this._onDidChangeSessions.fire(message.sessions);
+			this.sessionsSignal.send(message.sessions);
 			return;
 		}
 		if (typeof message.id !== 'number') {
@@ -222,8 +222,8 @@ export class SessionHubBusClient extends Disposable {
 		this.socket = undefined;
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		this.close();
-		super.dispose();
+		this.teardown.run();
 	}
 }

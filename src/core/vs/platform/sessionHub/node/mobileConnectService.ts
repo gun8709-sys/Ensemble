@@ -6,12 +6,11 @@ import * as https from 'https';
 import * as os from 'os';
 import type { Duplex } from 'stream';
 import * as zlib from 'zlib';
-import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { basename, extname, isAbsolute, join } from 'path';
 import {
 	IMobileAdbOptions, IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_ADB_DEFAULT_PORT, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
 } from '../common/mobileConnect.js';
+import { Listen, Signal, Teardown } from '../common/signal.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, requestedKind, usagePreference } from '../common/sessionDispatch.js';
@@ -36,10 +35,10 @@ import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } fr
 
 /** 모바일 서버가 세션 허브에서 쓰는 부분. */
 interface IMobileHub {
-	readonly onDidChangeSnapshot: Event<ISessionHubSnapshot>;
-	readonly onDidSessionEntry: Event<ISessionEntryEvent>;
-	readonly onDidAddReport: Event<ISessionReport>;
-	readonly onDidChangeTasks: Event<void>;
+	readonly onDidChangeSnapshot: Listen<ISessionHubSnapshot>;
+	readonly onDidSessionEntry: Listen<ISessionEntryEvent>;
+	readonly onDidAddReport: Listen<ISessionReport>;
+	readonly onDidChangeTasks: Listen<void>;
 	getSnapshot(): Promise<ISessionHubSnapshot>;
 	getTasks(): Promise<ITask[]>;
 	getTaskEvents(issueKey: string): Promise<ITaskEvent[]>;
@@ -67,7 +66,7 @@ interface IMobileHub {
 	getProviders?(): Promise<IProviderStatus[]>;
 	/** 남은 사용량을 지금 공급자에 다시 묻는다 (휴대폰의 사용량 새로고침 단추). */
 	refreshProviders?(): Promise<IProviderStatus[]>;
-	readonly onDidChangeProviders?: Event<readonly IProviderStatus[]>;
+	readonly onDidChangeProviders?: Listen<readonly IProviderStatus[]>;
 	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
 	setUsageRouting?(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 }
@@ -394,12 +393,14 @@ function localAddress(probeHost: string, probePort: number): Promise<string | un
 	});
 }
 
-export class MobileConnectCore extends Disposable implements IMobileConnectService {
+export class MobileConnectCore implements IMobileConnectService {
+
+	private readonly teardown = new Teardown();
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangeStatus = this._register(new Emitter<IMobileConnectStatus>());
-	readonly onDidChangeStatus = this._onDidChangeStatus.event;
+	private readonly statusSignal = this.teardown.hold(new Signal<IMobileConnectStatus>());
+	readonly onDidChangeStatus = this.statusSignal.listen;
 
 	private readonly configPath: string;
 	private config: IStoredConfig;
@@ -436,7 +437,6 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	private readonly adb: MobileAdbTunnel;
 
 	constructor(private readonly options: IMobileConnectCoreOptions) {
-		super();
 		this.configPath = join(options.dataDir, 'remote.json');
 		this.config = this.load();
 		this.adb = new MobileAdbTunnel({ log: options.log, onChanged: () => this.changed(), timings: options.adbTimings });
@@ -458,16 +458,16 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 			onStateChanged: () => this.changed(),
 			log: options.log,
 		});
-		this._register(options.hub.onDidChangeSnapshot(() => {
+		this.teardown.add(options.hub.onDidChangeSnapshot(() => {
 			this.gen++;
 			this.wake();
 		}));
-		this._register(options.hub.onDidAddReport(() => {
+		this.teardown.add(options.hub.onDidAddReport(() => {
 			this.gen++;
 			this.wake();
 		}));
 		// AI일감 기록이 바뀌면 휴대폰의 일감 보드·흐름도 다시 받는다.
-		this._register(options.hub.onDidChangeTasks(() => {
+		this.teardown.add(options.hub.onDidChangeTasks(() => {
 			this.gen++;
 			this.wake();
 		}));
@@ -475,7 +475,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		// 이 알림은 세션 응답마다·10분 확인마다 값이 같아도 오므로, 휴대폰에 보이는 값(받은 때는 분 단위)이 바뀐 때만 올린다 (NAS 중계 데이터량)
 		if (options.hub.onDidChangeProviders) {
 			let last = '';
-			this._register(options.hub.onDidChangeProviders(providers => {
+			this.teardown.add(options.hub.onDidChangeProviders(providers => {
 				const signature = JSON.stringify(providers.map(provider => ({ ...mobileProvider(provider), at: provider.limits?.at ? Math.floor(provider.limits.at / 60000) : undefined })));
 				if (signature === last) {
 					return;
@@ -485,7 +485,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 				this.wake();
 			}));
 		}
-		this._register(options.hub.onDidSessionEntry(event => {
+		this.teardown.add(options.hub.onDidSessionEntry(event => {
 			this.revisions.set(event.sessionId, (this.revisions.get(event.sessionId) ?? 0) + 1);
 			this.wake();
 		}));
@@ -558,7 +558,7 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 	}
 
 	private changed(): void {
-		this._onDidChangeStatus.fire(this.status());
+		this.statusSignal.send(this.status());
 	}
 
 	private activeTicket(): string | undefined {
@@ -1851,9 +1851,9 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		fs.createReadStream(path).on('error', () => response.destroy()).pipe(response);
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		this.stop();
 		this.adb.dispose();
-		super.dispose();
+		this.teardown.run();
 	}
 }

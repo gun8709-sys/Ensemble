@@ -1,4 +1,4 @@
-import { Event } from '../../../base/common/event.js';
+import { Listen } from './signal.js';
 import { ICliUpdatePolicy } from './cliUpdate.js';
 import { IReportFile } from './reportFiles.js';
 import { DispatchRoute, IDispatchPlan, IFolderSettings, IUsageRouting } from './sessionDispatch.js';
@@ -546,10 +546,10 @@ export interface IBroadcastResult {
 export interface ISessionHubService {
 	readonly _serviceBrand: undefined;
 
-	readonly onDidChangeSnapshot: Event<ISessionHubSnapshot>;
-	readonly onDidSessionEntry: Event<ISessionEntryEvent>;
-	readonly onDidChangeTasks: Event<void>;
-	readonly onDidAddReport: Event<ISessionReport>;
+	readonly onDidChangeSnapshot: Listen<ISessionHubSnapshot>;
+	readonly onDidSessionEntry: Listen<ISessionEntryEvent>;
+	readonly onDidChangeTasks: Listen<void>;
+	readonly onDidAddReport: Listen<ISessionReport>;
 
 	getSnapshot(): Promise<ISessionHubSnapshot>;
 	getHistory(sessionId: string): Promise<SessionEntry[]>;
@@ -596,7 +596,7 @@ export interface ISessionHubService {
 	/** AI 별 설치·로그인·남은 사용량. */
 	getProviders(): Promise<IProviderStatus[]>;
 	refreshProviders(): Promise<IProviderStatus[]>;
-	readonly onDidChangeProviders: Event<readonly IProviderStatus[]>;
+	readonly onDidChangeProviders: Listen<readonly IProviderStatus[]>;
 
 	getReports(limit?: number): Promise<ISessionReport[]>;
 	/** 보고 하나의 전문과 딸린 파일. 없으면 undefined. */

@@ -155,7 +155,7 @@ describe('멈춘 일 이어 하기', () => {
 			const listener = hub.core.onDidChangeSnapshot(snapshot => pushed.push(snapshot.sessions.find(session => session.id === failed.session.id)?.stalled));
 			await hub.core.setTaskStatus((await sessionOf(hub, failed.session.id)).issueKey, 'done');
 			await until(() => pushed.length && pushed.at(-1) === undefined, '완료한 일감의 세션은 멈춤이 아님을 알림');
-			listener.dispose();
+			listener();
 		} finally {
 			await hub.close();
 			await removeDir(hub.dir);

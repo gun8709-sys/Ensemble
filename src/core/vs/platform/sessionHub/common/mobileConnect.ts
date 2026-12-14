@@ -1,4 +1,4 @@
-import { Event } from '../../../base/common/event.js';
+import { Listen } from './signal.js';
 
 // 모바일 연결. 휴대폰 앱이 이 PC의 앙상블에 접속하는 길을 연다.
 // PC 는 자체 서명 인증서의 HTTPS 서버를 열고, 휴대폰은 페어링 때 받은 인증서 지문으로만 접속한다.
@@ -114,7 +114,7 @@ export interface IMobileRelayOptions {
 export interface IMobileConnectService {
 	readonly _serviceBrand: undefined;
 
-	readonly onDidChangeStatus: Event<IMobileConnectStatus>;
+	readonly onDidChangeStatus: Listen<IMobileConnectStatus>;
 
 	getStatus(): Promise<IMobileConnectStatus>;
 	setEnabled(enabled: boolean): Promise<IMobileConnectStatus>;

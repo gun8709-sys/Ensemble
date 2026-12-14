@@ -1,7 +1,4 @@
 import * as fs from 'fs';
-import { RunOnceScheduler } from '../../../base/common/async.js';
-import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import { basename, isAbsolute, join, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
@@ -11,6 +8,7 @@ import {
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
 } from '../common/sessionDispatch.js';
+import { DelayedTask, Listen, Signal, StopListening, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
 import {
 	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
@@ -163,7 +161,7 @@ interface IStartedHelper {
 interface IRuntime {
 	record: IStoredSession;
 	process: IAgentProcess | undefined;
-	listener: IDisposable | undefined;
+	listener: StopListening | undefined;
 	state: SessionState;
 	errorMessage: string | undefined;
 	turnStartedAt: number | undefined;
@@ -361,25 +359,27 @@ async function exists(path: string): Promise<boolean> {
 	}
 }
 
-export class SessionHubCore extends Disposable implements ISessionHubService {
+export class SessionHubCore implements ISessionHubService {
+
+	private readonly teardown = new Teardown();
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangeSnapshot = this._register(new Emitter<ISessionHubSnapshot>());
-	readonly onDidChangeSnapshot = this._onDidChangeSnapshot.event;
+	private readonly snapshotSignal = this.teardown.hold(new Signal<ISessionHubSnapshot>());
+	readonly onDidChangeSnapshot = this.snapshotSignal.listen;
 
-	private readonly _onDidSessionEntry = this._register(new Emitter<ISessionEntryEvent>());
-	readonly onDidSessionEntry = this._onDidSessionEntry.event;
+	private readonly entrySignal = this.teardown.hold(new Signal<ISessionEntryEvent>());
+	readonly onDidSessionEntry = this.entrySignal.listen;
 
-	private readonly _onDidChangeTasks = this._register(new Emitter<void>());
-	readonly onDidChangeTasks = this._onDidChangeTasks.event;
+	private readonly tasksSignal = this.teardown.hold(new Signal<void>());
+	readonly onDidChangeTasks = this.tasksSignal.listen;
 
-	private readonly _onDidAddReport = this._register(new Emitter<ISessionReport>());
-	readonly onDidAddReport = this._onDidAddReport.event;
+	private readonly reportSignal = this.teardown.hold(new Signal<ISessionReport>());
+	readonly onDidAddReport = this.reportSignal.listen;
 
 	/** AI 계정 상태 (로그인·남은 사용량). */
 	private readonly providers: ProviderMonitor;
-	readonly onDidChangeProviders: Event<readonly IProviderStatus[]>;
+	readonly onDidChangeProviders: Listen<readonly IProviderStatus[]>;
 	/** 이 계정에서 쓸 수 있는 Codex 모델. */
 	private readonly codexModels: CodexModelCatalog;
 
@@ -425,23 +425,24 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	/** Claude·Codex CLI 자동 업데이트 (조건: common/cliUpdate). */
 	private readonly cliUpdater: CliUpdater;
 
-	private readonly snapshotScheduler = this._register(new RunOnceScheduler(() => this._onDidChangeSnapshot.fire(this.snapshot()), 40));
-	private readonly saveScheduler = this._register(new RunOnceScheduler(() => this.saveNow(), 300));
-	private readonly reportsScheduler = this._register(new RunOnceScheduler(() => this.saveReportsNow(), 300));
+	private readonly snapshotScheduler = this.teardown.hold(new DelayedTask(() => this.snapshotSignal.send(this.snapshot()), 40));
+	private readonly saveScheduler = this.teardown.hold(new DelayedTask(() => this.saveNow(), 300));
+	private readonly reportsScheduler = this.teardown.hold(new DelayedTask(() => this.saveReportsNow(), 300));
 
 	constructor(protected readonly options: ISessionHubCoreOptions) {
-		super();
 		this.ownedPath = join(options.dataDir, 'owned.json');
 		this.reportsPath = join(options.dataDir, 'reports.json');
 		this.sessionTasksPath = join(options.taskDir, 'session-tasks.json');
 		this.appender = new DurableAppender((path, error) => options.log(`대화 이력 저장 실패 (${basename(path)}): ${error.message}`));
-		this.journal = this._register(new TaskJournal(options.taskDir));
+		this.journal = new TaskJournal(options.taskDir);
+		this.teardown.add(() => this.journal.dispose());
 		// 일감 상태가 바뀌면 세션의 "멈춘 일" 표시도 바뀔 수 있어 세션 목록도 다시 알린다 (저장은 하지 않는다).
-		this._register(this.journal.onDidChange(() => {
-			this._onDidChangeTasks.fire();
+		this.teardown.add(this.journal.onDidChange(() => {
+			this.tasksSignal.send();
 			this.changed(false);
 		}));
-		this.providers = this._register(new ProviderMonitor(options.dataDir, options.log));
+		this.providers = new ProviderMonitor(options.dataDir, options.log);
+		this.teardown.add(() => this.providers.dispose());
 		this.onDidChangeProviders = this.providers.onDidChange;
 		this.codexModels = new CodexModelCatalog(options.codexModels ?? (options.checkProviders ? loadCodexCatalog : undefined));
 		this.cliUpdater = new CliUpdater({
@@ -666,12 +667,12 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	 * now 면 바로 디스크에 쓴다 (차례의 시작·끝, 줄 선 메시지, 맡은 일감처럼 꺼져도 잃으면 안 되는 것).
 	 */
 	private changed(save = true, now = false): void {
-		this.snapshotScheduler.schedule();
+		this.snapshotScheduler.start();
 		if (now) {
-			this.saveScheduler.cancel();
+			this.saveScheduler.close();
 			this.saveNow();
 		} else if (save) {
-			this.saveScheduler.schedule();
+			this.saveScheduler.start();
 		}
 	}
 
@@ -950,7 +951,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (persist) {
 			this.persist(runtime, 'add', entry);
 		}
-		this._onDidSessionEntry.fire({ sessionId: runtime.record.id, kind: 'add', entry });
+		this.entrySignal.send({ sessionId: runtime.record.id, kind: 'add', entry });
 	}
 
 	/**
@@ -965,7 +966,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (persist) {
 			this.persist(runtime, 'add', entry);
 		}
-		this._onDidSessionEntry.fire({ sessionId: runtime.record.id, kind: 'add', entry });
+		this.entrySignal.send({ sessionId: runtime.record.id, kind: 'add', entry });
 		return Promise.resolve();
 	}
 
@@ -981,7 +982,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				if (persist) {
 					this.persist(runtime, persist, next);
 				}
-				this._onDidSessionEntry.fire({ sessionId: runtime.record.id, kind: 'update', entry: next });
+				this.entrySignal.send({ sessionId: runtime.record.id, kind: 'update', entry: next });
 				return next;
 			}
 		}
@@ -1439,9 +1440,9 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (this.reports.length > MAX_REPORTS) {
 			this.reports.splice(0, this.reports.length - MAX_REPORTS);
 		}
-		this.reportsScheduler.schedule();
+		this.reportsScheduler.start();
 		const visible = publicReport(full);
-		this._onDidAddReport.fire(visible);
+		this.reportSignal.send(visible);
 		return visible;
 	}
 
@@ -1635,7 +1636,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				if (issueKey) {
 					this.appendTaskEvent({ issueKey, kind: 'assign', summary: `${record.name} 세션에 배정`, sessionId, sessionName: record.name, status: 'todo' });
 				}
-				this._onDidChangeTasks.fire();
+				this.tasksSignal.send();
 			}
 		}
 		if (options.hidden !== undefined && options.hidden !== record.hidden) {
@@ -1728,7 +1729,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	private replaceProcess(runtime: IRuntime): void {
 		runtime.restartWhenIdle = false;
 		runtime.pendingSettings.clear();
-		runtime.listener?.dispose();
+		runtime.listener?.();
 		runtime.listener = undefined;
 		runtime.process?.stop();
 		const old = runtime.process;
@@ -1746,7 +1747,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			return;
 		}
 		this.clearIdleTimer(runtime);
-		runtime.listener?.dispose();
+		runtime.listener?.();
 		runtime.process?.dispose();
 		this.runtimes.delete(sessionId);
 		if (runtime.record.reviewer) {
@@ -1762,7 +1763,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			await fs.promises.rm(join(this.options.dataDir, 'attachments', sessionId), { recursive: true, force: true }).catch(() => { /* 무시 */ });
 		}
 		this.changed();
-		this._onDidChangeTasks.fire();
+		this.tasksSignal.send();
 	}
 
 	async placeSessions(placements: readonly ISessionPlacement[]): Promise<void> {
@@ -1884,7 +1885,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		const choiceKey = `${choice.model ?? ''}|${choice.effort ?? ''}`;
 		// Codex 는 차례마다 CLI 를 새로 띄우므로, 쉬는 동안 모델 목록이 바뀌었으면 새 설정으로 다시 만든다.
 		if (runtime.process && record.kind === SessionKind.Codex && !runtime.process.alive && runtime.spawnedChoice !== choiceKey) {
-			runtime.listener?.dispose();
+			runtime.listener?.();
 			runtime.process.dispose();
 			runtime.listener = undefined;
 			runtime.process = undefined;
@@ -1898,7 +1899,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		if (this.liveProcesses() >= MAX_LIVE_PROCESSES) {
 			throw new Error(`동시에 실행할 수 있는 에이전트 프로세스 한도(${MAX_LIVE_PROCESSES}개)에 도달했습니다. 쓰지 않는 세션을 재운 뒤 다시 시도하세요.`);
 		}
-		runtime.listener?.dispose();
+		runtime.listener?.();
 		runtime.process?.dispose();
 		const env: Record<string, string> = {
 			SESSION_CHAT_SESSION_ID: record.id,
@@ -1985,7 +1986,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 				const entry = entryId ? runtime.entries?.find(candidate => candidate.id === entryId) : undefined;
 				if (entry && (entry.type === 'assistant' || entry.type === 'thinking')) {
 					runtime.entries![runtime.entries!.indexOf(entry)] = { ...entry, text: entry.text + event.delta };
-					this._onDidSessionEntry.fire({ sessionId: record.id, kind: 'delta', entryId, delta: event.delta });
+					this.entrySignal.send({ sessionId: record.id, kind: 'delta', entryId, delta: event.delta });
 				}
 				return;
 			}
@@ -2389,7 +2390,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			this.changed(false); // 차례마다 프로세스가 끝나는 것이 정상이다.
 			return;
 		}
-		runtime.listener?.dispose();
+		runtime.listener?.();
 		runtime.listener = undefined;
 		const process = runtime.process;
 		runtime.process = undefined;
@@ -3155,7 +3156,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		this.addReport({ kind: 'system', text: `일감 ${key} 을(를) 지웠습니다. 그 일감을 든 세션은 일감에서 풀었습니다.` });
 		this.changed(true, true);
-		this._onDidChangeTasks.fire();
+		this.tasksSignal.send();
 	}
 
 	async resumeStalled(): Promise<IResumeStalledResult> {
@@ -3640,7 +3641,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 			const entry = runtime.entries?.find(candidate => candidate.id === answerId);
 			if (entry?.type === 'assistant') {
 				runtime.entries![runtime.entries!.indexOf(entry)] = { ...entry, text: entry.text + delta };
-				this._onDidSessionEntry.fire({ sessionId: record.id, kind: 'delta', entryId: answerId, delta });
+				this.entrySignal.send({ sessionId: record.id, kind: 'delta', entryId: answerId, delta });
 			}
 		};
 		let answer: string | undefined;
@@ -4096,7 +4097,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		return stat?.isFile() ? path : reference;
 	}
 
-	override dispose(): void {
+	dispose(): void {
 		if (this.busRetry) {
 			clearInterval(this.busRetry);
 		}
@@ -4117,20 +4118,14 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		// 끝낼 때는 모아 둔 저장을 모두 지금 디스크에 쓴다. 진행 중인 차례는 그대로 적혀 있어, 다시 켜면 이어서 한다.
 		this.appender.dispose();
-		if (this.saveScheduler.isScheduled()) {
-			this.saveScheduler.cancel();
-			this.saveNow();
-		}
-		if (this.reportsScheduler.isScheduled()) {
-			this.reportsScheduler.cancel();
-			this.saveReportsNow();
-		}
+		this.saveScheduler.runNow();
+		this.reportsScheduler.runNow();
 		for (const runtime of this.runtimes.values()) {
 			this.clearIdleTimer(runtime);
-			runtime.listener?.dispose();
+			runtime.listener?.();
 			runtime.process?.dispose();
 		}
 		this.bus?.dispose();
-		super.dispose();
+		this.teardown.run();
 	}
 }
