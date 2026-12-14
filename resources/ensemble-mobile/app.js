@@ -5832,6 +5832,28 @@
 			taskTotals(totals, task, 'tf-effort-chip');
 			card.appendChild(totals);
 		}
+		// 진행 중 카드를 누르면 일감의 지금 작업 세션 대화로 간다 (흐름 카드와 같다). 단추들은 따로 멈춘다.
+		const work = !done && task && task.workSession && task.workSession.id ? task.workSession : null;
+		if (work) {
+			const name = workSessionName(task);
+			card.classList.add('goes');
+			card.tabIndex = 0;
+			card.setAttribute('role', 'link');
+			const go = el('span', 'tf-go');
+			go.appendChild(el('span', 'tf-go-name', name));
+			go.appendChild(svgIcon('external'));
+			head.appendChild(tip(go, name + ' 대화로 가기'));
+			const activate = () => {
+				location.hash = '#/s/' + work.id;
+			};
+			card.addEventListener('click', activate);
+			card.addEventListener('keydown', domEvent => {
+				if (domEvent.target === card && (domEvent.key === 'Enter' || domEvent.key === ' ')) {
+					domEvent.preventDefault();
+					activate();
+				}
+			});
+		}
 		if (!done && task) {
 			// 멈춘 일감: 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킨다 (PC 일감 화면의 완료까지 하기와 같다).
 			const actions = el('div', 'tf-finish-actions');
