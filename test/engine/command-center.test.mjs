@@ -10,7 +10,7 @@ import { compiled, openHub, removeDir, until, untilSettled } from './helpers.mjs
 /** 1×1 PNG */
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-const work = await import(compiled('vs/platform/sessionHub/common/sessionWork.js'));
+const work = await import(compiled('sessionHub/common/sessionWork.js'));
 
 const sessionOf = async (core, id) => (await core.getSnapshot()).sessions.find(session => session.id === id);
 

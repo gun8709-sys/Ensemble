@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, delay, freePort, openHub, post, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
-const { isProgressDots } = await import(compiled('vs/platform/sessionHub/common/sessionWork.js'));
-const { quickPrompt, QUICK_FORWARD_MARK } = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
-const { MobileConnectCore } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
+const { isProgressDots } = await import(compiled('sessionHub/common/sessionWork.js'));
+const { quickPrompt, QUICK_FORWARD_MARK } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
+const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 
 /** 즉시 답을 흉내 낸다. answers 를 차례로 돌려주고(Error 면 던짐), 받은 요청을 calls 에 남긴다. */
 function fakeQuick(answers) {

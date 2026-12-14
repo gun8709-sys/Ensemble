@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, freePort, get, openHub, parseAgentQuestion, post, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
-const dispatch = await import(compiled('vs/platform/sessionHub/common/sessionDispatch.js'));
-const budget = await import(compiled('vs/platform/sessionHub/common/resourceBudget.js'));
-const { parseWorkStatus } = await import(compiled('vs/platform/sessionHub/common/sessionWork.js'));
-const { MobileConnectCore } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
+const dispatch = await import(compiled('sessionHub/common/sessionDispatch.js'));
+const budget = await import(compiled('sessionHub/common/resourceBudget.js'));
+const { parseWorkStatus } = await import(compiled('sessionHub/common/sessionWork.js'));
+const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 
 const WORK_STATUS = 'mcp__session-chat__work_status';
 const REQUEST_HELPERS = 'mcp__session-chat__request_helpers';
@@ -811,7 +811,7 @@ describe('작업 폴더: 기본 폴더와 주제별 폴더', () => {
 	test('Claude 대화를 새 폴더 쪽에 복사해 --resume 으로 이어 가게 한다', async () => {
 		const { mkdtemp, readFile } = await import('node:fs/promises');
 		const { tmpdir } = await import('node:os');
-		const folders = await import(compiled('vs/platform/sessionHub/node/agentFolders.js'));
+		const folders = await import(compiled('sessionHub/node/agentFolders.js'));
 		const config = await mkdtemp(join(tmpdir(), 'ensemble-claude-projects-'));
 		try {
 			assert.equal(folders.claudeProjectName('C:\\WorkHub\\ensemble'), 'C--WorkHub-ensemble');

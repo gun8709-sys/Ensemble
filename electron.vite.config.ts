@@ -30,7 +30,7 @@ export default defineConfig({
 		resolve: {
 			alias: {
 				'@shared': resolve('src/shared'),
-				'@core': resolve('src/core/vs/platform/sessionHub/common'),
+				'@core': resolve('src/core/sessionHub/common'),
 			},
 		},
 	},

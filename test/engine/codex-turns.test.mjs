@@ -12,7 +12,7 @@ import { delimiter, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, delay, MockAgent, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
-const { CodexAgentProcess } = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
+const { CodexAgentProcess } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
 
 // 가짜 codex: 받은 지시를 적고, 지시에 따라 끝난 뒤에도 잠깐 살아 있거나(linger) 앞 프로세스가 아직 쓰는 중이면 실패한다.
 const FIXTURE = `

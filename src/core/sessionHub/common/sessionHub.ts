@@ -544,12 +544,10 @@ export interface IBroadcastResult {
 }
 
 export interface ISessionHubService {
-	readonly _serviceBrand: undefined;
-
-	readonly onDidChangeSnapshot: Listen<ISessionHubSnapshot>;
-	readonly onDidSessionEntry: Listen<ISessionEntryEvent>;
-	readonly onDidChangeTasks: Listen<void>;
-	readonly onDidAddReport: Listen<ISessionReport>;
+	readonly onSnapshot: Listen<ISessionHubSnapshot>;
+	readonly onEntry: Listen<ISessionEntryEvent>;
+	readonly onTasks: Listen<void>;
+	readonly onReport: Listen<ISessionReport>;
 
 	getSnapshot(): Promise<ISessionHubSnapshot>;
 	getHistory(sessionId: string): Promise<SessionEntry[]>;
@@ -596,7 +594,7 @@ export interface ISessionHubService {
 	/** AI 별 설치·로그인·남은 사용량. */
 	getProviders(): Promise<IProviderStatus[]>;
 	refreshProviders(): Promise<IProviderStatus[]>;
-	readonly onDidChangeProviders: Listen<readonly IProviderStatus[]>;
+	readonly onProviders: Listen<readonly IProviderStatus[]>;
 
 	getReports(limit?: number): Promise<ISessionReport[]>;
 	/** 보고 하나의 전문과 딸린 파일. 없으면 undefined. */

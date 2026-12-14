@@ -175,7 +175,7 @@ export class PcPatchService implements IPcUpdateService {
 	private readonly teardown = new Teardown();
 
 	private readonly statusSignal = this.teardown.hold(new Signal<IPcUpdateStatus>());
-	readonly onDidChangeStatus = this.statusSignal.listen;
+	readonly onStatus = this.statusSignal.listen;
 
 	private state: PcUpdateState = 'idle';
 	private message: string | undefined;

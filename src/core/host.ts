@@ -6,13 +6,13 @@ import * as os from 'node:os';
 import type { MessagePortMain } from 'electron';
 import { ENGINE_EVENTS, EngineControl, EngineEventName, EngineRequest, HUB_METHODS, IEngineEvent, IRpcRequest, MOBILE_METHODS, RpcResponse, UPDATE_METHODS } from '../shared/protocol.js';
 import { dirname, join } from 'path';
-import { MobileConnectCore } from './vs/platform/sessionHub/node/mobileConnectService.js';
-import { WindowsPcPower } from './vs/platform/sessionHub/node/pcPower.js';
-import { PcPatchService } from './vs/platform/sessionHub/node/pcPatchService.js';
-import { createAgentProcess } from './vs/platform/sessionHub/node/sessionHubAgentProcess.js';
-import { resolveBusStateDir } from './vs/platform/sessionHub/node/sessionHubBusClient.js';
-import { SessionHubCore } from './vs/platform/sessionHub/node/sessionHubService.js';
-import { resolveTaskDir } from './vs/platform/sessionHub/node/taskJournal.js';
+import { MobileConnectCore } from './sessionHub/node/mobileConnectService.js';
+import { WindowsPcPower } from './sessionHub/node/pcPower.js';
+import { PcPatchService } from './sessionHub/node/pcPatchService.js';
+import { createAgentProcess } from './sessionHub/node/sessionHubAgentProcess.js';
+import { resolveBusStateDir } from './sessionHub/node/sessionHubBusClient.js';
+import { SessionHubCore } from './sessionHub/node/sessionHubService.js';
+import { resolveTaskDir } from './sessionHub/node/taskJournal.js';
 
 const userData = process.env['ENSEMBLE_USER_DATA'];
 const appRoot = process.env['ENSEMBLE_APP_ROOT'];
@@ -28,7 +28,7 @@ function log(message: string): void {
 const hub = new SessionHubCore({
 	dataDir: join(userData, 'sessionHub'),
 	historyDir: join(userData, 'SessionHubHistory'),
-	taskDir: resolveTaskDir(),
+	taskDir: resolveTaskDir(process.env, log),
 	hubRoot: process.env['ENSEMBLE_HUB_ROOT'] || dirname(appRoot),
 	taskEventScript: join(appRoot, 'scripts', 'task-event.mjs'),
 	busStateDir: resolveBusStateDir(),
@@ -107,16 +107,16 @@ function broadcast(event: EngineEventName, data: unknown): void {
 	}
 }
 
-hub.onDidChangeSnapshot(snapshot => {
+hub.onSnapshot(snapshot => {
 	busySessions = snapshot.sessions.filter(session => session.state === 'busy').length;
 	broadcast('snapshot', snapshot);
 });
-hub.onDidSessionEntry(entry => broadcast('entry', entry));
-hub.onDidChangeTasks(() => broadcast('tasks', undefined));
-hub.onDidAddReport(report => broadcast('report', report));
-hub.onDidChangeProviders(providers => broadcast('providers', providers));
+hub.onEntry(entry => broadcast('entry', entry));
+hub.onTasks(() => broadcast('tasks', undefined));
+hub.onReport(report => broadcast('report', report));
+hub.onProviders(providers => broadcast('providers', providers));
 let relayWasConnected = false;
-mobile.onDidChangeStatus(status => {
+mobile.onStatus(status => {
 	broadcast('mobile', status);
 	// 중계가 새로 연결되면(= 이 PC 가 등록돼 있음) 못 했던 업데이트 확인을 바로 한다.
 	const connected = status.relay.state === '연결됨';
@@ -125,7 +125,7 @@ mobile.onDidChangeStatus(status => {
 	}
 	relayWasConnected = connected;
 });
-updater.onDidChangeStatus(status => {
+updater.onStatus(status => {
 	broadcast('update', status);
 	mobile.pcChanged();
 });

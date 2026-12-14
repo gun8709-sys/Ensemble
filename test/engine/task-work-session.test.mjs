@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compiled } from './helpers.mjs';
 
-const { taskWorkSession } = await import(compiled('vs/platform/sessionHub/common/taskFlow.js'));
+const { taskWorkSession } = await import(compiled('sessionHub/common/taskFlow.js'));
 
 const sessions = entries => new Map(entries.map(([id, issueKey, extra], index) => [id, { id, issueKey, lastActivityAt: index, ...extra }]));
 

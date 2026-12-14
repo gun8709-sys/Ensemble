@@ -944,7 +944,7 @@ export class CodexAgentProcess implements IAgentProcess {
 		if (options.effort) {
 			args.push('-c', `model_reasoning_effort=${tomlString(options.effort)}`);
 		}
-		args.push(...codexSandboxArgs(options.permissionMode, !!this.threadId, options.env['CODE_OSS_TASK_DIR']));
+		args.push(...codexSandboxArgs(options.permissionMode, !!this.threadId, options.env['ENSEMBLE_TASK_DIR']));
 		if (options.busServer) {
 			const pairs = [
 				`SESSION_CHAT_SESSION_ID=${tomlString(options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId)}`,

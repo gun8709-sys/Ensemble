@@ -11,17 +11,65 @@ const isWindows = process.platform === 'win32';
 
 // AI일감 작업 기록. 일감이 생기고 끝나는 규칙은 common/taskFlow.ts 에 있다.
 // 사건은 events.jsonl 에 한 줄씩 덧붙인다. scripts/task-event.mjs 로 에이전트가 직접 남길 수도 있다.
-// 경로는 CODE_OSS_TASK_DIR 로 바꿀 수 있고, Windows 기본값은 %LOCALAPPDATA%\CodeOssTaskHistory 다.
+// 경로는 ENSEMBLE_TASK_DIR 로 바꿀 수 있고, Windows 기본값은 %LOCALAPPDATA%\EnsembleTasks 다.
+// 예전 이름 폴더(CodeOssTaskHistory)가 있으면 처음 켤 때 새 이름으로 옮기고, 예전 자리에는 새 폴더로 가는 연결을 남긴다.
 
-export function resolveTaskDir(env: NodeJS.ProcessEnv = process.env): string {
-	const explicit = env['CODE_OSS_TASK_DIR']?.trim();
+export function resolveTaskDir(env: NodeJS.ProcessEnv = process.env, log?: (message: string) => void): string {
+	const explicit = env['ENSEMBLE_TASK_DIR']?.trim();
 	if (explicit) {
 		return explicit;
 	}
-	if (isWindows) {
-		return join(env['LOCALAPPDATA'] || join(homedir(), 'AppData', 'Local'), 'CodeOssTaskHistory');
+	const base = isWindows ? env['LOCALAPPDATA'] || join(homedir(), 'AppData', 'Local') : env['XDG_STATE_HOME'] || join(homedir(), '.local', 'state');
+	return isWindows
+		? moveLegacyTaskDir(join(base, 'EnsembleTasks'), join(base, 'CodeOssTaskHistory'), log)
+		: moveLegacyTaskDir(join(base, 'ensemble-tasks'), join(base, 'code-oss-task-history'), log);
+}
+
+/**
+ * 예전 이름의 일감 기록 폴더를 새 이름으로 옮기고, 쓸 폴더를 돌려준다.
+ * 새 폴더가 이미 있으면 그대로 쓴다. 옮기지 못하면(다른 프로그램이 열고 있음 등) 예전 폴더를 그대로 쓴다.
+ * 옮긴 뒤 예전 자리에는 새 폴더로 가는 연결(Windows junction)을 남겨, 예전 경로로 쓰는 늦은 기록도 새 폴더에 모이게 한다.
+ * 연결을 못 남기면 옮기기를 되돌려 예전 폴더를 쓴다 (TaskJournal 이 폴더를 열기 전에 불리므로 되돌려도 안전하다).
+ */
+export function moveLegacyTaskDir(current: string, legacy: string, log?: (message: string) => void): string {
+	let stat: fs.Stats | undefined;
+	try {
+		stat = fs.lstatSync(legacy);
+	} catch {
+		stat = undefined;
 	}
-	return join(env['XDG_STATE_HOME'] || join(homedir(), '.local', 'state'), 'code-oss-task-history');
+	const legacyIsRealDir = !!stat && stat.isDirectory() && !stat.isSymbolicLink();
+	if (fs.existsSync(current)) {
+		if (legacyIsRealDir) {
+			log?.(`예전 일감 기록 폴더가 새 폴더와 따로 남아 있습니다 (예전 경로로 쓴 기록은 새 폴더에 보이지 않음): ${legacy}`);
+		}
+		return current;
+	}
+	if (!legacyIsRealDir) {
+		return current;
+	}
+	try {
+		fs.renameSync(legacy, current);
+	} catch (error) {
+		log?.(`일감 기록 폴더를 새 이름으로 옮기지 못해 예전 폴더를 씁니다: ${(error as Error).message}`);
+		return legacy;
+	}
+	try {
+		fs.symlinkSync(current, legacy, 'junction');
+	} catch (error) {
+		// 연결 없이 새 폴더만 쓰면 예전 경로로 쓰는 쪽과 기록이 갈라진다. 되돌리고 다음에 다시 옮긴다.
+		const linkError = (error as Error).message;
+		try {
+			fs.renameSync(current, legacy);
+			log?.(`예전 일감 기록 자리에 새 폴더 연결을 남기지 못해 옮기기를 되돌리고 예전 폴더를 씁니다: ${linkError}`);
+			return legacy;
+		} catch (undoError) {
+			log?.(`예전 일감 기록 자리에 새 폴더 연결을 남기지 못했고 되돌리지도 못해 새 폴더를 씁니다: ${linkError} / ${(undoError as Error).message}`);
+			return current;
+		}
+	}
+	log?.(`일감 기록 폴더를 새 이름으로 옮겼습니다: ${current}`);
+	return current;
 }
 
 interface ITaskOverrides {
@@ -56,7 +104,7 @@ export class TaskJournal {
 	private readonly teardown = new Teardown();
 
 	private readonly changeSignal = this.teardown.hold(new Signal<void>());
-	readonly onDidChange: Listen<void> = this.changeSignal.listen;
+	readonly onChange: Listen<void> = this.changeSignal.listen;
 
 	private readonly eventsPath: string;
 	private readonly tasksPath: string;

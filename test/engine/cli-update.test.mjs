@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compiled } from './helpers.mjs';
 
-const { cliUpdateDue, compareCliVersions, normalizeCliUpdatePolicy, parseCliVersion, CLI_UPDATE_CHECK_MS } = await import(compiled('vs/platform/sessionHub/common/cliUpdate.js'));
-const { CliUpdater } = await import(compiled('vs/platform/sessionHub/node/cliUpdater.js'));
-const { createAgentEnvironment } = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
+const { cliUpdateDue, compareCliVersions, normalizeCliUpdatePolicy, parseCliVersion, CLI_UPDATE_CHECK_MS } = await import(compiled('sessionHub/common/cliUpdate.js'));
+const { CliUpdater } = await import(compiled('sessionHub/node/cliUpdater.js'));
+const { createAgentEnvironment } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
 
 const at = (hour, minute = 0) => new Date(2026, 11, 13, hour, minute).getTime();
 

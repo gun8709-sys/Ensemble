@@ -410,7 +410,7 @@ export class ProviderMonitor {
 	private readonly teardown = new Teardown();
 
 	private readonly changeSignal = this.teardown.hold(new Signal<readonly IProviderStatus[]>());
-	readonly onDidChange = this.changeSignal.listen;
+	readonly onChange = this.changeSignal.listen;
 
 	private readonly statuses = new Map<SessionKind, IProviderStatus>();
 	private limits: Partial<Record<SessionKind, IProviderLimits>> = {};

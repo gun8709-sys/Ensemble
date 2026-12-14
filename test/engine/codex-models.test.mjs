@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { compiled, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
-const codex = await import(compiled('vs/platform/sessionHub/node/codexModels.js'));
-const { codexSandboxArgs } = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
+const codex = await import(compiled('sessionHub/node/codexModels.js'));
+const { codexSandboxArgs } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
 
 /** `codex debug models` 와 같은 모양의 목록. */
 const RAW = {
@@ -164,7 +164,7 @@ describe('Codex 답', () => {
 	});
 
 	test('모델이 바뀌어 이어 간다는 Codex 알림을 우리말로 바꾼다', async () => {
-		const { codexWarningText } = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
+		const { codexWarningText } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
 		assert.equal(
 			codexWarningText('This session was recorded with model `gpt-6.2-sol` but is resuming with `gpt-6.1-terra`. Consider switching back to `gpt-6.2-sol` as it may affect Codex performance.'),
 			'이 대화는 gpt-6.2-sol 모델로 시작했는데 지금은 gpt-6.1-terra 모델로 이어 갑니다.',
@@ -243,7 +243,7 @@ describe('Codex 세션의 모델', () => {
 
 describe('Codex 샌드박스 인자', () => {
 	test('작업 폴더에 쓰는 샌드박스는 일감 기록 폴더도 쓸 수 있게 열고, 읽기 전용·전체 권한은 그대로 둔다', () => {
-		const dir = String.raw`C:\Users\me\AppData\Local\CodeOssTaskHistory`;
+		const dir = String.raw`C:\Users\me\AppData\Local\EnsembleTasks`;
 		const roots = `sandbox_workspace_write.writable_roots=['${dir}']`;
 		assert.deepStrictEqual({
 			autoFirst: codexSandboxArgs('auto-review', false, dir),

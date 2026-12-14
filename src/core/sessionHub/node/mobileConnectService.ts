@@ -35,10 +35,10 @@ import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } fr
 
 /** 모바일 서버가 세션 허브에서 쓰는 부분. */
 interface IMobileHub {
-	readonly onDidChangeSnapshot: Listen<ISessionHubSnapshot>;
-	readonly onDidSessionEntry: Listen<ISessionEntryEvent>;
-	readonly onDidAddReport: Listen<ISessionReport>;
-	readonly onDidChangeTasks: Listen<void>;
+	readonly onSnapshot: Listen<ISessionHubSnapshot>;
+	readonly onEntry: Listen<ISessionEntryEvent>;
+	readonly onReport: Listen<ISessionReport>;
+	readonly onTasks: Listen<void>;
 	getSnapshot(): Promise<ISessionHubSnapshot>;
 	getTasks(): Promise<ITask[]>;
 	getTaskEvents(issueKey: string): Promise<ITaskEvent[]>;
@@ -66,7 +66,7 @@ interface IMobileHub {
 	getProviders?(): Promise<IProviderStatus[]>;
 	/** 남은 사용량을 지금 공급자에 다시 묻는다 (휴대폰의 사용량 새로고침 단추). */
 	refreshProviders?(): Promise<IProviderStatus[]>;
-	readonly onDidChangeProviders?: Listen<readonly IProviderStatus[]>;
+	readonly onProviders?: Listen<readonly IProviderStatus[]>;
 	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
 	setUsageRouting?(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 }
@@ -397,10 +397,8 @@ export class MobileConnectCore implements IMobileConnectService {
 
 	private readonly teardown = new Teardown();
 
-	declare readonly _serviceBrand: undefined;
-
 	private readonly statusSignal = this.teardown.hold(new Signal<IMobileConnectStatus>());
-	readonly onDidChangeStatus = this.statusSignal.listen;
+	readonly onStatus = this.statusSignal.listen;
 
 	private readonly configPath: string;
 	private config: IStoredConfig;
@@ -458,24 +456,24 @@ export class MobileConnectCore implements IMobileConnectService {
 			onStateChanged: () => this.changed(),
 			log: options.log,
 		});
-		this.teardown.add(options.hub.onDidChangeSnapshot(() => {
+		this.teardown.add(options.hub.onSnapshot(() => {
 			this.gen++;
 			this.wake();
 		}));
-		this.teardown.add(options.hub.onDidAddReport(() => {
+		this.teardown.add(options.hub.onReport(() => {
 			this.gen++;
 			this.wake();
 		}));
 		// AI일감 기록이 바뀌면 휴대폰의 일감 보드·흐름도 다시 받는다.
-		this.teardown.add(options.hub.onDidChangeTasks(() => {
+		this.teardown.add(options.hub.onTasks(() => {
 			this.gen++;
 			this.wake();
 		}));
 		// AI 별 남은 사용량·로그인이 바뀌면 휴대폰의 사용량 띠도 다시 받는다.
 		// 이 알림은 세션 응답마다·10분 확인마다 값이 같아도 오므로, 휴대폰에 보이는 값(받은 때는 분 단위)이 바뀐 때만 올린다 (NAS 중계 데이터량)
-		if (options.hub.onDidChangeProviders) {
+		if (options.hub.onProviders) {
 			let last = '';
-			this.teardown.add(options.hub.onDidChangeProviders(providers => {
+			this.teardown.add(options.hub.onProviders(providers => {
 				const signature = JSON.stringify(providers.map(provider => ({ ...mobileProvider(provider), at: provider.limits?.at ? Math.floor(provider.limits.at / 60000) : undefined })));
 				if (signature === last) {
 					return;
@@ -485,7 +483,7 @@ export class MobileConnectCore implements IMobileConnectService {
 				this.wake();
 			}));
 		}
-		this.teardown.add(options.hub.onDidSessionEntry(event => {
+		this.teardown.add(options.hub.onEntry(event => {
 			this.revisions.set(event.sessionId, (this.revisions.get(event.sessionId) ?? 0) + 1);
 			this.wake();
 		}));

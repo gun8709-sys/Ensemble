@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
-const status = await import(compiled('vs/platform/sessionHub/node/providerStatus.js'));
-const agentProcess = await import(compiled('vs/platform/sessionHub/node/sessionHubAgentProcess.js'));
+const status = await import(compiled('sessionHub/node/providerStatus.js'));
+const agentProcess = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
 
 describe('남은 사용량 읽기', () => {
 
@@ -267,7 +267,7 @@ describe('일하며 받은 사용량 모으기 (세션 허브)', () => {
 	test('에이전트가 알려 준 사용량은 그 AI 의 상태에 붙고, 바뀌면 알리며, 다시 켜도 남는다', async () => {
 		const hub = await openHub(dir);
 		const changes = [];
-		hub.core.onDidChangeProviders(providers => changes.push(providers));
+		hub.core.onProviders(providers => changes.push(providers));
 		const before = await hub.core.getProviders();
 		assert.deepEqual(before.map(provider => [provider.label, provider.loginCommand]), [['Claude', 'claude auth login'], ['Codex', 'codex login']]);
 		assert.ok(before.every(provider => provider.loginSteps.length > 0), '로그인 안내가 있다');

@@ -10,7 +10,7 @@ import { after, before, describe, test } from 'node:test';
 import tls from 'node:tls';
 import { compiled, delay, freePort, openHub, removeDir, repoRoot, until } from './helpers.mjs';
 
-const { MobileConnectCore } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
+const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 
 /** 시험에서는 PING 0.2초, 조용함 1.5초, OPEN 답 1초로 줄인다. */
 const TIMINGS = { pingMs: 200, idleMs: 1500, openMs: 1000 };

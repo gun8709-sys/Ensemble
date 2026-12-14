@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { compiled, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
-const reports = await import(compiled('vs/platform/sessionHub/common/taskReport.js'));
+const reports = await import(compiled('sessionHub/common/taskReport.js'));
 
 function event(id, ts, kind, extra = {}) {
 	return { id, ts, issueKey: 'AI-1', kind, summary: id, sessionId: 's1', ...extra };

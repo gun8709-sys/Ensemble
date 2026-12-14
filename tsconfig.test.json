@@ -10,5 +10,5 @@
 		"declaration": false,
 		"incremental": false
 	},
-	"include": ["src/core/vs/**/*", "src/shared/**/*"]
+	"include": ["src/core/sessionHub/**/*", "src/shared/**/*"]
 }

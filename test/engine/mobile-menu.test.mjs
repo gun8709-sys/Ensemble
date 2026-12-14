@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, freePort, openHub, removeDir, repoRoot, until } from './helpers.mjs';
 
-const { MobileConnectCore } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
+const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 
 async function openMobile(hub, power) {
 	const core = new MobileConnectCore({

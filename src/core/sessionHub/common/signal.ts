@@ -24,7 +24,11 @@ export class Signal<T> {
 		return () => {
 			if (listening) {
 				listening = false;
-				this.listeners = this.listeners.filter(each => each !== listener);
+				// 같은 함수를 두 번 들었어도 이 듣기 하나만 뺀다.
+				const at = this.listeners.indexOf(listener);
+				if (at >= 0) {
+					this.listeners = [...this.listeners.slice(0, at), ...this.listeners.slice(at + 1)];
+				}
 			}
 		};
 	};

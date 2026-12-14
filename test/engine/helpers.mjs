@@ -15,8 +15,8 @@ export function compiled(path) {
 	return pathToFileURL(join(repoRoot, '.test-out', 'core', path)).href;
 }
 
-const { SessionHubCore } = await import(compiled('vs/platform/sessionHub/node/sessionHubService.js'));
-export const { parseAgentQuestion, agentQuestionInstructions } = await import(compiled('vs/platform/sessionHub/common/sessionQuestion.js'));
+const { SessionHubCore } = await import(compiled('sessionHub/node/sessionHubService.js'));
+export const { parseAgentQuestion, agentQuestionInstructions } = await import(compiled('sessionHub/common/sessionQuestion.js'));
 
 
 export function delay(ms) {

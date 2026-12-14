@@ -363,23 +363,21 @@ export class SessionHubCore implements ISessionHubService {
 
 	private readonly teardown = new Teardown();
 
-	declare readonly _serviceBrand: undefined;
-
 	private readonly snapshotSignal = this.teardown.hold(new Signal<ISessionHubSnapshot>());
-	readonly onDidChangeSnapshot = this.snapshotSignal.listen;
+	readonly onSnapshot = this.snapshotSignal.listen;
 
 	private readonly entrySignal = this.teardown.hold(new Signal<ISessionEntryEvent>());
-	readonly onDidSessionEntry = this.entrySignal.listen;
+	readonly onEntry = this.entrySignal.listen;
 
 	private readonly tasksSignal = this.teardown.hold(new Signal<void>());
-	readonly onDidChangeTasks = this.tasksSignal.listen;
+	readonly onTasks = this.tasksSignal.listen;
 
 	private readonly reportSignal = this.teardown.hold(new Signal<ISessionReport>());
-	readonly onDidAddReport = this.reportSignal.listen;
+	readonly onReport = this.reportSignal.listen;
 
 	/** AI 계정 상태 (로그인·남은 사용량). */
 	private readonly providers: ProviderMonitor;
-	readonly onDidChangeProviders: Listen<readonly IProviderStatus[]>;
+	readonly onProviders: Listen<readonly IProviderStatus[]>;
 	/** 이 계정에서 쓸 수 있는 Codex 모델. */
 	private readonly codexModels: CodexModelCatalog;
 
@@ -437,13 +435,13 @@ export class SessionHubCore implements ISessionHubService {
 		this.journal = new TaskJournal(options.taskDir);
 		this.teardown.add(() => this.journal.dispose());
 		// 일감 상태가 바뀌면 세션의 "멈춘 일" 표시도 바뀔 수 있어 세션 목록도 다시 알린다 (저장은 하지 않는다).
-		this.teardown.add(this.journal.onDidChange(() => {
+		this.teardown.add(this.journal.onChange(() => {
 			this.tasksSignal.send();
 			this.changed(false);
 		}));
 		this.providers = new ProviderMonitor(options.dataDir, options.log);
 		this.teardown.add(() => this.providers.dispose());
-		this.onDidChangeProviders = this.providers.onDidChange;
+		this.onProviders = this.providers.onChange;
 		this.codexModels = new CodexModelCatalog(options.codexModels ?? (options.checkProviders ? loadCodexCatalog : undefined));
 		this.cliUpdater = new CliUpdater({
 			log: options.log,
@@ -1906,7 +1904,7 @@ export class SessionHubCore implements ISessionHubService {
 			SESSION_CHAT_SESSION_NAME: record.name,
 			SESSION_CHAT_STATE_DIR: this.options.busStateDir,
 			ENSEMBLE_SESSION_ID: record.id,
-			CODE_OSS_TASK_DIR: this.options.taskDir,
+			ENSEMBLE_TASK_DIR: this.options.taskDir,
 		};
 		if (record.issueKey) {
 			env['ENSEMBLE_ISSUE_KEY'] = record.issueKey;
@@ -2918,9 +2916,9 @@ export class SessionHubCore implements ISessionHubService {
 		const bus = new SessionHubBusClient(this.options.busStateDir);
 		try {
 			await bus.connect(autoStart && this.busServer ? { nodePath: this.busServer.nodePath, script: this.busServer.daemon, asElectronNode: this.busServer.asElectronNode } : undefined);
-			bus.onDidReceiveMessage(message => this.onBusMessage(message));
-			bus.onDidChangeSessions(sessions => this.onBusSessions(sessions));
-			bus.onDidClose(() => {
+			bus.onMessage(message => this.onBusMessage(message));
+			bus.onSessions(sessions => this.onBusSessions(sessions));
+			bus.onClose(() => {
 				if (this.bus === bus) {
 					this.externalSessions = [];
 					this.changed(false);

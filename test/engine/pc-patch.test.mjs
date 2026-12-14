@@ -13,8 +13,8 @@ import { compiled, removeDir, until } from './helpers.mjs';
 const script = await import(new URL('../../scripts/pc-patch.mjs', import.meta.url).href);
 const { zip, publicKeyText } = await import(new URL('../../mobile/scripts/patch-bundle.mjs', import.meta.url).href);
 const { createRelay } = await import(new URL('../../mobile/relay/ensemble-relay.mjs', import.meta.url).href);
-const patch = await import(compiled('vs/platform/sessionHub/node/pcPatch.js'));
-const { PcPatchService } = await import(compiled('vs/platform/sessionHub/node/pcPatchService.js'));
+const patch = await import(compiled('sessionHub/node/pcPatch.js'));
+const { PcPatchService } = await import(compiled('sessionHub/node/pcPatchService.js'));
 
 const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -422,12 +422,12 @@ describe('NAS 중계에서 PC 패치 받기 (CPAT)', () => {
 			assert.deepEqual(fs.readdirSync(patches), []);
 			// 중계가 연결되면(= 이 PC 가 등록돼 있음) 저절로 확인해 받는다.
 			blocked = undefined;
-			const changed = new Promise(resolve => updater.onDidChangeStatus(status => status.state === 'ready' && resolve(status)));
+			const changed = new Promise(resolve => updater.onStatus(status => status.state === 'ready' && resolve(status)));
 			updater.relayConnected();
 			assert.deepEqual((await changed).ready, { version: '3.0.0', build: 2000 });
 			// 이미 확인했으면 중계가 다시 붙어도 또 확인하지 않는다.
 			let more = 0;
-			updater.onDidChangeStatus(() => more++);
+			updater.onStatus(() => more++);
 			updater.relayConnected();
 			await new Promise(resolve => setTimeout(resolve, 200));
 			assert.equal(more, 0);

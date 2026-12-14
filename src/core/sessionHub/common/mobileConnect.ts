@@ -112,9 +112,7 @@ export interface IMobileRelayOptions {
 }
 
 export interface IMobileConnectService {
-	readonly _serviceBrand: undefined;
-
-	readonly onDidChangeStatus: Listen<IMobileConnectStatus>;
+	readonly onStatus: Listen<IMobileConnectStatus>;
 
 	getStatus(): Promise<IMobileConnectStatus>;
 	setEnabled(enabled: boolean): Promise<IMobileConnectStatus>;

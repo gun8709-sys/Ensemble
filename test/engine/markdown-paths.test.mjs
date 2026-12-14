@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compiled, parseAgentQuestion } from './helpers.mjs';
 
-const paths = await import(compiled('vs/platform/sessionHub/common/markdownPaths.js'));
-const files = await import(compiled('vs/platform/sessionHub/common/reportFiles.js'));
-const types = await import(compiled('vs/platform/sessionHub/common/attachmentTypes.js'));
+const paths = await import(compiled('sessionHub/common/markdownPaths.js'));
+const files = await import(compiled('sessionHub/common/reportFiles.js'));
+const types = await import(compiled('sessionHub/common/attachmentTypes.js'));
 
 const SPACED_IMAGE = '![분리 후 패키지 수조 화면](C:\\Users\\me\\My Projects\\Game\\Saved\\split_package_aquarium.png)';
 const SPACED_LINK = '[문서](C:\\Users\\me\\My Projects\\Game\\Docs\\PROJECT.md)';

@@ -8,7 +8,7 @@
 // 세션이 일하는 중에 생긴 일감(AI-번호)은 환경 변수에 없고, 끝난 일감에서 풀려난 세션은 기록에 옛 일감이 남아 있어서
 // 앙상블이 적어 두는 지금 일감을 먼저 본다.
 // 커밋·push·p4 submit 과 단계·도우미의 갈라짐과 합쳐짐은 앙상블이 알아서 남기므로 이 스크립트가 필요 없다.
-// 저장 위치는 CODE_OSS_TASK_DIR, 없으면 Windows 에서 %LOCALAPPDATA%\CodeOssTaskHistory 다.
+// 저장 위치는 ENSEMBLE_TASK_DIR, 없으면 Windows 에서 %LOCALAPPDATA%\EnsembleTasks 다.
 // 사건은 events.jsonl 에 한 줄씩 덧붙이며, 앙상블이 파일 변경을 보고 보드와 작업 흐름을 갱신한다.
 
 import { randomUUID } from 'node:crypto';
@@ -73,14 +73,16 @@ function parse(argv) {
 }
 
 function taskDir() {
-	const explicit = process.env.CODE_OSS_TASK_DIR?.trim();
+	const explicit = process.env.ENSEMBLE_TASK_DIR?.trim();
 	if (explicit) {
 		return explicit;
 	}
-	if (process.platform === 'win32') {
-		return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'CodeOssTaskHistory');
-	}
-	return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'code-oss-task-history');
+	const windows = process.platform === 'win32';
+	const base = windows ? process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local') : process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
+	const current = join(base, windows ? 'EnsembleTasks' : 'ensemble-tasks');
+	// 앙상블이 예전 이름 폴더를 아직 새 이름으로 옮기지 않았으면(옮기지 못했으면) 예전 폴더에 남긴다.
+	const legacy = join(base, windows ? 'CodeOssTaskHistory' : 'code-oss-task-history');
+	return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }
 
 /**

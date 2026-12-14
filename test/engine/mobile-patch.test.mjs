@@ -17,7 +17,7 @@ const bundle = await import(new URL('../../mobile/scripts/patch-bundle.mjs', imp
 const { createRelay, deviceKey, hmac, relayId } = await import(new URL('../../mobile/relay/ensemble-relay.mjs', import.meta.url).href);
 const { verifyCode } = await import(new URL('../../mobile/relay/loader.mjs', import.meta.url).href);
 const { signRelay } = await import(new URL('../../mobile/scripts/publish-relay.mjs', import.meta.url).href);
-const { MobileConnectCore, mobileWebInfo } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
+const { MobileConnectCore, mobileWebInfo } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 
 const webRoot = join(repoRoot, 'resources', 'ensemble-mobile');
 const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });

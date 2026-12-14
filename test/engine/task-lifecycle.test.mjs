@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { describe, test } from 'node:test';
 import { compiled, openHub, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
-const flow = await import(compiled('vs/platform/sessionHub/common/taskFlow.js'));
+const flow = await import(compiled('sessionHub/common/taskFlow.js'));
 
 const WORK_STATUS = 'mcp__session-chat__work_status';
 const REQUEST_HELPERS = 'mcp__session-chat__request_helpers';
@@ -607,7 +607,7 @@ describe('일감의 일생 (세션 허브)', () => {
 			await until(async () => (await core.getTaskEvents('AI-1')).length > 0, '일감 생김');
 			const { stdout } = await promisify(execFile)(process.execPath, [
 				join(repoRoot, 'scripts', 'task-event.mjs'), '--kind', 'status', '--summary', '검토 끝', '--status', 'done', '--progress', '100',
-			], { env: { ...process.env, CODE_OSS_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: session.id, ENSEMBLE_ISSUE_KEY: '' } });
+			], { env: { ...process.env, ENSEMBLE_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: session.id, ENSEMBLE_ISSUE_KEY: '' } });
 			const done = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'done'), '스크립트로 완료');
 			assert.deepStrictEqual([stdout.startsWith('기록했습니다: AI-1 status'), done.progress], [true, 100]);
 		} finally {

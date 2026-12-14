@@ -12,7 +12,7 @@
   돌고 있는 Electron 파일이 잠겨 있어서 반쯤 깨진 채로 남습니다. `scripts/guard.mjs` 가 막습니다. 의존성을 바꿔야 하면 사용자에게 알립니다.
 - **`pnpm dev`·`pnpm start` 로 띄우지 않는다.** 실제 앙상블과 같은 자료 폴더를 씁니다. 시험은 `pnpm try` 로 합니다.
 - **`out/` 을 지우거나 손으로 고치지 않는다.** 앙상블을 켤 때 가장 먼저 읽는 코드입니다. 빌드가 필요하면 `pnpm build` 를 씁니다(다 빌드한 뒤 한 번에 바꿔 끼웁니다).
-- 실제 자료 폴더(`%APPDATA%\Ensemble`)와 AI일감 기록(`%LOCALAPPDATA%\CodeOssTaskHistory`)을 손으로 고치지 않는다.
+- 실제 자료 폴더(`%APPDATA%\Ensemble`)와 AI일감 기록(`%LOCALAPPDATA%\EnsembleTasks`)을 손으로 고치지 않는다.
 - `C:\AICompany` 는 읽기만 한다(옛 앙상블). `C:\WorkHub\code-oss` 도 참고용이다.
 
 ## 바꾼 것을 앱에 넣는 법 (끄지 않고)

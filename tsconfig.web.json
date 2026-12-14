@@ -14,9 +14,9 @@
 		"isolatedModules": true,
 		"paths": {
 			"@shared/*": ["./src/shared/*"],
-			"@core/*": ["./src/core/vs/platform/sessionHub/common/*"]
+			"@core/*": ["./src/core/sessionHub/common/*"]
 		},
 		"outDir": "out-tsc/web"
 	},
-	"include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*", "src/core/vs/platform/sessionHub/common/**/*"]
+	"include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*", "src/core/sessionHub/common/**/*"]
 }

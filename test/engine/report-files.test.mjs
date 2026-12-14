@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, openHub, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
-const files = await import(compiled('vs/platform/sessionHub/common/reportFiles.js'));
-const { MobileConnectCore } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
+const files = await import(compiled('sessionHub/common/reportFiles.js'));
+const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 
 describe('보고 글에서 파일 찾기', () => {
 

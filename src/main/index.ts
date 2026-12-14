@@ -15,7 +15,7 @@ import { existsSync, promises as fsPromises } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { choosePatch, confirmPatch, markBad, markTrying, preloadHash, readPatchDir, readPatchState, shellHash } from '../core/vs/platform/sessionHub/node/pcPatch';
+import { choosePatch, confirmPatch, markBad, markTrying, preloadHash, readPatchDir, readPatchState, shellHash } from '../core/sessionHub/node/pcPatch';
 import type { EngineRequest } from '../shared/protocol';
 import { appIcon, trayIcon } from './appIcon';
 import { AUTOSTART_ARG, launchedAtLogin, readPrefs, setAutoStart, startupSettings, writePrefs } from './startup';

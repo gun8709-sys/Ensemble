@@ -96,7 +96,7 @@ function launch() {
 	const env = {
 		...process.env,
 		ENSEMBLE_PROFILE: profileDir,
-		CODE_OSS_TASK_DIR: taskDir,
+		ENSEMBLE_TASK_DIR: taskDir,
 		ENSEMBLE_NO_BUS: '1',
 		ENSEMBLE_NO_UPDATE: '1',
 		ENSEMBLE_NO_PATCH: '1',

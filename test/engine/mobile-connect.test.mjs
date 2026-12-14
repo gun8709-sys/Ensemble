@@ -17,10 +17,10 @@ import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { compiled, delay, openHub, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
-const { MobileConnectCore, mobileWebInfo, acceptedEncoding } = await import(compiled('vs/platform/sessionHub/node/mobileConnectService.js'));
-const { createSelfSignedCertificate, certificateFingerprint, loadOrCreateCertificate } = await import(compiled('vs/platform/sessionHub/node/mobileCertificate.js'));
-const relayClient = await import(compiled('vs/platform/sessionHub/node/mobileRelayClient.js'));
-const { encodeQr } = await import(compiled('vs/platform/sessionHub/common/qrCode.js'));
+const { MobileConnectCore, mobileWebInfo, acceptedEncoding } = await import(compiled('sessionHub/node/mobileConnectService.js'));
+const { createSelfSignedCertificate, certificateFingerprint, loadOrCreateCertificate } = await import(compiled('sessionHub/node/mobileCertificate.js'));
+const relayClient = await import(compiled('sessionHub/node/mobileRelayClient.js'));
+const { encodeQr } = await import(compiled('sessionHub/common/qrCode.js'));
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 

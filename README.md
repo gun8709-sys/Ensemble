@@ -53,7 +53,7 @@ pnpm test       # 엔진 시험 (src/core 를 .test-out 으로 옮긴 뒤 node -
 | 환경 변수 | 뜻 |
 | --- | --- |
 | `ENSEMBLE_PROFILE` | 자료 폴더 (기본 `%APPDATA%\Ensemble`) |
-| `CODE_OSS_TASK_DIR` | AI일감 기록 폴더 (기본 `%LOCALAPPDATA%\CodeOssTaskHistory`) |
+| `ENSEMBLE_TASK_DIR` | AI일감 기록 폴더 (기본 `%LOCALAPPDATA%\EnsembleTasks`, 예전 `CodeOssTaskHistory` 는 처음 켤 때 옮김) |
 | `ENSEMBLE_NO_BUS=1` | 세션 버스에 스스로 붙지 않음 |
 | `ENSEMBLE_NO_THROTTLE=1` | 창이 가려져도 움직임을 멈추지 않음 (화면 찍기) |
 | `ENSEMBLE_HUB_ROOT` | `session-chat-mcp`, `build-env` 가 있는 폴더 (기본: 이 폴더의 상위) |
@@ -91,7 +91,7 @@ pnpm mobile:apk              # 앱 자체를 빌드한다 (.build/mobile/Ensembl
 - 패치 서명 키는 `~/.ensemble/keys/mobile-patch.pem`, NAS 접속 정보는 `~/.ensemble/nas.json` 에 있습니다. 둘 다 이 폴더에 두지 않습니다.
 - 앱 서명 키는 옛 앱과 같은 키(`~/.aicompany/android`)여야 덮어 설치됩니다. Android 도구는 `ENSEMBLE_ANDROID_TOOLS` 또는 `C:\AICompany\.cache\android` 를 읽기만 합니다.
 - 옛 앙상블(AICompany)의 `publish-nas.mjs` 를 다시 돌리면 새 중계가 덮여 화면 패치 통로(PPAT)가 사라집니다.
-- 휴대폰 짝 맺기 정보는 앱 자료 폴더(`%APPDATA%\Ensemble\sessionHub\mobile`)에 있습니다. code-oss 판에서 맺은 짝은 이어지지 않으니 휴대폰에서 QR 을 한 번 다시 찍습니다.
+- 휴대폰 짝 맺기 정보는 앱 자료 폴더(`%APPDATA%\Ensemble\sessionHub\mobile`)에 있습니다.
 
 ## PC 앱 패치
 
@@ -104,7 +104,7 @@ pnpm pc:patch publish                # 앱을 빌드해 NAS updates/pc 에 올�
 pnpm pc:patch publish --min-base 3.1.0   # Electron·node_modules 가 바뀌어 설치 3.1.0 이상에서만 쓸 패치
 ```
 
-- 패치에는 `out/`, `resources/ensemble-mobile`, `scripts/task-event.mjs` 가 들고, `~/.ensemble/keys/pc-patch.pem` 로 서명합니다. 공개키는 `src/core/vs/platform/sessionHub/node/pcPatch.ts` 에 있습니다.
+- 패치에는 `out/`, `resources/ensemble-mobile`, `scripts/task-event.mjs` 가 들고, `~/.ensemble/keys/pc-patch.pem` 로 서명합니다. 공개키는 `src/core/sessionHub/node/pcPatch.ts` 에 있습니다.
 - 엔진이 NAS 중계가 켜져 있을 때 1분 뒤, 그 뒤로 6시간마다 확인합니다(설정 → 앙상블 업데이트에서 바로 확인도 됩니다). 받은 패치는 `<자료 폴더>/patches/<빌드 번호>/` 에 풀어 둡니다.
 - 다시 시작하면 메인 프로세스가 설치된 코드보다 새, 서명·지문이 맞는 패치를 골라 그 코드로 뜹니다. 새 패치로 창이 뜨지 못하면 다음 시작 때 그 패치를 빼고 이전 코드로 뜹니다.
 - 빌드 번호는 빌드한 시각입니다(`electron.vite.config.ts` 의 `__ENSEMBLE_BUILD__`). 개발 실행(`pnpm dev`)과 `ENSEMBLE_NO_PATCH=1` 은 패치를 쓰지 않고, `ENSEMBLE_NO_UPDATE=1` 은 저절로 확인하지 않습니다.

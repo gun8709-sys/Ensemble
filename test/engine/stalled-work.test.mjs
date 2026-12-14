@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compiled, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
-const providers = await import(compiled('vs/platform/sessionHub/node/providerStatus.js'));
+const providers = await import(compiled('sessionHub/node/providerStatus.js'));
 
 const WORK_STATUS = 'mcp__session-chat__work_status';
 const REQUEST_HELPERS = 'mcp__session-chat__request_helpers';
@@ -152,7 +152,7 @@ describe('멈춘 일 이어 하기', () => {
 			await untilSettled(hub.core, failed.session.id);
 			assert.equal((await sessionOf(hub, failed.session.id)).stalled, true);
 			const pushed = [];
-			const listener = hub.core.onDidChangeSnapshot(snapshot => pushed.push(snapshot.sessions.find(session => session.id === failed.session.id)?.stalled));
+			const listener = hub.core.onSnapshot(snapshot => pushed.push(snapshot.sessions.find(session => session.id === failed.session.id)?.stalled));
 			await hub.core.setTaskStatus((await sessionOf(hub, failed.session.id)).issueKey, 'done');
 			await until(() => pushed.length && pushed.at(-1) === undefined, '완료한 일감의 세션은 멈춤이 아님을 알림');
 			listener();

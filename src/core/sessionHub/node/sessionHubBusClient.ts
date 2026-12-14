@@ -1,10 +1,10 @@
-import { Listen, Signal, Teardown } from '../common/signal.js';
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import { connect, Socket } from 'net';
 import { homedir, userInfo } from 'os';
 import { join, resolve } from 'path';
+import { Listen, Signal, Teardown } from '../common/signal.js';
 
 const isWindows = process.platform === 'win32';
 
@@ -65,13 +65,13 @@ export class SessionHubBusClient {
 	private readonly teardown = new Teardown();
 
 	private readonly messageSignal = this.teardown.hold(new Signal<IBusMessage>());
-	readonly onDidReceiveMessage: Listen<IBusMessage> = this.messageSignal.listen;
+	readonly onMessage: Listen<IBusMessage> = this.messageSignal.listen;
 
 	private readonly sessionsSignal = this.teardown.hold(new Signal<IBusSessionInfo[]>());
-	readonly onDidChangeSessions: Listen<IBusSessionInfo[]> = this.sessionsSignal.listen;
+	readonly onSessions: Listen<IBusSessionInfo[]> = this.sessionsSignal.listen;
 
 	private readonly closeSignal = this.teardown.hold(new Signal<void>());
-	readonly onDidClose: Listen<void> = this.closeSignal.listen;
+	readonly onClose: Listen<void> = this.closeSignal.listen;
 
 	private socket: Socket | undefined;
 	private nextId = 1;

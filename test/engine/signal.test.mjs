@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compiled } from './helpers.mjs';
 
-const { Signal, DelayedTask, Teardown } = await import(compiled('vs/platform/sessionHub/common/signal.js'));
+const { Signal, DelayedTask, Teardown } = await import(compiled('sessionHub/common/signal.js'));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('엔진 도구', () => {
@@ -46,6 +46,18 @@ describe('엔진 도구', () => {
 		stopB = signal.listen(() => got.push('b'));
 		signal.send();
 		assert.deepEqual(got, ['a', 'b']);
+	});
+
+	test('Signal: 같은 함수를 두 번 들으면 두 번 받고, 그만 듣기는 하나씩 뺀다', () => {
+		const signal = new Signal();
+		let count = 0;
+		const listener = () => count++;
+		const first = signal.listen(listener);
+		signal.listen(listener);
+		signal.send();
+		first();
+		signal.send();
+		assert.equal(count, 3);
 	});
 
 	test('DelayedTask: 다시 부르면 처음부터 세고, runNow 는 기다리던 일만 바로 한다', async () => {
