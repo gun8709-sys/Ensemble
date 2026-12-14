@@ -1,14 +1,9 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as fs from 'fs';
 import * as os from 'os';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { join } from '../../../base/common/path.js';
+import { join } from 'path';
 import { IProviderLimits, IProviderStatus, IUsageWindow, SessionKind } from '../common/sessionHub.js';
 import { writeFileDurable } from './durableFiles.js';
 import { askCliServer, resolveCommand, runCliOnce } from './sessionHubAgentProcess.js';
@@ -166,17 +161,9 @@ export function claudeConfigDir(): string {
 }
 
 /**
- * Claude Code 가 저장해 둔 로그인 토큰. 없거나 곧 만료되면 undefined.
- * 토큰을 새로 받는 일은 하지 않는다 (Claude Code 가 쓰는 토큰을 앙상블이 바꾸지 않게). 세션이 일하면 Claude Code 가 새로 받는다.
- */
-export function readClaudeAccessToken(configDir = claudeConfigDir(), now = Date.now()): string | undefined {
-	const credential = readClaudeCredential(configDir, now);
-	return credential && !credential.expired ? credential.token : undefined;
-}
-
-/**
  * Claude Code 로그인 저장 파일의 토큰과 만료 여부. 파일이나 claudeAiOauth 가 없으면 undefined —
  * 맥(키체인에 둔다)이나 API 키로 로그인한 경우라 직접 묻지 못하는 환경이다 (만료와 다르다).
+ * 토큰을 새로 받는 일은 하지 않는다 (Claude Code 가 쓰는 토큰을 앙상블이 바꾸지 않게). 세션이 일하면 Claude Code 가 새로 받는다.
  */
 function readClaudeCredential(configDir: string, now: number): { token: string; expired: boolean } | undefined {
 	try {
@@ -194,7 +181,7 @@ function readClaudeCredential(configDir: string, now: number): { token: string; 
 }
 
 /** 직접 물은 결과: 새 값, 또는 사용자에게 보일 못 받은 까닭. */
-export interface IUsageAnswer {
+interface IUsageAnswer {
 	readonly limits?: IProviderLimits;
 	readonly error?: string;
 }
@@ -322,7 +309,7 @@ function* codexDayDirs(): Generator<string> {
 }
 
 /** 최근에 고친 Codex 기록 파일들 (최근 것부터, 많아야 limit 개). */
-export function listCodexRollouts(limit = 40): string[] {
+function listCodexRollouts(limit = 40): string[] {
 	const files: { path: string; mtime: number }[] = [];
 	for (const dir of codexDayDirs()) {
 		for (const name of listDesc(dir)) {
@@ -357,7 +344,7 @@ export function findCodexRollout(threadId?: string): string | undefined {
 }
 
 /** 남은 사용량을 알려 준 가장 최근 token_count. 짧은 대화는 없을 수 있어 최근 기록부터 거슬러 찾는다. */
-export function latestCodexTokenCount(): { rateLimits?: Json; info?: Json; at: number } | undefined {
+function latestCodexTokenCount(): { rateLimits?: Json; info?: Json; at: number } | undefined {
 	let best: { rateLimits?: Json; info?: Json; at: number } | undefined;
 	for (const path of listCodexRollouts(40)) {
 		const token = readCodexTokenCount(path);

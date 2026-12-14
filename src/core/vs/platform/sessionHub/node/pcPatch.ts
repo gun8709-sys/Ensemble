@@ -96,7 +96,7 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /** 폴더 안의 파일 (상대 경로, '/' 로 잇는다). 맨 위의 pc.json 은 뺀다. */
-export function treeFiles(root: string): string[] {
+function treeFiles(root: string): string[] {
 	const names: string[] = [];
 	const walk = (relative: string) => {
 		for (const entry of fs.readdirSync(relative ? join(root, relative) : root, { withFileTypes: true })) {

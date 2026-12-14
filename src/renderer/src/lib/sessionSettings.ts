@@ -1,15 +1,10 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 세션 설정(모델·생각 깊이·권한·자동 압축) 바꾸기. 언제 적용되는지 알려 준다.
 
 import type { ISessionHubSession, IUpdateSessionOptions, SessionSetting } from '@core/sessionHub';
 import { hub } from './engine';
 import { toast } from './store';
 
-export const SETTING_LABEL: Record<SessionSetting, string> = {
+const SETTING_LABEL: Record<SessionSetting, string> = {
 	model: '모델', effort: '생각 깊이', permissionMode: '권한', autoCompact: '자동 압축',
 };
 

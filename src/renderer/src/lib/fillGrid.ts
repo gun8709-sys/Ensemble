@@ -4,11 +4,11 @@ import { RefObject, useLayoutEffect, useState } from 'react';
 
 /** 읽기 좋은 최소 카드 크기(px). 이보다 작아지면 크기를 줄이지 않고 아래로 넘긴다. */
 export const CARD_MIN_WIDTH = 300;
-export const CARD_MIN_HEIGHT = 200;
+const CARD_MIN_HEIGHT = 200;
 /** 카드 가로세로 비의 목표. 이 비에 가까운 배치를 고른다(너무 길쭉하거나 납작하지 않게). */
 const TARGET_RATIO = 1.45;
 
-export interface IFillGrid {
+interface IFillGrid {
 	/** 열 수. undefined 면 넓이에 맞춰 알아서(넘치는 경우). */
 	readonly columns: number | undefined;
 	/** 줄 높이(px). 카드 내용이 더 길면 그만큼 늘어난다. */
@@ -19,7 +19,7 @@ export interface IFillGrid {
  * 빈 자리(width × height)에 묶음별 카드 수(counts)를 놓을 열 수와 줄 높이를 고른다.
  * 모든 묶음은 같은 열 수를 쓴다. 최소 크기를 지키며 다 들어가는 배치가 없으면 columns 는 undefined.
  */
-export function planFillGrid(width: number, height: number, counts: readonly number[], gap: number): IFillGrid {
+function planFillGrid(width: number, height: number, counts: readonly number[], gap: number): IFillGrid {
 	const total = counts.reduce((sum, count) => sum + count, 0);
 	if (!total || width <= 0 || height <= 0) {
 		return { columns: undefined, rowHeight: CARD_MIN_HEIGHT };

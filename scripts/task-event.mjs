@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // AI일감 작업 기록에 사건 하나를 남긴다. 세션(에이전트)이 직접 부르거나 사람이 터미널에서 쓴다.
 //
 //   node scripts/task-event.mjs --kind commit --summary "로그인 검증 수정" --repo app --cl 4f2a1c9 --status doing

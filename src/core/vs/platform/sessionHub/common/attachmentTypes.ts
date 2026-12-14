@@ -1,15 +1,10 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 첨부의 종류. 보낸 쪽(휴대폰·붙여넣기)이 적은 mimeType 을 믿지 않고, 그림이면 내용의 첫 바이트로 가린다.
 // Claude 는 PNG·JPEG·GIF·WebP 그림만 받으므로, 그 밖의 "image/…"(BMP·SVG·HEIC 등)를 그림으로 보내면 차례가 통째로 실패한다.
 // 그런 것은 일반 파일(application/octet-stream)로 바꿔 경로만 알린다.
 
 /** 에이전트에게 그림으로 보낼 수 있는 종류. */
-export const AGENT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
-export type AgentImageType = typeof AGENT_IMAGE_TYPES[number];
+const AGENT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+type AgentImageType = typeof AGENT_IMAGE_TYPES[number];
 
 const GENERIC_FILE = 'application/octet-stream';
 
@@ -41,7 +36,7 @@ export function sniffImageType(data: string): AgentImageType | undefined {
 }
 
 /** 경로의 확장자로 본 그림 종류. 에이전트가 받는 그림이 아니면 undefined. */
-export function imageTypeOfPath(path: string): AgentImageType | undefined {
+function imageTypeOfPath(path: string): AgentImageType | undefined {
 	const ext = /\.([A-Za-z0-9]+)$/.exec(path)?.[1]?.toLowerCase();
 	switch (ext) {
 		case 'png': return 'image/png';

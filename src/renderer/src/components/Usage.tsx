@@ -79,7 +79,7 @@ export function useUsageRefreshing(): boolean {
 }
 
 /** 사용량 새로고침 단추. */
-export function UsageRefreshButton({ placement }: { placement?: 'top' | 'bottom' }) {
+function UsageRefreshButton({ placement }: { placement?: 'top' | 'bottom' }) {
 	const busy = useUsageRefreshing();
 	return (
 		<IconButton icon={RefreshCw} label={busy ? 'AI 사용량을 받는 중…' : 'AI 사용량 지금 새로 받기 (Claude·Codex 에 직접 물어봄)'} placement={placement} aria-busy={busy}
@@ -317,7 +317,7 @@ export function LoginGuideDialog() {
 
 // ---- 컨텍스트 ----
 
-export function contextPercent(session: Pick<ISessionHubSession, 'usage'>): number | undefined {
+function contextPercent(session: Pick<ISessionHubSession, 'usage'>): number | undefined {
 	const usage = session.usage;
 	if (!usage?.contextTokens || !usage.contextWindow) {
 		return undefined;
@@ -344,7 +344,7 @@ function Row({ label, value, hint }: { label: string; value: React.ReactNode; hi
 }
 
 /** 컨텍스트 자세히. Claude 와 Codex 는 알려 주는 값이 달라 따로 보인다. */
-export function ContextDetail({ session }: { session: ISessionHubSession }) {
+function ContextDetail({ session }: { session: ISessionHubSession }) {
 	const usage = session.usage;
 	const percent = contextPercent(session);
 	const codex = session.kind === 'codex';

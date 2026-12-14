@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 마크다운 글 속 링크·이미지가 가리키는 PC 파일 경로.
 // 에이전트는 `![화면](C:\Users\me\My Projects\a.png)` 처럼 공백이 든 절대 경로를 꺾쇠 없이 자주 쓴다.
 // CommonMark 는 이런 대상을 링크로 읽지 못하므로(공백에서 끝난다) 관리창·보고·질문 카드가 같은 규칙으로 읽는다.
@@ -14,7 +9,7 @@
 // 로컬 경로의 %XX 는 풀어 읽는다 (C:/a%20b.png → C:/a b.png, file:///C:/a%20b.png → C:/a b.png).
 
 /** 글 속 마크다운 링크·이미지 하나. */
-export interface IMarkdownLink {
+interface IMarkdownLink {
 	/** `!`(이미지) 또는 `[` 의 위치 */
 	readonly start: number;
 	/** 닫는 `)` 바로 뒤 */

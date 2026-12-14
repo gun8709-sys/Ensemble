@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { ISessionWork } from './sessionWork.js';
 
 // 관리창의 "알아서 맡기기"와 세션 운영 규칙.
@@ -21,7 +16,7 @@ import { ISessionWork } from './sessionWork.js';
 
 export type DispatchRoute = 'continue' | 'idle' | 'new';
 /** 지시를 받을 AI. 세션 허브의 SessionKind 값과 같다. */
-export type DispatchKind = 'claude' | 'codex';
+type DispatchKind = 'claude' | 'codex';
 
 /** 지시를 받을 후보. 세션 허브의 세션에서 필요한 것만 추린다. */
 export interface IDispatchCandidate {
@@ -66,7 +61,7 @@ export interface IHelperTask {
 }
 
 /** 도우미로 쓸 수 있는지 볼 세션. */
-export interface IHelperCandidate {
+interface IHelperCandidate {
 	readonly id: string;
 	readonly kind: string;
 	readonly cwd: string;
@@ -85,7 +80,7 @@ export interface IHelperCandidate {
 	readonly lastActivityAt: number;
 }
 
-export interface IHelperRequest {
+interface IHelperRequest {
 	readonly tasks: readonly IHelperTask[];
 	readonly reason?: string;
 }
@@ -169,7 +164,7 @@ function stripEnd(word: string, suffixes: readonly string[]): string {
 }
 
 /** 지시를 비교할 낱말로 나눈다. 조사·명령형 어미·흔한 말은 뺀다. */
-export function dispatchTerms(text: string): string[] {
+function dispatchTerms(text: string): string[] {
 	const terms = new Set<string>();
 	// 경로와 웹 주소의 폴더 이름(users, appdata 등)은 일의 내용이 아니다.
 	const plain = text.replace(/https?:\/\/\S+|(?:[A-Za-z]:)?(?:[\\/][^\s\\/]+){2,}[\\/]?/g, ' ');
@@ -354,7 +349,7 @@ export interface IFolderSettings {
 	readonly rules: readonly IFolderRule[];
 }
 
-export const MAX_FOLDER_RULES = 50;
+const MAX_FOLDER_RULES = 50;
 
 /** 주제 낱말 목록 (쉼표·줄바꿈으로 나눔, 앞뒤 빈칸 없이, 빈 것 빼고). */
 export function topicWords(topic: string): string[] {
@@ -470,7 +465,7 @@ export function isHelperRequestTool(name: string): boolean {
 }
 
 /** 도우미 이름을 다듬는다. session-chat MCP 서버도 같은 규칙으로 다듬어, 요청과 응답을 이름으로 맞춘다. */
-export function helperTitle(title: unknown): string {
+function helperTitle(title: unknown): string {
 	return typeof title === 'string' ? title.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
 }
 
@@ -579,13 +574,13 @@ export function modelDisplayName(model: string | undefined): string | undefined 
 // 그 AI 가 받지 않는 값(Codex 에 opus 등)은 버린다.
 
 /** 설정을 고를 목록 (공급자 선택지에서 필요한 것만). */
-export interface ISettingChoices {
+interface ISettingChoices {
 	readonly models: readonly { readonly id: string; readonly label: string; readonly disabled?: boolean }[];
 	readonly efforts: readonly { readonly id: string }[];
 	readonly permissionModes: readonly { readonly id: string; readonly label: string }[];
 }
 
-export interface IRequestedSettings {
+interface IRequestedSettings {
 	readonly model?: string;
 	readonly effort?: string;
 	readonly permissionMode?: string;

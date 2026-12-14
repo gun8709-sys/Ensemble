@@ -21,7 +21,7 @@ const TONES: Record<Tone, string> = {
 	warn: 'text-warn hover:bg-warn-soft',
 };
 
-export interface IIconButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
+interface IIconButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
 	icon: LucideIcon;
 	/** 마우스를 올리거나 길게 누르면 보이는 설명. */
 	label: ReactNode;
@@ -168,7 +168,7 @@ function KindLogo({ kind, size, color }: { kind: string; size: number; color: st
 	);
 }
 
-export const KIND_LABEL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+const KIND_LABEL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 
 /** AI 종류 표시 (Claude 는 주황 Claude 아이콘, Codex 는 검은(어두운 모드는 흰) OpenAI 로고). */
 export function KindGlyph({ kind, size = 14, withLabel }: { kind: SessionKind | string; size?: number; withLabel?: boolean }) {

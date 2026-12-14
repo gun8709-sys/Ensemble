@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // Claude·Codex CLI 자동 업데이트의 조건.
 //
 // 앙상블이 띄우는 Claude 는 스스로 올리지 않게 하고(DISABLE_AUTOUPDATER), 언제 올릴지는 앙상블이 정한다.
@@ -39,7 +34,7 @@ function slotOf(now: number, hour: number): number {
 	return date.getTime();
 }
 
-export interface ICliUpdateDue {
+interface ICliUpdateDue {
 	readonly due: boolean;
 	/** 아직 올리지 않는 까닭 (화면에 보인다). */
 	readonly waiting?: string;

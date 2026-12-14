@@ -13,7 +13,7 @@ import { toast } from '../lib/store';
 import { IconButton } from './ui';
 
 /** PC 경로의 파일 첨부. 에이전트가 그림으로 받는 PNG·JPEG·GIF·WebP 만 그림으로 적고 나머지는 일반 파일이다. */
-export function attachmentFromPath(path: string): ISessionAttachment {
+function attachmentFromPath(path: string): ISessionAttachment {
 	return { name: basename(path), mimeType: trustedMimeType({ path }), path };
 }
 

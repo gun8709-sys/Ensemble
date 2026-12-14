@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 관리창이 보여 주는 "지금 하는 일".
 // 도구 호출(파일 읽기, 명령 실행)이 아니라 작업 단위로 보이게, 아래 순서로 정한다.
 //   1. 에이전트가 work_status 도구로 알린 작업과 단계 (받은 지시보다 새것일 때)
@@ -37,7 +32,7 @@ export interface ISessionWork {
 }
 
 /** 화면에 보일 모양으로 정리한 작업. */
-export interface IWorkView {
+interface IWorkView {
 	/** 카드에 크게 보일 지금 하는 일. 비어 있으면 아직 맡은 일이 없다. */
 	readonly title: string;
 	/** reported: 에이전트가 알림. instruction: 받은 지시. none: 맡은 일 없음. */

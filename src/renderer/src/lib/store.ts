@@ -8,13 +8,13 @@ import type {
 } from '@core/sessionHub';
 import { hub, mobile, native, transport, updater } from './engine';
 
-export interface IToast {
+interface IToast {
 	readonly id: number;
 	readonly kind: 'info' | 'ok' | 'error';
 	readonly text: string;
 }
 
-export interface IAppState {
+interface IAppState {
 	readonly ready: boolean;
 	readonly snapshot: ISessionHubSnapshot | undefined;
 	readonly providers: readonly IProviderStatus[];

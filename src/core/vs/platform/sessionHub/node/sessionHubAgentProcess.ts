@@ -1,18 +1,14 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { basename, delimiter, dirname, join } from '../../../base/common/path.js';
-import { isWindows } from '../../../base/common/platform.js';
+import { basename, delimiter, dirname, join } from 'path';
 import { IProviderLimits, ISessionAttachment, ISessionUsage, SessionKind } from '../common/sessionHub.js';
 import { isWorkStatusTool, IWorkStep, parseCodexTodos, parseWorkStatus } from '../common/sessionWork.js';
 import { claudeLimits, codexContext, codexLimits, findCodexRollout, readCodexTokenCount } from './providerStatus.js';
+
+const isWindows = process.platform === 'win32';
 
 // 에이전트 CLI(Claude, Codex)를 자식 프로세스로 돌리고, 출력 스트림을 공통 사건으로 바꾼다.
 
@@ -60,7 +56,7 @@ export interface IAgentProcess {
 	dispose(): void;
 }
 
-export interface IAgentProcessOptions {
+interface IAgentProcessOptions {
 	readonly kind: SessionKind;
 	readonly sessionId: string;
 	readonly name: string;
@@ -354,7 +350,7 @@ function oneLine(text: string, max = 140): string {
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** 도구 호출을 한 줄로 요약한다. */
-export function describeTool(name: string, input: Json | undefined): string {
+function describeTool(name: string, input: Json | undefined): string {
 	if (!input) {
 		return name;
 	}
@@ -395,7 +391,7 @@ function autoCompactSettings(window: number | undefined): Json {
 	return { autoCompactEnabled: true, autoCompactWindow: window ?? null };
 }
 
-export class ClaudeAgentProcess extends Disposable implements IAgentProcess {
+class ClaudeAgentProcess extends Disposable implements IAgentProcess {
 
 	private readonly _onEvent = this._register(new Emitter<AgentEvent>());
 	readonly onEvent = this._onEvent.event;
@@ -1203,7 +1199,7 @@ const QUICK_TIMEOUT_MS = 90_000;
 /** 즉시 답 끝 줄에 이 표시가 있으면 하던 일에도 전한다. */
 export const QUICK_FORWARD_MARK = '[[하던 일에 전달]]';
 
-export interface IQuickAnswerOptions {
+interface IQuickAnswerOptions {
 	readonly kind: SessionKind;
 	readonly cwd: string;
 	readonly model: string | undefined;

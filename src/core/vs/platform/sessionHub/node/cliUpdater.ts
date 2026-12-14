@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // Claude·Codex CLI 를 조건(common/cliUpdate)에 맞춰 올린다.
 //   Claude: `claude update` (설치 방식에 맞춰 CLI 가 스스로 올린다). 앙상블이 띄우는 Claude 는 DISABLE_AUTOUPDATER 로 스스로 올리지 않는다.
 //   Codex: npm 의 최신 버전과 비교해 새것이면 `npm install -g @openai/codex@latest`.
@@ -14,7 +9,7 @@ import { resolveCommand, runCliOnce } from './sessionHubAgentProcess.js';
 
 type CliRun = (command: string, args: readonly string[], timeoutMs: number, env?: Readonly<Record<string, string | undefined>>) => Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>;
 
-export interface ICliUpdaterOptions {
+interface ICliUpdaterOptions {
 	readonly log: (message: string) => void;
 	/** 그 AI 로 일하는 세션이 있는가. */
 	readonly busy: (kind: SessionKind) => boolean;

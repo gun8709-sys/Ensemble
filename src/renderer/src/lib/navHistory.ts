@@ -11,7 +11,7 @@ export interface INavHistory<T> {
 	readonly forward: readonly T[];
 }
 
-export type Same<T> = (a: T, b: T) => boolean;
+type Same<T> = (a: T, b: T) => boolean;
 
 /** 새 곳으로 간다. 지금 있는 곳과 같으면 기록을 늘리지 않고, 다르면 앞으로 기록을 지운다. */
 export function pushRoute<T>(history: INavHistory<T>, next: T, same: Same<T>): INavHistory<T> {

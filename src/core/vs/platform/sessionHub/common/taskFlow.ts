@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { ITaskEvent, TaskActor, TaskStatus } from './sessionHub.js';
 import { IWorkStep } from './sessionWork.js';
 
@@ -104,13 +99,13 @@ export function taskProgress(events: readonly ITaskEvent[], status: TaskStatus):
 // ---- 지금 작업 세션 ----
 
 /** 일감을 눌러 옮겨 갈 세션. working 은 그 세션이 지금 이 일감을 들고 있는지 (아니면 마지막으로 일하고 쉬는 중). */
-export interface ITaskWorkSession {
+interface ITaskWorkSession {
 	readonly id: string;
 	readonly working: boolean;
 }
 
 /** taskWorkSession 이 보는 세션 값 (ISessionHubSession 의 일부). */
-export interface ITaskWorkCandidate {
+interface ITaskWorkCandidate {
 	readonly issueKey?: string | undefined;
 	readonly hidden?: boolean;
 	readonly helperOf?: string;
@@ -164,7 +159,7 @@ export function taskEventActor(event: ITaskEvent): TaskActor {
 
 // ---- 저장소에 올린 변경 ----
 
-export interface ITaskDelivery {
+interface ITaskDelivery {
 	readonly kind: 'commit' | 'push';
 	readonly vcs: 'git' | 'p4';
 	/** 커밋 해시 또는 변경 목록 번호. git push 로 새 가지만 올렸으면 가지 이름. */
@@ -221,7 +216,7 @@ export function findDeliveries(command: string, output: string): ITaskDelivery[]
 
 // ---- 일감 요약 ----
 
-export interface ITaskSummary extends ITaskEffort {
+interface ITaskSummary extends ITaskEffort {
 	readonly purpose?: string;
 	readonly createdAt: number;
 	readonly closedAt?: number;
@@ -277,7 +272,7 @@ export interface ITaskWorkUnit {
 	readonly open: boolean;
 }
 
-export interface ITaskEffort {
+interface ITaskEffort {
 	/** 누군가 이 일감을 하고 있던 시간. 작업이 겹친 시간은 한 번만 센다. */
 	readonly workMs: number;
 	/** 에이전트마다 일한 시간을 더한 값. */
@@ -286,7 +281,7 @@ export interface ITaskEffort {
 	readonly agentCount: number;
 }
 
-export interface ITaskWork {
+interface ITaskWork {
 	readonly units: readonly ITaskWorkUnit[];
 	/** 단계 끝(step) 사건 → 그 단계에 걸린 시간 (같은 작업의 앞 사건부터). */
 	readonly stepMs: ReadonlyMap<string, number>;
@@ -428,9 +423,9 @@ function containsWork(draft: IWorkDraft, target: IWorkDraft): boolean {
 // ---- 흐름 그래프 ----
 
 /** 세션 없이 남은 사건만 있을 때의 줄기. */
-export const TASK_TRUNK_LANE = '__task__';
+const TASK_TRUNK_LANE = '__task__';
 
-export interface ITaskFlowNode {
+interface ITaskFlowNode {
 	readonly event: ITaskEvent;
 	readonly lane: string;
 	readonly row: number;
@@ -439,15 +434,15 @@ export interface ITaskFlowNode {
 }
 
 /** next: 같은 세션의 다음 사건, fork: 도우미로 갈라짐, join: 도우미 결과가 합쳐짐, handoff: 인계, message: 세션 사이 메시지. */
-export type TaskFlowEdgeKind = 'next' | 'fork' | 'join' | 'handoff' | 'message';
+type TaskFlowEdgeKind = 'next' | 'fork' | 'join' | 'handoff' | 'message';
 
-export interface ITaskFlowEdge {
+interface ITaskFlowEdge {
 	readonly from: string;
 	readonly to: string;
 	readonly kind: TaskFlowEdgeKind;
 }
 
-export interface ITaskFlowLane {
+interface ITaskFlowLane {
 	readonly id: string;
 	readonly name: string | undefined;
 	readonly column: number;
@@ -456,7 +451,7 @@ export interface ITaskFlowLane {
 	readonly lastRow: number;
 }
 
-export interface ITaskFlowLayout {
+interface ITaskFlowLayout {
 	readonly nodes: readonly ITaskFlowNode[];
 	readonly edges: readonly ITaskFlowEdge[];
 	readonly lanes: readonly ITaskFlowLane[];

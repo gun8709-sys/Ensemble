@@ -1,10 +1,5 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as fs from 'fs';
-import { dirname } from '../../../base/common/path.js';
+import { dirname } from 'path';
 
 // 앱이 꺼지거나 전기가 나가도 저장한 내용이 남게 쓰는 방법.
 // - 통째로 바꾸는 파일은 임시 파일에 쓰고 디스크에 내린(fsync) 뒤 이름을 바꾼다. 도중에 꺼져도 옛 내용이나 새 내용 가운데 하나는 온전히 남는다.

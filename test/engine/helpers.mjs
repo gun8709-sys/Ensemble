@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 세션 업무 화면 시험의 공통 도구.
 // 시험은 src/core 를 JS 로 옮긴 결과물(.test-out)을 쓴다. pnpm test 가 먼저 옮긴다.
 // 실제 Claude·Codex CLI 는 띄우지 않는다. 에이전트 프로세스는 아래 모의 객체로 바꿔 끼운다.

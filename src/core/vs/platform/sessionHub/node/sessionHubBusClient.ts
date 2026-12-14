@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
@@ -10,8 +5,9 @@ import { connect, Socket } from 'net';
 import { homedir, userInfo } from 'os';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { join, resolve } from '../../../base/common/path.js';
-import { isWindows } from '../../../base/common/platform.js';
+import { join, resolve } from 'path';
+
+const isWindows = process.platform === 'win32';
 
 // 세션 버스(session-chat-mcp/bus-daemon.mjs) 클라이언트.
 // 전송 규약은 session-chat-mcp/transport.mjs 와 같다: 로컬 파이프 위에 한 줄당 JSON 하나.
@@ -51,7 +47,7 @@ export function resolveBusStateDir(env: NodeJS.ProcessEnv = process.env): string
 	return join(env['XDG_STATE_HOME'] || join(homedir(), '.local', 'state'), 'session-chat');
 }
 
-export function resolveBusEndpoint(stateDir: string): string {
+function resolveBusEndpoint(stateDir: string): string {
 	if (isWindows) {
 		const key = createHash('sha1').update(`${userInfo().username}|${resolve(stateDir).toLowerCase()}`).digest('hex').slice(0, 16);
 		return `\\\\.\\pipe\\session-chat-${key}`;

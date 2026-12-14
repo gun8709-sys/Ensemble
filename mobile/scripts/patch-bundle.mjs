@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 휴대폰 화면 패치 묶음을 만들고 서명한다.
 //
 // 휴대폰 앱(안드로이드 껍데기)은 화면을 웹으로 그린다. 화면 파일(resources/ensemble-mobile)을 zip 하나로 묶어

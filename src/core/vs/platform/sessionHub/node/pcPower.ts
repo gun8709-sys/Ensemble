@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as cp from 'child_process';
 
 // 휴대폰에서 이 PC 를 끄거나 절전·다시 켜기(재부팅). Windows 만 된다.
@@ -14,7 +9,7 @@ export type PcPowerAction = 'shutdown' | 'sleep' | 'reboot' | 'cancel';
 export const PC_POWER_ACTIONS: readonly PcPowerAction[] = ['shutdown', 'sleep', 'reboot', 'cancel'];
 
 /** 끄기·다시 켜기를 걸어 두는 시간(초). */
-export const PC_POWER_DELAY_SECONDS = 60;
+const PC_POWER_DELAY_SECONDS = 60;
 
 export interface IPcPowerControl {
 	/** 걸어 둔 끄기·다시 켜기가 일어날 시각 (취소하면 없음). */

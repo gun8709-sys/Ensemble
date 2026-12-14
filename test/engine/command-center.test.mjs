@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 관리창: 세션별 "지금 하는 일"(도구 호출이 아니라 작업 단위), 보고 모음, 모든 세션의 질문함, 여러 세션에 한꺼번에 지시.
 // 휴대폰 관리 화면이 쓰는 /api/overview, /api/reports, /api/broadcast 도 함께 확인한다.
 

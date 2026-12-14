@@ -18,7 +18,7 @@ export const MoonZzz = createLucideIcon('moon-zzz', [
 export const AwakeSun = Sun;
 
 /** 늘 깨어 있기 단추의 그림과 설명. */
-export function keepAwakeLook(keepAwake: boolean, reviewer: boolean): { icon: typeof Sun; label: string } {
+function keepAwakeLook(keepAwake: boolean, reviewer: boolean): { icon: typeof Sun; label: string } {
 	if (reviewer) {
 		return { icon: AwakeSun, label: '늘 깨어 있음 (리뷰어는 유휴로 넘어가지 않음)' };
 	}

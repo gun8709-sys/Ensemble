@@ -39,11 +39,11 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('beforeunload', flush);
 
-export function getDraft(key: string): string {
+function getDraft(key: string): string {
 	return drafts[key] ?? '';
 }
 
-export function setDraft(key: string, value: string): void {
+function setDraft(key: string, value: string): void {
 	if (value) {
 		drafts = { ...drafts, [key]: value };
 	} else {
@@ -54,7 +54,7 @@ export function setDraft(key: string, value: string): void {
 }
 
 /** 보낸 뒤 지운다 (바로 저장). */
-export function clearDraft(key: string): void {
+function clearDraft(key: string): void {
 	setDraft(key, '');
 	flush();
 }

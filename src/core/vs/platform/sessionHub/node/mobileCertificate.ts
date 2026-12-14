@@ -1,11 +1,6 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as crypto from 'crypto';
 import * as fs from 'fs';
-import { join } from '../../../base/common/path.js';
+import { join } from 'path';
 import { writeFileDurable } from './durableFiles.js';
 
 // 모바일 서버가 쓰는 자체 서명 인증서 (ECDSA P-256, SHA-256).

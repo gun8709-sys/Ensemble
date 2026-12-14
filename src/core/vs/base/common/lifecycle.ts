@@ -6,7 +6,7 @@ export interface IDisposable {
 }
 
 /** 치울 것을 모아 두었다가 한꺼번에 치운다. */
-export class DisposableStore implements IDisposable {
+class DisposableStore implements IDisposable {
 
 	private readonly items = new Set<IDisposable>();
 	private disposed = false;
@@ -52,17 +52,4 @@ export abstract class Disposable implements IDisposable {
 	dispose(): void {
 		this._store.dispose();
 	}
-}
-
-/** 함수를 치울 수 있는 것으로 감싼다. */
-export function toDisposable(fn: () => void): IDisposable {
-	let done = false;
-	return {
-		dispose: () => {
-			if (!done) {
-				done = true;
-				fn();
-			}
-		},
-	};
 }

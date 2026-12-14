@@ -1070,7 +1070,7 @@
 		road.setAttribute('aria-hidden', 'true');
 		road.appendChild(markup(ROAD_PC));
 		const lane = el('div', 'cat-lane');
-		PORTER_KINDS.forEach((kind, cat) => {
+		PORTER_KINDS.forEach((_kind, cat) => {
 			lane.appendChild(makePorter(cat, Math.floor((Date.now() + porterShift(cat)) / PORTER_TRIP)));
 		});
 		road.appendChild(lane);

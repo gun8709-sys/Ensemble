@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as crypto from 'crypto';
 import * as dgram from 'dgram';
 import * as fs from 'fs';
@@ -13,7 +8,7 @@ import type { Duplex } from 'stream';
 import * as zlib from 'zlib';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { basename, extname, isAbsolute, join } from '../../../base/common/path.js';
+import { basename, extname, isAbsolute, join } from 'path';
 import {
 	IMobileAdbOptions, IMobileAddress, IMobileConnectService, IMobileConnectStatus, IMobileDevice, IMobileRelayOptions, MOBILE_ADB_DEFAULT_PORT, MOBILE_DEFAULT_PORT, RELAY_DEFAULT_PORT,
 } from '../common/mobileConnect.js';
@@ -40,7 +35,7 @@ import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } fr
 // 토큰은 해시만 저장하고, PC 에서 언제든 기기 연결을 끊을 수 있다.
 
 /** 모바일 서버가 세션 허브에서 쓰는 부분. */
-export interface IMobileHub {
+interface IMobileHub {
 	readonly onDidChangeSnapshot: Event<ISessionHubSnapshot>;
 	readonly onDidSessionEntry: Event<ISessionEntryEvent>;
 	readonly onDidAddReport: Event<ISessionReport>;
@@ -78,7 +73,7 @@ export interface IMobileHub {
 }
 
 /** 휴대폰에 보내는 AI 사용량 (로그인 안내 문구·명령은 빼고 표시에 쓰는 값만). */
-export interface IMobileProvider {
+interface IMobileProvider {
 	readonly kind: string;
 	readonly label: string;
 	readonly installed: boolean;
@@ -92,7 +87,7 @@ export interface IMobileProvider {
 	readonly usageError?: string;
 }
 
-export function mobileProvider(provider: IProviderStatus): IMobileProvider {
+function mobileProvider(provider: IProviderStatus): IMobileProvider {
 	const limits = provider.limits;
 	return {
 		kind: provider.kind,
@@ -108,7 +103,7 @@ export function mobileProvider(provider: IProviderStatus): IMobileProvider {
 	};
 }
 
-export interface IMobileConnectCoreOptions {
+interface IMobileConnectCoreOptions {
 	/** 설정(remote.json)과 인증서를 두는 폴더. */
 	readonly dataDir: string;
 	/** 휴대폰에 내려줄 화면 파일(index.html 등)이 있는 폴더. */
@@ -135,7 +130,7 @@ export interface IMobileConnectCoreOptions {
 }
 
 /** 휴대폰이 부탁하는 PC 앙상블 업데이트·다시 시작 (엔진의 PC 패치 서비스와 창). */
-export interface IMobilePcControl {
+interface IMobilePcControl {
 	getStatus(): Promise<IPcUpdateStatus>;
 	/** NAS 에서 새 버전을 찾아 받아 둔다. */
 	check(): Promise<IPcUpdateStatus>;
@@ -146,7 +141,7 @@ export interface IMobilePcControl {
 }
 
 /** PC 에 있는 휴대폰 앱(APK) 정보. 휴대폰은 versionCode 가 자기보다 크면 새 앱이 있다고 알리고, 받은 뒤 크기·SHA-256 을 맞춰 본다. */
-export interface IMobileAppInfo {
+interface IMobileAppInfo {
 	readonly version: string;
 	readonly versionCode: number;
 	readonly size: number;
@@ -373,7 +368,7 @@ function clip(text: string | undefined): string | undefined {
  * 휴대폰이 보낸 첨부 (세션 대화·관리 화면 지시). 본문은 base64 이고, PC 경로는 받지 않는다.
  * 이름은 파일 이름만 남긴다 (저장할 때 엔진이 한 번 더 다듬는다).
  */
-export function phoneAttachments(value: unknown): ISessionAttachment[] {
+function phoneAttachments(value: unknown): ISessionAttachment[] {
 	return (Array.isArray(value) ? value : []).slice(0, 8)
 		.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && typeof item.data === 'string' && !!item.data)
 		.map(item => ({ name: basename(String(item.name ?? 'file')) || 'file', mimeType: String(item.mimeType ?? 'application/octet-stream'), data: String(item.data) }));
@@ -1462,22 +1457,6 @@ export class MobileConnectCore extends Disposable implements IMobileConnectServi
 		const hub = this.options.hub;
 		const text = (key: string) => typeof data[key] === 'string' ? data[key] as string : '';
 		switch (target) {
-			case '/api/snapshot': {
-				const gen = this.gen;
-				const snapshot = await hub.getSnapshot();
-				const names = new Map(snapshot.sessions.map(session => [session.id, session.name]));
-				return {
-					computer: this.options.computerName,
-					version: this.options.version,
-					// 받아 둔 PC 새 버전 (휴대폰이 알림 막대로 알리고 메뉴에서 적용·다시 시작한다). 패치 노트는 메뉴(/api/pc-update)에서만 싣는다.
-					pc: withoutPatchNotes(await this.pcStatus()),
-					// AI 별 남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 못 읽으면 빼고 보낸다
-					providers: await this.mobileProviders(),
-					gen,
-					groups: snapshot.groups,
-					sessions: snapshot.sessions.filter(session => !session.hidden).map(session => this.mobileSession(session, names)),
-				};
-			}
 			case '/api/pc-update':
 				return this.pcStatus(true);
 			case '/api/pc-power/status':

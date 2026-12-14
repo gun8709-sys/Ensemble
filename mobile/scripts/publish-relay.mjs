@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // NAS 중계 코드(mobile/relay/ensemble-relay.mjs)를 서명해 올린다.
 //   node mobile/scripts/publish-relay.mjs
 //

@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 보고에 딸린 보고서·이미지·영상: 복사하지 않고 원본 경로만 보고에 남기고,
 // 관리창은 원본을 바로 읽고, 휴대폰은 보고 ID 와 번호로만 원본을 받는다 (경로를 받지 않는다).
 
@@ -59,15 +54,11 @@ describe('보고 글에서 파일 찾기', () => {
 		// '..' 로 작업 폴더 예외를 빠져나가도 실제 자리로 보고 뺀다. 셰이더 링크는 코드라 붙이지 않는다.
 		assert.equal(files.looksSecret('C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/../../mobile/state.dat'), true);
 		assert.deepEqual(files.findFileMentions('[x](<C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/../../mobile/state.dat>) [M_Snow.usf](M_Snow.usf) [키](<C:/Users/me/AppData/Roaming/Mozilla/Firefox/Profiles/a.default/key4.db>)'), []);
-		assert.equal(files.describeReportFiles([{ kind: 'file' }, { kind: 'image' }, { kind: 'file' }]), '이미지 1 · 파일 2');
 	});
 
-	test('종류, 글로 읽을 문서, 이미지 표기 바꾸기, 개수와 크기 표기', () => {
+	test('종류, 이미지 표기 바꾸기', () => {
 		assert.deepEqual(['a.PNG', 'b.mov', 'c.m4a', 'd.html', 'e.pdf', 'f.exe', 'g'].map(files.reportFileKind), ['image', 'video', 'audio', 'document', 'document', undefined, undefined]);
-		assert.deepEqual(['a.md', 'b.log', 'c.html', 'd.pdf'].map(files.isTextDocument), [true, true, false, false]);
 		assert.equal(files.withoutImageMarkdown('앞 ![화면 1](a.png) 뒤 ![](b.png)'), '앞 [이미지: 화면 1] 뒤 [이미지]');
-		assert.equal(files.describeReportFiles([{ kind: 'image' }, { kind: 'video' }, { kind: 'image' }, { kind: 'document' }]), '문서 1 · 이미지 2 · 영상 1');
-		assert.deepEqual([500, 2048, 5 * 1024 * 1024, 3 * 1024 ** 3].map(files.formatFileSize), ['500B', '2KB', '5.0MB', '3.00GB']);
 	});
 });
 

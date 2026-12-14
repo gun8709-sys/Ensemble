@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 모바일 연결: 휴대폰 앱이 쓰는 규약(인증서 지문, 페어링, 기기 토큰, 휴대폰용 API, NAS 중계)을 확인한다.
 // 휴대폰 앱은 띄우지 않는다. 앱이 보내는 것과 같은 요청을 Node 로 보낸다.
 // NAS 중계 시험은 기존 앙상블의 중계 스크립트(ENSEMBLE_RELAY_SCRIPT 또는 C:\AICompany\relay\ensemble-relay.mjs)가
@@ -319,7 +314,7 @@ describe('페어링과 인증', () => {
 		assert.equal((await call(mobile.port, '/m/remote-key.pem', { method: 'GET' })).status, 404);
 
 		assert.equal((await call(mobile.port, '/remote/ping', {})).status, 401);
-		assert.equal((await call(mobile.port, '/remote/api', { body: { url: '/api/snapshot' } })).status, 401);
+		assert.equal((await call(mobile.port, '/remote/api', { body: { url: '/api/overview' } })).status, 401);
 		assert.equal((await call(mobile.port, '/remote/file?session=a&name=b.png', { method: 'GET' })).status, 401);
 	});
 
@@ -458,7 +453,7 @@ describe('휴대폰에서 세션 다루기', () => {
 		// 작업 중: 알림 확인용 목록은 'working', 화면용 목록은 busy.
 		const working = (await call(mobile.port, '/remote/sessions', { token: phone.token, body: {} })).json.sessions.find(session => session.id === sessionId);
 		assert.equal(working.status, 'working');
-		const snapshot = (await api(mobile, phone.token, '/api/snapshot')).json;
+		const snapshot = (await api(mobile, phone.token, '/api/overview')).json;
 		assert.equal(snapshot.computer, 'TEST-PC');
 		const listed = snapshot.sessions.find(session => session.id === sessionId);
 		assert.equal(listed.name, '휴대폰에서 만든 세션');
@@ -511,7 +506,7 @@ describe('휴대폰에서 세션 다루기', () => {
 
 	test('기다리는 요청은 대화가 바뀌면 바로 돌아온다', async () => {
 		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '기다림 시험' })).json.id;
-		const snapshot = (await api(mobile, phone.token, '/api/snapshot')).json;
+		const snapshot = (await api(mobile, phone.token, '/api/overview')).json;
 		const history = (await api(mobile, phone.token, '/api/history', { sessionId })).json;
 		const started = Date.now();
 		const waiting = call(mobile.port, '/remote/wait', { token: phone.token, body: { gen: snapshot.gen, session: sessionId, rev: history.rev } });
@@ -752,13 +747,13 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.deepEqual(agent.controls, [['permissionMode', 'acceptEdits'], ['autoCompact', 200000]]);
 		agent.acceptsControl = false;
 		assert.deepEqual((await api(mobile, phone.token, '/api/settings', { sessionId, model: 'haiku' })).json, { pending: ['model'] });
-		const session = (await api(mobile, phone.token, '/api/snapshot')).json.sessions.find(item => item.id === sessionId);
+		const session = (await api(mobile, phone.token, '/api/overview')).json.sessions.find(item => item.id === sessionId);
 		assert.deepEqual([session.permissionMode, session.autoCompact, session.model, session.pendingSettings], ['acceptEdits', 200000, 'haiku', ['model']]);
 
 		// 기본으로 되돌리기와 잘못된 값.
 		assert.equal((await api(mobile, phone.token, '/api/settings', { sessionId, autoCompact: null, model: '' })).status, 200);
 		assert.equal((await api(mobile, phone.token, '/api/settings', { sessionId, autoCompact: 5000 })).status, 400);
-		const reset = (await api(mobile, phone.token, '/api/snapshot')).json.sessions.find(item => item.id === sessionId);
+		const reset = (await api(mobile, phone.token, '/api/overview')).json.sessions.find(item => item.id === sessionId);
 		assert.deepEqual([reset.autoCompact, reset.model], [undefined, undefined]);
 		await agent.reply('했습니다.');
 		await untilSettled(hub.core, sessionId);
@@ -771,15 +766,15 @@ describe('휴대폰에서 세션 다루기', () => {
 		const effort = options.efforts.at(-1)?.id ?? '';
 		const created = await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '설정 고른 세션', model, effort, permissionMode: 'acceptEdits' });
 		assert.equal(created.status, 200, created.text);
-		const session = (await api(mobile, phone.token, '/api/snapshot')).json.sessions.find(item => item.id === created.json.id);
+		const session = (await api(mobile, phone.token, '/api/overview')).json.sessions.find(item => item.id === created.json.id);
 		assert.deepEqual([session.model ?? '', session.effort ?? '', session.permissionMode], [model, effort, 'acceptEdits']);
 
-		const before = (await api(mobile, phone.token, '/api/snapshot')).json.sessions.length;
+		const before = (await api(mobile, phone.token, '/api/overview')).json.sessions.length;
 		const wrong = await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '잘못된 권한', permissionMode: 'yolo' });
 		assert.equal(wrong.status, 400);
 		assert.match(wrong.json.error, /고를 수 없는 권한/);
 		assert.equal((await api(mobile, phone.token, '/api/dispatch', { text: '아무 일', permissionMode: 'yolo' })).status, 400);
-		assert.equal((await api(mobile, phone.token, '/api/snapshot')).json.sessions.length, before, '거절하면 세션을 만들지 않는다');
+		assert.equal((await api(mobile, phone.token, '/api/overview')).json.sessions.length, before, '거절하면 세션을 만들지 않는다');
 	});
 
 	test('휴대폰에서 코덱스 일감을 클로드에 넘겨 완료를 요청한다', async () => {
@@ -801,7 +796,7 @@ describe('휴대폰에서 세션 다루기', () => {
 
 		const id = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '지울 세션' })).json.id;
 		assert.equal((await api(mobile, phone.token, '/api/delete-session', { sessionId: id })).status, 200);
-		assert.ok(!(await api(mobile, phone.token, '/api/snapshot')).json.sessions.some(session => session.id === id), '지운 세션은 목록에서 빠진다');
+		assert.ok(!(await api(mobile, phone.token, '/api/overview')).json.sessions.some(session => session.id === id), '지운 세션은 목록에서 빠진다');
 		assert.equal((await api(mobile, phone.token, '/api/delete-session', { sessionId: id })).status, 404);
 
 		// 고르지 않으면 대화 기록은 남고, 고르면 대화 기록과 보낸 첨부 파일까지 지운다.
@@ -819,7 +814,7 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.deepEqual([existsSync(historyOf(kept)), existsSync(attachmentsOf(kept))], [true, true], '고르지 않으면 대화 기록은 PC 에 남는다');
 		const gone = await sendWithImage('기록까지 지울 세션');
 		assert.equal((await api(mobile, phone.token, '/api/delete-session', { sessionId: gone, deleteHistory: true })).status, 200);
-		assert.ok(!(await api(mobile, phone.token, '/api/snapshot')).json.sessions.some(session => session.id === gone));
+		assert.ok(!(await api(mobile, phone.token, '/api/overview')).json.sessions.some(session => session.id === gone));
 		await until(() => !existsSync(historyOf(gone)), '대화 기록 파일이 지워짐');
 		assert.equal(existsSync(attachmentsOf(gone)), false, '보낸 첨부 파일도 지운다');
 
@@ -953,7 +948,7 @@ describe('NAS 중계를 거친 접속 (기존 앙상블의 중계 스크립트 �
 		const refreshed = await call(mobile.port, '/remote/relay', { token: paired.json.token, body: {} });
 		assert.equal(refreshed.status, 200);
 		assert.deepEqual(refreshed.json, info);
-		const snapshot = await call(mobile.port, '/remote/api', { tunnel: await phoneTunnel(pcId, info.device, info.key), token: paired.json.token, body: { url: '/api/snapshot' } });
+		const snapshot = await call(mobile.port, '/remote/api', { tunnel: await phoneTunnel(pcId, info.device, info.key), token: paired.json.token, body: { url: '/api/overview' } });
 		assert.equal(snapshot.json.computer, 'TEST-PC');
 
 		// 연결을 끊은 기기는 중계도 지나지 못한다.

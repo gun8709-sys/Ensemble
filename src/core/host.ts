@@ -5,7 +5,7 @@
 import * as os from 'node:os';
 import type { MessagePortMain } from 'electron';
 import { ENGINE_EVENTS, EngineControl, EngineEventName, EngineRequest, HUB_METHODS, IEngineEvent, IRpcRequest, MOBILE_METHODS, RpcResponse, UPDATE_METHODS } from '../shared/protocol.js';
-import { dirname, join } from './vs/base/common/path.js';
+import { dirname, join } from 'path';
 import { MobileConnectCore } from './vs/platform/sessionHub/node/mobileConnectService.js';
 import { WindowsPcPower } from './vs/platform/sessionHub/node/pcPower.js';
 import { PcPatchService } from './vs/platform/sessionHub/node/pcPatchService.js';

@@ -18,5 +18,5 @@
 		},
 		"outDir": "out-tsc/web"
 	},
-	"include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*", "src/core/vs/platform/sessionHub/common/**/*", "src/core/vs/base/common/event.ts", "src/core/vs/base/common/lifecycle.ts", "src/core/vs/platform/instantiation/**/*"]
+	"include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*", "src/core/vs/platform/sessionHub/common/**/*", "src/core/vs/base/common/event.ts", "src/core/vs/base/common/lifecycle.ts"]
 }

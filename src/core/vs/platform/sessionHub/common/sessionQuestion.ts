@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { findMarkdownLinks, isAutoReadablePath } from './markdownPaths.js';
 import { IQuestionOption } from './sessionHub.js';
 
@@ -16,7 +11,7 @@ import { IQuestionOption } from './sessionHub.js';
 // 메시지는 마지막 선택지에서 끝나야 한다. 뒤에 다른 글이 이어지면 질문으로 보지 않는다.
 // 그래야 일반 진행 보고의 숫자 목록을 질문으로 오인하지 않는다.
 
-export interface IParsedQuestion {
+interface IParsedQuestion {
 	readonly issueKey: string | undefined;
 	readonly title: string;
 	readonly detail: string | undefined;

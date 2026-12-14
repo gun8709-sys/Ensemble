@@ -1,10 +1,5 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as fs from 'fs';
-import { join } from '../../../base/common/path.js';
+import { join } from 'path';
 import { claudeConfigDir } from './providerStatus.js';
 
 // 세션의 작업 폴더를 옮길 때 대화를 이어 가게 한다.

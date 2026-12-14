@@ -15,7 +15,7 @@ export const GRADIENTS = [
 	{ id: 'plain', label: '단색 (그라데이션 없음)' },
 ] as const;
 
-export type GradientChoice = typeof GRADIENTS[number]['id'];
+type GradientChoice = typeof GRADIENTS[number]['id'];
 
 const KEY = 'ensemble.theme';
 const GRADIENT_KEY = 'ensemble.gradient';

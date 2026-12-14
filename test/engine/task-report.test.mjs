@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 일감의 보고서: 일감 흐름의 보고 사건이 보고 흐름의 보고(전문·딸린 파일)를 가리켜,
 // 끝난 일감 화면(PC·휴대폰)에서 그 보고를 보고서로 연다.
 

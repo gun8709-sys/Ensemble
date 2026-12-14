@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as cp from 'child_process';
 import * as crypto from 'crypto';
 import * as net from 'net';
@@ -25,7 +20,7 @@ export interface IRelaySettings {
 	readonly enabled: boolean;
 }
 
-export interface IMobileRelayHost {
+interface IMobileRelayHost {
 	getSettings(): IRelaySettings;
 	/** 모바일 서버가 열려 있으면 그 포트. */
 	getLocalPort(): number | undefined;

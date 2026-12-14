@@ -1,16 +1,10 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as fs from 'fs';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
-import { basename, isAbsolute, join, normalize } from '../../../base/common/path.js';
-import { isWindows } from '../../../base/common/platform.js';
-import { URI } from '../../../base/common/uri.js';
-import { generateUuid } from '../../../base/common/uuid.js';
+import { basename, isAbsolute, join, normalize } from 'path';
+import { fileURLToPath } from 'url';
+import { randomUUID } from 'crypto';
 import {
 	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, pickIdleHelpers, planDispatch, withoutKindRequest,
@@ -40,6 +34,8 @@ import { ICliUpdatePolicy } from '../common/cliUpdate.js';
 import { limitResetFromText, looksLimited, looksLoggedOut, ProviderMonitor } from './providerStatus.js';
 import { agentRoom, IResourceSample, RESOURCE_CEILING, resourceLine } from '../common/resourceBudget.js';
 import { measureSystemResources } from './systemResources.js';
+
+const isWindows = process.platform === 'win32';
 
 // 세션 허브 본체. 소유 세션 목록(sessionHub/owned.json), 대화 이력(SessionHubHistory),
 // 에이전트 프로세스, 세션 버스, 작업 기록을 한곳에서 관리한다.
@@ -220,7 +216,7 @@ interface IRuntime {
 	limitBlocked?: { resetsAt?: number };
 }
 
-export interface ISessionHubCoreOptions {
+interface ISessionHubCoreOptions {
 	readonly dataDir: string;
 	readonly historyDir: string;
 	readonly taskDir: string;
@@ -301,7 +297,7 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
  * 이 권한 설정이 묻지 않고 허용하는 요청인지.
  * 하던 일 중에 권한을 바꾸면 프로세스는 옛 설정으로 계속 물어 오므로, 엔진이 새 설정에 맞게 대신 답한다.
  */
-export function permissionAllows(kind: string, mode: string, toolName: string | undefined): boolean {
+function permissionAllows(kind: string, mode: string, toolName: string | undefined): boolean {
 	if (!toolName || toolName === 'AskUserQuestion') {
 		return false;
 	}
@@ -1503,7 +1499,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 	/** 세션을 만든다. 관리창이 알아서 만들거나 도우미로 만드는 세션은 최근 폴더 목록을 건드리지 않는다. */
 	private async createOwned(options: ICreateSessionOptions, extra: { readonly rememberFolder: boolean; readonly origin?: 'dispatch' | 'helper'; readonly helperOf?: string; readonly helperTask?: string; readonly handoffInstruction?: string }): Promise<IRuntime> {
 		const provider = await this.getProviderOptions(options.kind);
-		const id = generateUuid();
+		const id = randomUUID();
 		const predecessor = options.handoffFrom ? this.runtimes.get(options.handoffFrom) : undefined;
 		let cwd = options.cwd?.trim();
 		if (cwd) {
@@ -1783,7 +1779,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 
 	async createGroup(name: string): Promise<ISessionHubGroup> {
 		await this.ready;
-		const group: ISessionHubGroup = { id: generateUuid(), name: name.trim() || '새 그룹', order: Date.now() };
+		const group: ISessionHubGroup = { id: randomUUID(), name: name.trim() || '새 그룹', order: Date.now() };
 		this.groups.push(group);
 		this.changed();
 		return group;
@@ -4089,7 +4085,7 @@ export class SessionHubCore extends Disposable implements ISessionHubService {
 		}
 		let path = reference;
 		if (/^file:\/\//i.test(reference)) {
-			path = URI.parse(reference).fsPath;
+			path = fileURLToPath(reference);
 		}
 		path = normalize(isAbsolute(path) ? path : join(runtime.record.cwd, path));
 		if (!isAutoReadablePath(path, isWindows)) {

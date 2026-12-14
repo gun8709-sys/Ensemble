@@ -326,7 +326,7 @@ export function Hovercard({ content, children, placement = 'bottom', className =
 	);
 }
 
-export interface IMenuItem {
+interface IMenuItem {
 	readonly icon?: React.ComponentType<{ size?: number; className?: string }>;
 	readonly label: string;
 	readonly onSelect: () => void;

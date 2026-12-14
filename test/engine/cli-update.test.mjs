@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // Claude·Codex CLI 자동 업데이트: 언제 올릴지(조건)와, 올릴 때 무엇을 돌리는지.
 
 import assert from 'node:assert/strict';

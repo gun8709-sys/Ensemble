@@ -6,7 +6,7 @@ import type { IPcUpdateService } from '@core/pcUpdate';
 import type { ISessionHubService } from '@core/sessionHub';
 import type { HubMethod, IEngineEvent, INativeApi, MobileMethod, UpdateMethod } from '@shared/protocol';
 
-export interface ITransport {
+interface ITransport {
 	call(method: string, args: readonly unknown[]): Promise<unknown>;
 	onEvent(listener: (event: IEngineEvent) => void): () => void;
 	onReconnect(listener: () => void): () => void;

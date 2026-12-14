@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 마크다운 글 속 로컬 파일 경로: 공백이 든 절대 경로(꺾쇠 있거나 없거나), %20, file:, UNC 를
 // 관리창 화면(Markdown.tsx)·보고 파일 모으기·질문 카드 이미지가 같은 규칙으로 읽는다.
 

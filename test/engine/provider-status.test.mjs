@@ -104,7 +104,6 @@ describe('남은 사용량 읽기', () => {
 			assert.equal(calls.length, 0, '토큰이 없으면 묻지 않는다');
 
 			await writeFile(join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'tok-expired', expiresAt: now + 30_000 } }));
-			assert.equal(status.readClaudeAccessToken(dir, now), undefined, '1분 안에 만료되는 토큰은 쓰지 않는다 (새로 받는 일은 Claude Code 에 맡긴다)');
 			const expired = await status.fetchClaudeUsage({ configDir: dir, fetchImpl: fakeFetch });
 			assert.equal(expired.limits, undefined);
 			assert.match(expired.error, /토큰이 만료/);

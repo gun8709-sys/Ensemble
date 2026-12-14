@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // Codex 세션이 '작업 중' 에 멈추던 문제와, 이어 가는 차례에서 승인 요청이 취소되던 문제.
 //   - codex exec 는 turn.completed 를 낸 뒤에도 잠깐 살아 있다. 그 사이 다음 차례를 띄우면 앞 프로세스의 종료가 새 차례를 끝난 것으로 만들고,
 //     새 차례의 진짜 끝은 버려져 세션이 '작업 중' 에 멈췄다.

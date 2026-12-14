@@ -1,12 +1,7 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // QR 코드 생성기 (ISO/IEC 18004, 바이트 모드). 페어링 QR 을 그릴 때 쓴다.
 // 버전은 내용 길이에 맞춰 고르고, 마스크는 벌점이 가장 낮은 것을 고른다.
 
-export type QrErrorLevel = 'L' | 'M';
+type QrErrorLevel = 'L' | 'M';
 
 // 버전별(1~40) 블록당 오류 정정 코드워드 수와 블록 수. 0번 칸은 쓰지 않는다.
 const ECC_CODEWORDS_PER_BLOCK: Record<QrErrorLevel, readonly number[]> = {

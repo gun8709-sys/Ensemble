@@ -158,7 +158,7 @@ function passes(report: ISessionReport, filter: Filter): boolean {
 }
 
 /** 검색어(띄어 쓴 낱말 모두)가 보고 글·세션 이름·지시 대상·파일 이름 어딘가에 다 들어 있는지. 대소문자는 가리지 않는다. */
-export function reportMatches(report: ISessionReport, words: readonly string[]): boolean {
+function reportMatches(report: ISessionReport, words: readonly string[]): boolean {
 	if (!words.length) {
 		return true;
 	}

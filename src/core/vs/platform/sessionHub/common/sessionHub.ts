@@ -1,10 +1,4 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { Event } from '../../../base/common/event.js';
-import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ICliUpdatePolicy } from './cliUpdate.js';
 import { IReportFile } from './reportFiles.js';
 import { DispatchRoute, IDispatchPlan, IFolderSettings, IUsageRouting } from './sessionDispatch.js';
@@ -13,8 +7,6 @@ import { ISessionWork, IWorkStep } from './sessionWork.js';
 // 세션 허브: 여러 Claude·Codex 세션을 만들고, 대화하고, 일감에 연결하는 서비스의 공용 계약.
 // 구현은 공유 프로세스(node)에 있어 창을 새로 고쳐도 에이전트 프로세스가 유지된다.
 
-export const ISessionHubService = createDecorator<ISessionHubService>('sessionHubService');
-export const SESSION_HUB_CHANNEL_NAME = 'sessionHub';
 
 /** 앙상블이 동시에 소유할 수 있는 에이전트 프로세스 수. 대기 중인 프로세스도 센다. */
 export const MAX_LIVE_PROCESSES = 256;

@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as net from 'net';
 import type { Duplex } from 'stream';
 import type { IMobileAdbStatus } from '../common/mobileConnect.js';
@@ -23,7 +18,7 @@ export interface IAdbTunnelTimings {
 	readonly openMs: number;
 }
 
-export const ADB_TUNNEL_TIMINGS: IAdbTunnelTimings = { pingMs: 30_000, idleMs: 75_000, openMs: 10_000 };
+const ADB_TUNNEL_TIMINGS: IAdbTunnelTimings = { pingMs: 30_000, idleMs: 75_000, openMs: 10_000 };
 
 /** OK 를 기다리는 동안 adb 가 보낸 바이트를 쌓아 두는 한도. 넘으면 닫는다. */
 const PENDING_LIMIT = 1024 * 1024;
@@ -32,7 +27,7 @@ const FLUSH_MS = 5_000;
 /** 휴대폰이 보내는 한 줄의 한도. 넘으면 규약을 어긴 것으로 보고 닫는다. */
 const LINE_LIMIT = 1024;
 
-export interface IAdbTunnelOptions {
+interface IAdbTunnelOptions {
 	readonly log: (message: string) => void;
 	readonly onChanged: () => void;
 	readonly timings?: Partial<IAdbTunnelTimings>;

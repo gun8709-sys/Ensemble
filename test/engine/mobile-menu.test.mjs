@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 휴대폰 메뉴: 사용량 따라 AI 고르기 설정과 PC 전원(끄기·절전·다시 켜기).
 // 휴대폰은 띄우지 않는다. 앱이 보내는 것과 같은 /remote/api 요청을 Node 로 보낸다. PC 전원은 가짜 제어로 대신한다 (진짜로 끄지 않는다).
 

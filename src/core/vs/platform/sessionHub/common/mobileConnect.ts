@@ -1,18 +1,10 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import { Event } from '../../../base/common/event.js';
-import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 // 모바일 연결. 휴대폰 앱이 이 PC의 앙상블에 접속하는 길을 연다.
 // PC 는 자체 서명 인증서의 HTTPS 서버를 열고, 휴대폰은 페어링 때 받은 인증서 지문으로만 접속한다.
 // 집 밖에서는 NAS 중계를 거치며, 중계는 암호화된 바이트만 넘긴다.
 // 규약(주소, 페어링, 중계 첫 줄)은 기존 앙상블(Tauri)과 같아 같은 휴대폰 앱과 같은 중계를 그대로 쓴다.
 
-export const IMobileConnectService = createDecorator<IMobileConnectService>('ensembleMobileConnectService');
-export const MOBILE_CONNECT_CHANNEL_NAME = 'ensembleMobileConnect';
 
 export const MOBILE_DEFAULT_PORT = 47820;
 export const RELAY_DEFAULT_PORT = 47821;

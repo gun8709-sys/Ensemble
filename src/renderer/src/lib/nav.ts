@@ -43,7 +43,7 @@ function restore(): INavHistory<Route> {
 }
 
 /** 같은 화면인가. 대화는 세션까지, 일감은 일감 키까지 같아야 같다. */
-export function sameRoute(a: Route, b: Route): boolean {
+function sameRoute(a: Route, b: Route): boolean {
 	return a.name === b.name
 		&& (a.name !== 'chat' || a.sessionId === (b as typeof a).sessionId)
 		&& (a.name !== 'tasks' || a.issueKey === (b as typeof a).issueKey);

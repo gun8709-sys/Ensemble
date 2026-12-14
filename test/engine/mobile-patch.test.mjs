@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 휴대폰 화면 패치: 앱을 다시 설치하지 않고 NAS 중계에서 화면 묶음을 받아 바꾼다.
 // 묶음 만들기·서명(mobile/scripts/patch-bundle.mjs), 중계의 PPAT 통로(mobile/relay/ensemble-relay.mjs),
 // PC 가 알려 주는 화면 정보(/remote/hello), 앱 쪽 서명 확인·풀기(PatchFormat.java, JDK 가 있을 때)를 본다.

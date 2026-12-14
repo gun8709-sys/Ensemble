@@ -1,19 +1,15 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 import * as fs from 'fs';
 import { homedir } from 'os';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { join } from '../../../base/common/path.js';
-import { isWindows } from '../../../base/common/platform.js';
-import { generateUuid } from '../../../base/common/uuid.js';
+import { join } from 'path';
+import { randomUUID } from 'crypto';
 import { ITask, ITaskEvent, TaskStatus } from '../common/sessionHub.js';
 import { summarizeTaskEvents, taskProgress } from '../common/taskFlow.js';
 import { appendFileDurable, writeFileDurable } from './durableFiles.js';
+
+const isWindows = process.platform === 'win32';
 
 // AI일감 작업 기록. 일감이 생기고 끝나는 규칙은 common/taskFlow.ts 에 있다.
 // 사건은 events.jsonl 에 한 줄씩 덧붙인다. scripts/task-event.mjs 로 에이전트가 직접 남길 수도 있다.
@@ -127,7 +123,7 @@ export class TaskJournal extends Disposable {
 				try {
 					const event = JSON.parse(line) as ITaskEvent;
 					if (event && typeof event.issueKey === 'string' && typeof event.kind === 'string') {
-						events.push({ ...event, id: event.id ?? generateUuid(), ts: event.ts ?? 0, summary: String(event.summary ?? '') });
+						events.push({ ...event, id: event.id ?? randomUUID(), ts: event.ts ?? 0, summary: String(event.summary ?? '') });
 					}
 				} catch {
 					// 깨진 줄은 건너뛴다.
@@ -186,7 +182,7 @@ export class TaskJournal extends Disposable {
 	async append(event: Omit<ITaskEvent, 'id' | 'ts'> & { readonly title?: string }): Promise<ITaskEvent> {
 		await this.ensureLoaded();
 		const { title, ...rest } = event;
-		const full: ITaskEvent = { ...rest, id: generateUuid(), ts: Date.now() };
+		const full: ITaskEvent = { ...rest, id: randomUUID(), ts: Date.now() };
 		// 디스크에 먼저 쓰고 메모리에 올린다. 쓰지 못했으면 오류를 돌려주어, 남지 않은 사건이 화면에만 보이지 않게 한다.
 		this.loadedSize += appendFileDurable(this.eventsPath, JSON.stringify(full) + '\n');
 		this.events!.push(full);

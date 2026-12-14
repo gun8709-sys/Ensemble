@@ -46,7 +46,7 @@ export const DELETE_HISTORY_OPTION: IConfirmOption = {
 	action: '기록까지 지우기',
 };
 
-export async function removeSession(session: ISessionHubSession): Promise<void> {
+async function removeSession(session: ISessionHubSession): Promise<void> {
 	const busy = session.state === 'busy' ? '\n일하는 중이라 하던 일을 멈추고 지웁니다.' : '';
 	const answer = await confirmWithOption('세션 지우기', `'${session.name}' 세션을 지울까요?\n고르지 않으면 대화 기록은 PC에 남겨 둡니다.${busy}`, '지우기', true, DELETE_HISTORY_OPTION);
 	if (!answer) {

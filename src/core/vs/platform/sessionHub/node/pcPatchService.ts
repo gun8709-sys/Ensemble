@@ -31,7 +31,7 @@ const QUIET_MS = 15 * 1000;
 const QUIET_CHECK_MS = 3 * 1000;
 const LOCAL_CHECK_MS = 3 * 1000;
 
-export interface IPcPatchServiceOptions {
+interface IPcPatchServiceOptions {
 	/** <자료 폴더>/patches */
 	readonly patchesDir: string;
 	/** 지금 돌고 있는 코드. */

@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 휴대폰 화면 패치를 만들어 NAS 에 올린다. 휴대폰 앱은 다시 설치하지 않고 이 패치를 받아 화면을 바꾼다.
 //
 //   node mobile/scripts/mobile-patch.mjs keygen                 패치 서명 키를 만든다(없을 때만). 공개키는 앱을 빌드할 때 넣는다.

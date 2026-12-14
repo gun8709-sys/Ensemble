@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 인수 시나리오: 세션 인계, 세션 사이 메시지, 보드에서 보낸 피드백.
 
 import assert from 'node:assert/strict';

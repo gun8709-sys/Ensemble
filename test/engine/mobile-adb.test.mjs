@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 휴대폰 원격 디버깅(ADB 터널): 휴대폰 앱이 쓰는 규약 v1 을 확인한다.
 // 휴대폰은 띄우지 않는다. 앱처럼 TLS 로 붙어 업그레이드하고 줄 규약(PING/PONG/OPEN/OK/ERR)을 주고받는 가짜 휴대폰과,
 // 휴대폰 안의 adbd 를 대신하는 가짜 adbd(TCP 서버)를 쓴다. 이 PC 의 adb 는 127.0.0.1:<adb 포트> 에 붙는 TCP 클라이언트로 대신한다.

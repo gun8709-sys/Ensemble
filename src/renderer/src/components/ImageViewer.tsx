@@ -42,7 +42,7 @@ export function openImageViewer(images: readonly IViewerImage[], index = 0): voi
 	}
 }
 
-export function closeImageViewer(): void {
+function closeImageViewer(): void {
 	set(undefined);
 }
 

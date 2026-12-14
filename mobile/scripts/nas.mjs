@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // NAS 에 파일을 올리는 공통 도구 (SSH 키로 접속).
 // 접속 정보는 저장소에 두지 않는다: ~/.ensemble/nas.json = { host, port, user, updates, relay? }
 //   updates: 중계가 읽는 업데이트 폴더 (NAS 경로). 화면 패치는 그 아래 mobile 폴더에 올린다.

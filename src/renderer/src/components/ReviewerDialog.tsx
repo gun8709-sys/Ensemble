@@ -23,7 +23,7 @@ export function ReviewerMark({ session, size = 13 }: { session: ISessionHubSessi
 }
 
 /** 처음 지정할 때 «리뷰를 받아야 하는 작업» 기본값. */
-export const DEFAULT_REVIEW_SCOPE = '코드를 고친 뒤 끝났다고 보고하거나 커밋하기 전';
+const DEFAULT_REVIEW_SCOPE = '코드를 고친 뒤 끝났다고 보고하거나 커밋하기 전';
 
 let current: ISessionHubSession | undefined;
 const listeners = new Set<() => void>();

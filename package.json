@@ -14,7 +14,6 @@
 		"typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
 		"test": "pnpm run test:engine",
 		"test:engine": "tsc -p tsconfig.test.json && node scripts/build-engine-test.mjs && node --test --test-concurrency=1 \"test/engine/*.test.mjs\"",
-		"test:ui": "vitest run",
 		"pc:patch": "node scripts/pc-patch.mjs",
 		"pc:exe": "node scripts/pc-exe.mjs",
 		"mobile:patch": "node mobile/scripts/mobile-patch.mjs",
@@ -39,8 +38,7 @@
 		"electron-vite": "^6.0.0",
 		"tailwindcss": "^4.3.5",
 		"typescript": "~6.0.3",
-		"vite": "^8.4.2",
-		"vitest": "^5.1.2"
+		"vite": "^8.4.2"
 	},
 	"packageManager": "pnpm@12.16.0"
 }

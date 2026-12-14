@@ -1,18 +1,13 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // Codex 모델 목록. 로그인한 계정마다 쓸 수 있는 모델이 달라 `codex debug models` 로 받아 온다.
 // Codex 설정(config.toml)의 모델을 이 계정에서 쓸 수 없으면, 앙상블이 쓸 수 있는 모델을 골라 직접 넘긴다.
 
 import * as fs from 'fs';
-import { join } from '../../../base/common/path.js';
+import { join } from 'path';
 import { IChoice } from '../common/sessionHub.js';
 import { codexHome } from './providerStatus.js';
 import { resolveCommand, runCliOnce } from './sessionHubAgentProcess.js';
 
-export interface ICodexModel {
+interface ICodexModel {
 	readonly id: string;
 	readonly label: string;
 	readonly description?: string;
@@ -42,7 +37,7 @@ export interface ICodexCatalog {
 export const CODEX_UPDATE_COMMAND = 'npm install -g @openai/codex@latest';
 
 /** 실제로 넘길 값. undefined 는 넘기지 않고 Codex 설정을 따른다는 뜻. */
-export interface ICodexChoice {
+interface ICodexChoice {
 	readonly model?: string;
 	readonly effort?: string;
 }

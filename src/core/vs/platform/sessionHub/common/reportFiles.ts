@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 에이전트 보고에 딸린 파일(보고서·이미지·영상).
 // 파일은 복사하지 않는다. 보고에는 원본의 경로와 크기·수정 시각만 남기고, 볼 때 원본을 읽는다.
 
@@ -12,7 +7,7 @@ import { findMarkdownLinks, looksLocalPath, toLocalPath } from './markdownPaths.
  * 보고 파일의 종류. 관리창은 종류에 따라 이미지·영상 재생기·문서 미리보기로 보여 준다.
  * file 은 미리 볼 수 없는 그 밖의 파일(APK·ZIP 등)이다. 마크다운 링크로 콕 집어 올린 것만 붙이고, 받기만 한다.
  */
-export type ReportFileKind = 'image' | 'video' | 'audio' | 'document' | 'file';
+type ReportFileKind = 'image' | 'video' | 'audio' | 'document' | 'file';
 
 /** 보고에 딸린 원본 파일 하나. */
 export interface IReportFile {
@@ -31,9 +26,6 @@ const KINDS: Record<string, ReportFileKind> = {
 	mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio',
 	md: 'document', markdown: 'document', html: 'document', htm: 'document', pdf: 'document', txt: 'document', csv: 'document', log: 'document',
 };
-
-/** 문서 가운데 글자로 읽어 미리 보여 줄 수 있는 것. */
-const TEXT_DOCUMENTS = new Set(['md', 'markdown', 'txt', 'csv', 'log']);
 
 /** 한 보고에 붙이는 파일 수 상한. */
 export const MAX_REPORT_FILES = 40;
@@ -114,11 +106,6 @@ function hasFileExtension(path: string): boolean {
 	return /^[a-z0-9]{1,10}$/.test(extensionOf(path));
 }
 
-/** 글자로 읽어 미리 보여 줄 수 있는 문서인지 본다. */
-export function isTextDocument(path: string): boolean {
-	return TEXT_DOCUMENTS.has(extensionOf(path));
-}
-
 /** anyKind 면 미리 볼 수 없는 형식(file)도 받는다 (마크다운 링크로 콕 집은 경우). */
 function clean(candidate: string, anyKind = false): string | undefined {
 	let value = candidate.trim().replace(/[.,;:!?)\]}'"」』]+$/, '');
@@ -190,28 +177,4 @@ export function withoutImageMarkdown(text: string): string {
 		at = link.end;
 	}
 	return out + text.slice(at);
-}
-
-/** 종류별 개수를 "이미지 2 · 영상 1" 처럼 적는다. */
-export function describeReportFiles(files: readonly { readonly kind: ReportFileKind }[]): string {
-	const labels: Record<ReportFileKind, string> = { image: '이미지', video: '영상', audio: '소리', document: '문서', file: '파일' };
-	const counts = new Map<ReportFileKind, number>();
-	for (const file of files) {
-		counts.set(file.kind, (counts.get(file.kind) ?? 0) + 1);
-	}
-	return (['document', 'image', 'video', 'audio', 'file'] as const).filter(kind => counts.has(kind)).map(kind => `${labels[kind]} ${counts.get(kind)}`).join(' · ');
-}
-
-/** 파일 크기를 "1.2MB" 처럼 적는다. */
-export function formatFileSize(size: number): string {
-	if (size < 1024) {
-		return `${size}B`;
-	}
-	if (size < 1024 * 1024) {
-		return `${Math.round(size / 1024)}KB`;
-	}
-	if (size < 1024 * 1024 * 1024) {
-		return `${(size / 1024 / 1024).toFixed(1)}MB`;
-	}
-	return `${(size / 1024 / 1024 / 1024).toFixed(2)}GB`;
 }

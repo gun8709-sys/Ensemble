@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 인수 시나리오: 에이전트 질문 규약, 질문 카드, 권한 요청, 답은 한 번만 전달.
 
 import assert from 'node:assert/strict';

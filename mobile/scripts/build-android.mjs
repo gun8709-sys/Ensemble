@@ -1,8 +1,3 @@
-/*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------*/
-
 // 휴대폰 앱(안드로이드 껍데기)을 만든다.
 //   node mobile/scripts/build-android.mjs [--debug]
 // 결과: .build/mobile/Ensemble.apk (시험용은 Ensemble-debug.apk)
