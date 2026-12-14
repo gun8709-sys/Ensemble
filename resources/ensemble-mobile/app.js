@@ -12,6 +12,7 @@
 	const THEME_MODES = [['system', '휴대폰 설정'], ['light', '밝게'], ['dark', '어둡게']];
 	/** 색 테마. [id, 이름, 밝을 때 색, 어두울 때 색]. 종이 말고는 PC 의 그라데이션 테마와 같은 강조색이다. */
 	/** [이름, 보이는 이름, 밝을 때 강조색, 어두울 때 강조색, 그라데이션 세 색(종이는 없음)]. 색은 app.css 의 data-palette 규칙과 같다. */
+	// 팔레트를 더하거나 바꿀 때는 theme.js 의 PALETTES, index.html 로딩 화면의 팔레트 규칙, 앱의 Ui.java 도 같이 고친다.
 	const THEME_PALETTES = [
 		['paper', '종이', '#795323', '#D2A566', null],
 		['aurora', '오로라', '#6D5CF5', '#9A8CFF', ['#7C5CFF', '#4F8CFF', '#22C3B5']],
