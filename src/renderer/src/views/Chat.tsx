@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { IProviderOptions, ISessionHubSession, IToolEntry, SessionEntry } from '@core/sessionHub';
-import { Menu, Tip } from '../components/Floating';
+import { Menu } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
 import { ReviewerMark } from '../components/ReviewerDialog';
@@ -145,6 +145,32 @@ function Thinking({ text, streaming }: { text: string; streaming?: boolean }) {
 	);
 }
 
+function WaitingActions({ sessionId, entryId, hasText }: { sessionId: string; entryId: string; hasText: boolean }) {
+	const session = useSession(sessionId);
+	const [pending, setPending] = useState(false);
+	if (session?.state !== 'busy') {
+		return null;
+	}
+	async function read(stop: boolean) {
+		if (pending) {
+			return;
+		}
+		setPending(true);
+		try {
+			await attempt(stop ? hub.interrupt(sessionId, true, entryId) : hub.askNow(sessionId, '', entryId), '메시지를 바로 읽지 못했습니다');
+		} finally {
+			setPending(false);
+		}
+	}
+	return (
+		<span className="inline-flex items-center gap-0.5">
+			<Clock size={11} />안 읽음
+			{hasText && <IconButton size="xs" icon={MessageCircleQuestion} label="이 글에 바로 답 받기 (하던 일은 계속)" className="text-accent" disabled={pending} onClick={() => void read(false)} />}
+			<IconButton size="xs" icon={Square} tone="danger" label="하던 일을 멈추고 대기 중인 메시지 순서대로 읽기" disabled={pending} onClick={() => void read(true)} />
+		</span>
+	);
+}
+
 const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; sessionId: string }) {
 	switch (entry.type) {
 		case 'user':
@@ -154,7 +180,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 						{entry.from && <span className="inline-flex items-center gap-1 text-accent"><ArrowRightLeft size={11} />{entry.from.name}</span>}
 						{entry.broadcast && <Chip tone="accent">관리창 지시</Chip>}
 						{entry.quick && <Chip tone="accent">바로 묻기</Chip>}
-						{entry.waiting && <Tip label="일하는 중이라 아직 읽지 않았습니다"><span className="inline-flex items-center gap-0.5"><Clock size={11} />안 읽음</span></Tip>}
+						{entry.waiting && <WaitingActions key={entry.id} sessionId={sessionId} entryId={entry.id} hasText={!!entry.text.trim()} />}
 						<span>{formatClock(entry.ts)}</span>
 					</div>
 					<div className={cx('selectable max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md px-3.5 py-2 text-[13px]', entry.from ? 'bg-accent-soft' : 'grad-soft ring-1 ring-[color-mix(in_srgb,var(--g2)_22%,transparent)]')}>

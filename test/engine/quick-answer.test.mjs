@@ -222,6 +222,35 @@ describe('작업 중 즉시 보내기', () => {
 		}
 	});
 
+	test('차례를 닫는 중에 받은 메시지로 끝나는 차례나 다음 차례를 멈출 수 없다', async () => {
+		const hub = await openHub();
+		let release;
+		const gate = new Promise(resolve => { release = resolve; });
+		try {
+			const session = await hub.core.createSession({ kind: 'codex', name: '마감', cwd: hub.dir });
+			await hub.core.sendMessage(session.id, '첫 작업', []);
+			const agent = hub.agentFor(session.id);
+			let closing = false;
+			hub.core.collectReportFiles = async () => { closing = true; await gate; return []; };
+			agent.emit({ type: 'turn-end', ok: true, durationMs: 1 });
+			await until(() => closing, '차례 마감 중');
+			await hub.core.sendMessage(session.id, '다음 작업', []);
+			const sent = (await hub.core.getHistory(session.id)).at(-1);
+			assert.equal(sent.text, '다음 작업');
+			assert.ok(!sent.waiting);
+			await hub.core.interrupt(session.id, true, sent.id);
+			release();
+			await until(() => agent.sent.length === 2, '다음 차례 시작');
+			await hub.core.interrupt(session.id, true, sent.id);
+			assert.equal(agent.interrupts, 0);
+			assert.equal((await hub.core.getSnapshot()).sessions.find(s => s.id === session.id).state, 'busy');
+		} finally {
+			release();
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
 	test('멈추고 읽기: Codex 는 줄에 남긴 메시지를 멈춘 뒤 넘기고, 그냥 멈추면 버린다', async () => {
 		const hub = await openHub();
 		try {
@@ -232,7 +261,15 @@ describe('작업 중 즉시 보내기', () => {
 				await until(async () => (await hub.core.getSnapshot()).sessions.find(item => item.id === session.id)?.state === 'busy', '작업 중');
 				await hub.core.sendMessage(session.id, '그만하고 이것부터', []);
 				const queued = agent.sent.length;
-				await hub.core.interrupt(session.id, thenRead);
+				const entryId = (await hub.core.getHistory(session.id)).at(-1).id;
+				await hub.core.interrupt(session.id, true, '이미-읽은-메시지');
+				await delay(30);
+				assert.equal(agent.sent.length, queued);
+				await hub.core.interrupt(session.id, thenRead, thenRead ? entryId : undefined);
+				if (thenRead) {
+					await hub.core.interrupt(session.id, true, entryId);
+					assert.equal(agent.interrupts, 1);
+				}
 				await delay(30);
 				return [queued, agent.sent.map(item => item.text)];
 			};

@@ -568,7 +568,7 @@ export interface ISessionHubService {
 
 	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
 	/** 하던 일을 멈춘다. thenRead 면 작업 중에 보낸(아직 읽지 않은) 메시지를 버리지 않고 멈춘 뒤 바로 읽게 한다. */
-	interrupt(sessionId: string, thenRead?: boolean): Promise<void>;
+	interrupt(sessionId: string, thenRead?: boolean, waitingEntryId?: string): Promise<void>;
 	wake(sessionId: string): Promise<void>;
 	sleep(sessionId: string): Promise<void>;
 	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;

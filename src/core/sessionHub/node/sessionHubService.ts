@@ -2549,7 +2549,7 @@ export class SessionHubCore implements ISessionHubService {
 		// 답을 기다리던 질문은 이 메시지로 답한 것으로 본다. 답은 세션에 한 번만 전달된다.
 		const answering = options.answer || (!options.broadcast && runtime.pendingQuestions.size > 0);
 		// 작업 중에 보낸 메시지는 에이전트가 읽고 답할 때까지 "읽기 전"으로 둔다. 화면은 이것으로 즉시 답·멈추고 읽기를 보여 준다.
-		const waiting = runtime.state === 'busy' && !answering;
+		const waiting = runtime.state === 'busy' && !runtime.endingTurn && !answering;
 		const entryId = this.newEntryId();
 		await this.addEntry(runtime, {
 			id: entryId, ts: Date.now(), type: 'user', text,
@@ -2659,10 +2659,14 @@ export class SessionHubCore implements ISessionHubService {
 		await this.submit(runtime, text, [], { answer: true });
 	}
 
-	async interrupt(sessionId: string, thenRead = false): Promise<void> {
+	async interrupt(sessionId: string, thenRead = false, waitingEntryId?: string): Promise<void> {
 		await this.ready;
 		const runtime = this.runtime(sessionId);
 		if (runtime.state !== 'busy' || !runtime.process) {
+			return;
+		}
+		// 화면에 남은 옛 단추로 이미 다음 작업에 들어간 세션을 멈추지 않는다.
+		if (waitingEntryId !== undefined && (!thenRead || runtime.endingTurn || !runtime.waiting.has(waitingEntryId) || runtime.interrupted)) {
 			return;
 		}
 		runtime.interrupted = true;
