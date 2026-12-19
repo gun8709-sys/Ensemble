@@ -44,7 +44,12 @@ describe('알아서 맡기기 규칙', () => {
 		assert.equal(dispatch.remainingPercent([], now), undefined);
 		assert.equal(dispatch.remainingPercent([{ id: 'five_hour', usedPercent: 20 }, { id: 'seven_day', usedPercent: 30 }, { id: 'overage', usedPercent: 100, status: 'rejected' }], now), 70, '추가 사용량 창은 보지 않는다');
 		assert.equal(dispatch.remainingPercent([{ id: 'five_hour', usedPercent: 97, status: 'rejected' }, { id: 'seven_day', usedPercent: 30 }], now), 0, '막힌 창은 쓴 비율과 상관없이 0');
-		assert.deepEqual(dispatch.normalizeUsageRouting({ margin: 500, reserve: -3 }), { enabled: true, margin: 100, reserve: 0 });
+		assert.deepEqual(dispatch.normalizeUsageRouting({ margin: 500, reserve: -3 }), { enabled: true, margin: 100, reserve: 0, excluded: [] });
+		assert.deepEqual([
+			dispatch.normalizeUsageRouting({ excluded: ['codex', 'codex', 'gemini'] }).excluded,
+			dispatch.normalizeUsageRouting({ excluded: ['claude', 'codex'] }).excluded,
+			dispatch.normalizeUsageRouting({ excluded: 'codex' }).excluded,
+		], [['codex'], [], []], '아는 AI 만, 겹치지 않게, 둘 다 빼면 아무것도 빼지 않는다');
 		assert.deepEqual(dispatch.normalizeUsageRouting(undefined), dispatch.DEFAULT_USAGE_ROUTING);
 	});
 
@@ -79,6 +84,46 @@ describe('알아서 맡기기 규칙', () => {
 		const moved = dispatch.planDispatch('로그인 화면 버그 다시 봐줘', [claudeLogin, codexIdle], exhausted);
 		assert.deepEqual([moved.sessionId, moved.kind], ['b', 'codex'], '거의 다 쓴 AI 의 세션은 하던 일이라도 피한다');
 		assert.equal(dispatch.planDispatch('"로그인 화면 버그 수정" 세션은 표도 넣어', [claudeLogin, codexIdle], exhausted).sessionId, 'c', '이름으로 콕 집으면 그대로');
+	});
+
+	test('설정에서 뺀 AI 는 사용량과 상관없이 알아서 맡기지 않는다', () => {
+		const usages = (claude, codex, codexAvailable = true) => [
+			{ kind: 'claude', label: 'Claude', available: true, remaining: claude },
+			{ kind: 'codex', label: 'Codex', available: codexAvailable, remaining: codex },
+		];
+		for (const kind of ['claude', 'codex']) {
+			const off = dispatch.usagePreference([], { enabled: false, excluded: [kind] });
+			const owner = candidate('old', '로그인', { kind, state: 'idle', issueKey: 'AI-76', baseName: '배포' });
+			const pick = text => dispatch.planDispatch(text, [owner], off);
+			for (const text of ['로그인 세션 만료 오류 고쳐줘', '로그인 세션이 끊겨', kind === 'claude' ? '코덱스로 로그인 세션 만료 오류 수정' : '클로드로 로그인 세션 만료 오류 수정', '재로그인 오류를 고쳐줘', '로그인 화면을 개선해줘', '배포 오류', '재로그인 세션은 확인해줘', kind === 'claude' ? '코덱스로 로그인 확인' : '클로드로 로그인 확인']) {
+				assert.notEqual(pick(text).kind, kind, text);
+			}
+			for (const text of ['로그인 세션에 전달', '"로그인" 세션은 확인해줘', 'AI-76 이어서 해']) {
+				assert.equal(pick(text).sessionId, 'old', text);
+			}
+		}
+		const noCodex = { enabled: true, margin: 15, reserve: 10, excluded: ['codex'] };
+		assert.deepEqual(dispatch.usagePreference(usages(5, 100), noCodex), { prefer: 'claude', avoid: ['codex'], excluded: ['codex'], note: '설정에서 Codex 빼 둠' }, 'Codex 가 훨씬 많이 남아도 Claude');
+		assert.deepEqual(dispatch.usagePreference(usages(30, 100), { ...noCodex, enabled: false }), { prefer: 'claude', avoid: ['codex'], excluded: ['codex'], note: '설정에서 Codex 빼 둠' }, '사용량 따라 고르기를 꺼도 뺀다');
+		const noClaude = { enabled: true, margin: 15, reserve: 10, excluded: ['claude'] };
+		assert.deepEqual(dispatch.usagePreference(usages(90, 20), noClaude), { prefer: 'codex', avoid: ['claude'], excluded: ['claude'], note: '설정에서 Claude 빼 둠' });
+		for (const list of [usages(90, 20, false), [], usages(90, 20).slice(1)]) {
+			const preference = dispatch.usagePreference(list, noClaude);
+			assert.equal(dispatch.planDispatch('새 작업', [], preference).kind, 'codex', '로그인이나 사용량 정보가 없어도 제외 유지');
+			assert.deepEqual(preference.avoid, ['claude']);
+		}
+
+		const claudeLogin = candidate('c', '로그인 화면 버그 수정', { kind: 'claude', state: 'idle' });
+		const codexIdle = candidate('b', '세션 2', { kind: 'codex', state: 'idle' });
+		const claudeAwake = candidate('a', '세션 1', { kind: 'claude', state: 'awake' });
+		const off = dispatch.usagePreference(usages(90, 20), noClaude);
+		const moved = dispatch.planDispatch('로그인 화면 버그 다시 봐줘', [claudeLogin, codexIdle], off);
+		assert.deepEqual([moved.sessionId, moved.kind], ['b', 'codex'], '뺀 AI 의 세션은 하던 일이라도 맡기지 않는다');
+		assert.match(moved.reason, /설정에서 Claude 빼 둠/);
+		const fresh = dispatch.planDispatch('배포 스크립트 점검', [claudeAwake], off);
+		assert.deepEqual([fresh.route, fresh.kind], ['new', 'codex'], '남는 세션이 뺀 AI 뿐이면 다른 AI 로 새로 만든다');
+		assert.equal(dispatch.planDispatch('클로드로 배포 스크립트 점검', [claudeAwake, codexIdle], off).sessionId, 'a', '지시에서 AI 를 말하면 그대로');
+		assert.equal(dispatch.planDispatch('"로그인 화면 버그 수정" 세션은 표도 넣어', [claudeLogin, codexIdle], off).sessionId, 'c', '이름으로 콕 집으면 그대로');
 	});
 
 	test('하던 세션 → 남는 세션 → 새 세션 순서로 고른다', () => {
@@ -845,13 +890,15 @@ describe('남은 사용량 따라 고르기 설정 (세션 허브)', () => {
 	test('기본은 켜짐이고, 바꾼 설정은 스냅숏에 보이고 다시 켜도 남는다', async () => {
 		const hub = await openHub(dir);
 		assert.deepEqual((await hub.core.getSnapshot()).usageRouting, dispatch.DEFAULT_USAGE_ROUTING);
-		assert.deepEqual(await hub.core.setUsageRouting({ margin: 30, reserve: 999 }), { enabled: true, margin: 30, reserve: 90 }, '범위 밖 값은 맞춘다');
+		assert.deepEqual(await hub.core.setUsageRouting({ margin: 30, reserve: 999 }), { enabled: true, margin: 30, reserve: 90, excluded: [] }, '범위 밖 값은 맞춘다');
+		await hub.core.setUsageRouting({ excluded: ['codex'] });
 		await hub.core.setUsageRouting({ enabled: false });
-		assert.deepEqual((await hub.core.getSnapshot()).usageRouting, { enabled: false, margin: 30, reserve: 90 }, '준 것만 바꾼다');
+		assert.deepEqual((await hub.core.getSnapshot()).usageRouting, { enabled: false, margin: 30, reserve: 90, excluded: ['codex'] }, '준 것만 바꾼다');
 		await hub.close();
 		const again = await openHub(dir);
 		await until(async () => (await again.core.getSnapshot()).usageRouting.margin === 30, '다시 켜도 설정이 남음');
 		assert.equal((await again.core.getSnapshot()).usageRouting.enabled, false);
+		assert.deepEqual((await again.core.getSnapshot()).usageRouting.excluded, ['codex'], '뺀 AI 도 남는다');
 		await again.close();
 	});
 });

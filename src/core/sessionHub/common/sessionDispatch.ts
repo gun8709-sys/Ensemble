@@ -252,6 +252,8 @@ function relevance(terms: readonly string[], candidate: IDispatchCandidate): { s
 //   - 남은 양: 5시간·1주 창 가운데 가장 적게 남은 것 (모델별 1주 창은 보지 않는다). 다시 채워질 때가 지난 창은 다 남은 것으로 본다.
 //   - 아낌 기준(reserve) 아래로 남은 AI 는 다른 AI 가 쓸 수 있으면 피한다 (하던 일을 이어 받는 것도).
 //   - 둘 다 넉넉하면 차이가 margin(%p) 이상일 때만 많이 남은 쪽을 먼저 고른다. 하던 일·이름·일감 키로 콕 집은 세션은 그대로다.
+//   - 설정에서 뺀 AI(excluded)는 사용량과 상관없이(사용량 따라 고르기를 꺼도) 알아서 맡기지 않는다. 하던 일도 다른 AI 에 맡긴다.
+//     지시에서 그 AI 를 말하거나 세션을 콕 집으면 그대로 따른다. 남은 AI 가 로그인되지 않아도 제외한 AI 로 돌아가지 않는다.
 
 /** 사용량에 따라 나누기 설정. */
 export interface IUsageRouting {
@@ -260,9 +262,12 @@ export interface IUsageRouting {
 	readonly margin: number;
 	/** 이만큼(%) 아래로 남은 AI 는 피한다. */
 	readonly reserve: number;
+	/** 사용량과 상관없이 알아서 맡기지 않을 AI (둘 다 뺄 수는 없다). */
+	readonly excluded: readonly DispatchKind[];
 }
 
-export const DEFAULT_USAGE_ROUTING: IUsageRouting = { enabled: true, margin: 15, reserve: 10 };
+export const DEFAULT_USAGE_ROUTING: IUsageRouting = { enabled: true, margin: 15, reserve: 10, excluded: [] };
+const DISPATCH_KINDS: readonly DispatchKind[] = ['claude', 'codex'];
 
 /** 설정 값을 쓸 수 있는 범위로 맞춘다. */
 export function normalizeUsageRouting(value: Partial<IUsageRouting> | undefined): IUsageRouting {
@@ -271,7 +276,14 @@ export function normalizeUsageRouting(value: Partial<IUsageRouting> | undefined)
 		enabled: typeof value?.enabled === 'boolean' ? value.enabled : DEFAULT_USAGE_ROUTING.enabled,
 		margin: clamp(value?.margin, DEFAULT_USAGE_ROUTING.margin, 100),
 		reserve: clamp(value?.reserve, DEFAULT_USAGE_ROUTING.reserve, 90),
+		excluded: normalizeExcluded(value?.excluded),
 	};
+}
+
+/** 뺄 AI 목록을 다듬는다: 아는 AI 만, 겹치지 않게. 모두 빼면 맡길 데가 없으므로 아무것도 빼지 않는다. */
+function normalizeExcluded(value: unknown): DispatchKind[] {
+	const kinds = DISPATCH_KINDS.filter(kind => Array.isArray(value) && value.includes(kind));
+	return kinds.length < DISPATCH_KINDS.length ? kinds : [];
 }
 
 /** AI 하나의 쓸 수 있는지와 남은 양. */
@@ -290,6 +302,7 @@ export interface IUsagePreference {
 	readonly prefer?: DispatchKind;
 	/** 피할 AI (남은 양이 아낌 기준 아래). */
 	readonly avoid: readonly DispatchKind[];
+	readonly excluded?: readonly DispatchKind[];
 	/** 사람에게 보일 까닭. */
 	readonly note?: string;
 }
@@ -310,8 +323,20 @@ export function remainingPercent(windows: readonly { readonly id: string; readon
 	return Math.min(...main.map(window => window.resetsAt && window.resetsAt <= now ? 100 : window.status === 'rejected' ? 0 : Math.max(0, 100 - window.usedPercent)));
 }
 
-/** AI 별 남은 양으로 먼저 고를 AI 와 피할 AI 를 정한다. */
+/** AI 별 남은 양과 설정에서 뺀 AI 로 먼저 고를 AI 와 피할 AI 를 정한다. */
 export function usagePreference(usages: readonly IKindUsage[], routing: IUsageRouting): IUsagePreference {
+	const excluded = normalizeExcluded(routing.excluded);
+	if (excluded.length) {
+		const prefer = excluded[0] === 'claude' ? 'codex' : 'claude';
+		const ready = usages.some(usage => usage.kind === prefer && usage.available);
+		const note = `설정에서 ${KIND_LABEL[excluded[0]]} 빼 둠`;
+		return { prefer, avoid: excluded, excluded, note: ready ? note : `${note} · ${KIND_LABEL[prefer]} 설치와 로그인을 확인하세요` };
+	}
+	return byRemaining(usages, routing);
+}
+
+/** 남은 양만으로 먼저 고를 AI 와 피할 AI 를 정한다. */
+function byRemaining(usages: readonly IKindUsage[], routing: IUsageRouting): IUsagePreference {
 	const usable = usages.filter(usage => usage.available);
 	if (!routing.enabled || usable.length < 2) {
 		return { avoid: [] };
@@ -427,7 +452,23 @@ export function planDispatch(text: string, candidates: readonly IDispatchCandida
 	// 지시에 세션 이름이 나오면 그 세션. 긴 이름부터 맞춰 본다.
 	const named = visible.flatMap(candidate => [candidate.name, candidate.baseName].filter((name): name is string => !!name && name.length >= 2).map(name => ({ candidate, name })))
 		.sort((a, b) => b.name.length - a.name.length)
-		.find(({ name }) => lower.includes(name.toLowerCase()));
+		.find(({ candidate, name }) => {
+			const key = name.toLowerCase();
+			if (!usage?.excluded?.includes(kindOf(candidate)) || asked === kindOf(candidate)) {
+				return lower.includes(key);
+			}
+			// 제외한 AI는 이름이 일반 문장에 우연히 나온 것만으로 선택하지 않는다.
+			for (let i = lower.indexOf(key); i >= 0; i = lower.indexOf(key, i + 1)) {
+				const before = lower.slice(0, i);
+				const after = lower.slice(i + key.length);
+				const quoted = /(?:^|[\s,])["'“‘]$/.test(before) && /^["'”’]\s*세션/.test(after);
+				const recipient = !asked && /(?:^|[\s,])$/.test(before) && /^\s*세션(?:에|에게|한테|으로)\s*(?:전달|맡|보내|넘겨|요청|시켜)/.test(after);
+				if (quoted || recipient) {
+					return true;
+				}
+			}
+			return false;
+		});
 	if (named) {
 		return { route: 'continue', sessionId: named.candidate.id, sessionName: named.candidate.name, reason: `지시에 이름이 나온 세션`, kind: kindOf(named.candidate) };
 	}

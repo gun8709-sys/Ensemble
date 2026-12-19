@@ -6463,7 +6463,7 @@
 		let saving = false;
 		const draw = data => {
 			body.textContent = '';
-			const routing = data.routing || { enabled: false, margin: 15, reserve: 10 };
+			const routing = data.routing || { enabled: false, margin: 15, reserve: 10, excluded: [] };
 			const editable = data.editable !== false;
 			const save = async (change, done) => {
 				if (saving) {
@@ -6486,7 +6486,7 @@
 			box.type = 'checkbox';
 			box.checked = !!routing.enabled;
 			box.disabled = !editable;
-			box.addEventListener('change', () => save({ enabled: box.checked }, box.checked ? '남은 사용량이 많은 AI 에 일을 더 줍니다.' : '사용량을 보지 않고 전처럼 맡깁니다 (새 세션은 Claude).'));
+			box.addEventListener('change', () => save({ enabled: box.checked }, box.checked ? '남은 사용량이 많은 AI 에 일을 더 줍니다.' : '사용량 비교를 껐습니다. AI별 자동 배정 설정은 유지됩니다.'));
 			option.appendChild(box);
 			const text = el('div');
 			text.appendChild(el('div', 'kind-name', routing.enabled ? '켜짐' : '꺼짐'));
@@ -6515,9 +6515,28 @@
 			choices('거의 다 쓴 AI 피하기', '이만큼 아래로 남은 AI 는 하던 일도 다른 AI 에 맡깁니다.',
 				USAGE_RESERVES, routing.reserve, value => value ? value + '% 아래' : '피하지 않음', 'reserve');
 
+			// 사용량과 상관없이 알아서 맡기지 않을 AI (PC 설정과 같음). 둘 다 뺄 수는 없다.
+			const excluded = Array.isArray(routing.excluded) ? routing.excluded : [];
+			body.appendChild(el('div', 'notify-label', '알아서 맡길 AI'));
+			body.appendChild(el('p', 'muted', '끄면 자동 배정에서 제외합니다. AI나 세션, 일감 번호를 직접 지정하면 해당 지시를 따릅니다. 둘 다 끌 수는 없습니다.'));
+			const kindRow = el('div', 'notify-row');
+			for (const kind of ['claude', 'codex']) {
+				const label = ((data.usages || []).find(usage => usage.kind === kind) || {}).label || (kind === 'codex' ? 'Codex' : 'Claude');
+				const out = excluded.includes(kind);
+				const chip = button('chip-button' + (out ? '' : ' on'), label + (out ? ' 안 씀' : ' 씀'), () => {
+					const next = out ? excluded.filter(item => item !== kind) : excluded.concat(kind);
+					save({ excluded: next }, out ? label + ' 에 다시 맡깁니다.' : label + ' 에는 알아서 맡기지 않습니다.');
+				});
+				chip.disabled = !editable || (!out && excluded.length > 0);
+				chip.setAttribute('aria-pressed', out ? 'false' : 'true');
+				kindRow.appendChild(chip);
+			}
+			body.appendChild(kindRow);
+
 			const known = (data.usages || []).filter(usage => usage.remaining !== undefined && usage.remaining !== null);
 			const amounts = known.map(usage => usage.label + ' ' + usage.remaining + '%').join(' · ');
-			const now = !routing.enabled ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+			const now = !routing.enabled && !data.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+				: !routing.enabled ? '사용량 따라 고르기는 꺼져 있습니다. 지금: ' + data.note
 				: data.note ? '지금: ' + data.note
 					: '지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다' + (amounts ? ' (' + amounts + ')' : '') + '.';
 			body.appendChild(el('p', 'muted usage-routing-now', now));

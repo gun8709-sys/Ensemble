@@ -196,7 +196,7 @@ function UsageRoutingSetting() {
 		<div className="mt-4 space-y-2.5 border-t border-line pt-3 text-[12.5px]">
 			<div className="flex items-center gap-3">
 				<span className="flex-1">남은 사용량 따라 AI 고르기 <span className="text-faint">(관리창에서 AI 를 말하지 않고 맡긴 일을 많이 남은 AI 쪽에 더 줌)</span></span>
-				<Toggle on={routing.enabled} onChange={enabled => change({ enabled })} label={routing.enabled ? '끄기 (Claude 먼저, 전처럼)' : '켜기'} />
+				<Toggle on={routing.enabled} onChange={enabled => change({ enabled })} label={routing.enabled ? '사용량 비교 끄기' : '켜기'} />
 			</div>
 			<div className="flex items-center gap-3">
 				<span className="flex-1">많이 남은 쪽 먼저 <span className="text-faint">(5시간·1주 중 적게 남은 양의 차이가 이만큼 나면)</span></span>
@@ -210,8 +210,22 @@ function UsageRoutingSetting() {
 					{RESERVE_OPTIONS.map(value => <option key={value} value={value}>{value ? `${value}% 아래면 피함` : '피하지 않음'}</option>)}
 				</select>
 			</div>
+			{(['claude', 'codex'] as const).map(kind => {
+				const label = usages.find(usage => usage.kind === kind)?.label ?? (kind === 'codex' ? 'Codex' : 'Claude');
+				const excluded = routing.excluded.includes(kind);
+				// 둘 다 빼면 맡길 데가 없으므로, 다른 AI 를 이미 뺐으면 이 AI 는 뺄 수 없다.
+				const locked = !excluded && routing.excluded.length > 0;
+				return (
+					<div key={kind} className="flex items-center gap-3">
+						<span className="flex-1">{label} 에 알아서 맡기기 <span className="text-faint">(끄면 자동 배정에서 제외합니다. AI나 세션, 일감 번호를 직접 지정하면 해당 지시를 따릅니다)</span></span>
+						<Toggle disabled={locked} on={!excluded} onChange={use => { if (use || !locked) { change({ excluded: use ? routing.excluded.filter(item => item !== kind) : [...routing.excluded, kind] }); } }}
+							label={excluded ? `${label} 다시 쓰기` : locked ? '둘 다 뺄 수는 없습니다' : `${label} 빼기`} />
+					</div>
+				);
+			})}
 			<div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
-				{!routing.enabled ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+				{!routing.enabled && !now.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+					: !routing.enabled ? `사용량 따라 고르기는 꺼져 있습니다. 지금: ${now.note}`
 					: now.note ? `지금: ${now.note}` : `지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다${usages.some(usage => usage.remaining !== undefined) ? ` (${usages.filter(usage => usage.remaining !== undefined).map(usage => `${usage.label} ${Math.round(usage.remaining!)}%`).join(' · ')})` : ''}.`}
 				<span className="text-faint"> 지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.</span>
 			</div>
@@ -219,10 +233,10 @@ function UsageRoutingSetting() {
 	);
 }
 
-function Toggle({ on, onChange, label }: { on: boolean; onChange: (value: boolean) => void; label: string }) {
+function Toggle({ on, onChange, label, disabled }: { disabled?: boolean; on: boolean; onChange: (value: boolean) => void; label: string }) {
 	return (
 		<Tip label={label}>
-			<button type="button" role="switch" aria-checked={on} onClick={() => onChange(!on)} className={`relative h-5 w-9 rounded-full transition-colors duration-200 ${on ? 'bg-accent' : 'bg-line-strong'}`}>
+			<button type="button" role="switch" disabled={disabled} aria-label={label} aria-checked={on} onClick={() => onChange(!on)} className={`relative h-5 w-9 rounded-full disabled:opacity-50 transition-colors duration-200 ${on ? 'bg-accent' : 'bg-line-strong'}`}>
 				<motion.span className="absolute top-0.5 h-4 w-4 rounded-full bg-white shadow" animate={{ left: on ? 18 : 2 }} transition={{ duration: 0.18, ease: EASE }} />
 			</button>
 		</Tip>

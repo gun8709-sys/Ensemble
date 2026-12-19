@@ -81,6 +81,7 @@ function QuestionInbox() {
 /** 지시 입력. 고른 세션이 있으면 그 세션들에, 없으면 알아서 맞는 세션을 찾아 맡긴다. */
 function CommandBar({ selected, clearSelection, sessions }: { selected: readonly string[]; clearSelection: () => void; sessions: readonly ISessionHubSession[] }) {
 	const [text, setText, clear] = useDraft('command');
+	const routingKey = useStore(state => JSON.stringify(state.snapshot?.usageRouting));
 	const [plan, setPlan] = useState<IDispatchPlan | undefined>();
 	const [chosen, setChosen] = useState<string | undefined>();
 	const [sending, setSending] = useState(false);
@@ -102,11 +103,13 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 			setPlan(undefined);
 			return;
 		}
+		let active = true;
+		setPlan(undefined);
 		const timer = setTimeout(() => {
-			void hub.planDispatch(text).then(setPlan, () => setPlan(undefined));
+			void hub.planDispatch(text).then(value => { if (active) { setPlan(value); } }, () => undefined);
 		}, 350);
-		return () => clearTimeout(timer);
-	}, [text, selected.length]);
+		return () => { active = false; clearTimeout(timer); };
+	}, [text, selected.length, routingKey]);
 
 	useEffect(() => {
 		if (!makesNew || kindOptions) {
@@ -147,7 +150,9 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 				toast(result.failed.length ? `${result.sent}곳에 전함, ${result.failed.length}곳 실패 — ${result.failed.map(item => `${item.name}: ${item.error}`).join(' / ')}` : `${result.sent}개 세션에 지시했습니다`, result.failed.length ? 'error' : 'ok');
 			}
 		} else {
-			const result = await attempt(hub.dispatch(value, chosen, chosen ? undefined : kindSettings, attachments), '맡기지 못했습니다');
+			const latest = chosen ? undefined : plan ?? await hub.planDispatch(value).catch(() => undefined);
+			const settings = latest?.route === 'new' ? newSettings[latest.kind === SessionKind.Codex ? SessionKind.Codex : SessionKind.Claude] : undefined;
+			const result = await attempt(hub.dispatch(value, chosen, settings, attachments), '맡기지 못했습니다');
 			if (result) {
 				clear();
 				clearAttachments();

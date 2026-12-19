@@ -1479,9 +1479,20 @@ export class MobileConnectCore implements IMobileConnectService {
 				if (!hub.setUsageRouting) {
 					throw new RequestError(404, '이 PC 는 사용량 따라 고르기를 바꾸지 못합니다.');
 				}
-				const change: { enabled?: boolean; margin?: number; reserve?: number } = {};
+				const change: { enabled?: boolean; margin?: number; reserve?: number; excluded?: ('claude' | 'codex')[] } = {};
 				if (typeof data['enabled'] === 'boolean') {
 					change.enabled = data['enabled'];
+				}
+				// 사용량과 상관없이 알아서 맡기지 않을 AI (PC 에서 둘 다 빼는 것은 막는다).
+				if (data['excluded'] !== undefined) {
+					const excluded = data['excluded'];
+					if (!Array.isArray(excluded) || excluded.some(kind => kind !== 'claude' && kind !== 'codex')) {
+						throw new RequestError(400, '뺄 AI 는 claude·codex 목록이어야 합니다.');
+					}
+					if (excluded.includes('claude') && excluded.includes('codex')) {
+						throw new RequestError(400, 'Claude 와 Codex 를 둘 다 뺄 수는 없습니다.');
+					}
+					change.excluded = excluded;
 				}
 				for (const key of ['margin', 'reserve'] as const) {
 					if (data[key] !== undefined) {

@@ -90,7 +90,7 @@ describe('휴대폰 메뉴: 사용량 따라 AI 고르기', () => {
 	test('지금 설정과 판단을 받는다', async () => {
 		const response = await api('/api/usage-routing');
 		assert.equal(response.status, 200);
-		assert.deepEqual(response.json.routing, { enabled: true, margin: 15, reserve: 10 });
+		assert.deepEqual(response.json.routing, { enabled: true, margin: 15, reserve: 10, excluded: [] });
 		assert.equal(response.json.editable, true);
 		assert.ok(Array.isArray(response.json.usages));
 	});
@@ -98,12 +98,19 @@ describe('휴대폰 메뉴: 사용량 따라 AI 고르기', () => {
 	test('휴대폰에서 켜고 끄고 기준을 바꾸면 PC 설정에도 남는다', async () => {
 		let response = await api('/api/usage-routing/set', { margin: 30, reserve: 0 });
 		assert.equal(response.status, 200);
-		assert.deepEqual(response.json.routing, { enabled: true, margin: 30, reserve: 0 });
+		assert.deepEqual(response.json.routing, { enabled: true, margin: 30, reserve: 0, excluded: [] });
 		response = await api('/api/usage-routing/set', { enabled: false });
-		assert.deepEqual(response.json.routing, { enabled: false, margin: 30, reserve: 0 });
-		assert.deepEqual((await hub.core.getSnapshot()).usageRouting, { enabled: false, margin: 30, reserve: 0 });
+		assert.deepEqual(response.json.routing, { enabled: false, margin: 30, reserve: 0, excluded: [] });
+		assert.deepEqual((await hub.core.getSnapshot()).usageRouting, { enabled: false, margin: 30, reserve: 0, excluded: [] });
+		response = await api('/api/usage-routing/set', { excluded: ['codex'] });
+		assert.deepEqual(response.json.routing.excluded, ['codex'], '휴대폰에서 뺀 AI 도 PC 설정에 남는다');
+		assert.match(response.json.note, /설정에서 .* 빼 둠/);
+		assert.equal((await api('/api/usage-routing/set', { excluded: ['claude', 'codex'] })).status, 400, '둘 다 뺄 수는 없다');
+		assert.equal((await api('/api/usage-routing/set', { excluded: ['gemini'] })).status, 400);
+		response = await api('/api/usage-routing/set', { excluded: [] });
+		assert.deepEqual(response.json.routing.excluded, []);
 		response = await api('/api/usage-routing/set', { enabled: true, margin: 15, reserve: 10 });
-		assert.deepEqual(response.json.routing, { enabled: true, margin: 15, reserve: 10 });
+		assert.deepEqual(response.json.routing, { enabled: true, margin: 15, reserve: 10, excluded: [] });
 	});
 
 	test('숫자가 아닌 기준은 거절한다', async () => {
