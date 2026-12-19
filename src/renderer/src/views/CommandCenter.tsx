@@ -16,10 +16,14 @@ import { hub } from '../lib/engine';
 import { cx, oneLine } from '../lib/format';
 import { useSessions } from '../lib/hooks';
 import { attempt, toast, useStore } from '../lib/store';
-import { AgentCard, DELETE_HISTORY_OPTION } from './AgentCard';
+import { AgentCard, DELETE_HISTORY_OPTION, isHelperSession } from './AgentCard';
 import { openNewSession } from './NewSession';
 import { QuestionCard } from './Question';
 import { ReportFeed } from './Reports';
+
+function canAssign(session: ISessionHubSession): boolean {
+	return !session.reviewer && !isHelperSession(session);
+}
 
 const STATE_RANK: Record<string, number> = { busy: 1, awake: 2, error: 3, idle: 4 };
 
@@ -82,13 +86,19 @@ function QuestionInbox() {
 function CommandBar({ selected, clearSelection, sessions }: { selected: readonly string[]; clearSelection: () => void; sessions: readonly ISessionHubSession[] }) {
 	const [text, setText, clear] = useDraft('command');
 	const routingKey = useStore(state => JSON.stringify(state.snapshot?.usageRouting));
-	const [plan, setPlan] = useState<IDispatchPlan | undefined>();
+	const [preview, setPlan] = useState<IDispatchPlan | undefined>();
+	const plan = preview?.sessionId && !sessions.some(session => session.id === preview.sessionId && canAssign(session)) ? undefined : preview;
 	const [chosen, setChosen] = useState<string | undefined>();
 	const [sending, setSending] = useState(false);
 	const { attachments, remove: removeAttachment, clear: clearAttachments, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments();
 	const input = useRef<HTMLTextAreaElement>(null);
-	const targets = sessions.filter(session => selected.includes(session.id));
-	const chosenSession = sessions.find(session => session.id === chosen);
+	const targets = sessions.filter(session => selected.includes(session.id) && canAssign(session));
+	const chosenSession = sessions.find(session => session.id === chosen && canAssign(session));
+	useEffect(() => {
+		if (chosen && !chosenSession) {
+			setChosen(undefined);
+		}
+	}, [chosen, chosenSession]);
 	// 새 세션이 받을 지시면 그 세션의 모델·생각 깊이·권한을 미리 고른다. 고른 값은 이 창을 닫기 전까지 AI 마다 남는다.
 	// 지시에 "코덱스로" 처럼 AI 를 말하면 새 세션은 그 AI 로 만들어지므로, 그 AI 의 목록을 보인다.
 	const [newOptions, setNewOptions] = useState<Partial<Record<SessionKind, IProviderOptions>>>({});
@@ -134,6 +144,10 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 		if ((!value && !attachments.length) || sending) {
 			return;
 		}
+		if (selected.length !== targets.length || (!targets.length && chosen && !chosenSession)) {
+			toast('지시할 수 있는 세션이 바뀌었습니다. 대상을 다시 골라 주세요', 'error');
+			return;
+		}
 		if (!value && !targets.length) {
 			// 누구에게 맡길지는 지시 글로 정한다. 첨부만으로는 맡기지 않는다.
 			toast('첨부와 함께 할 일을 적으세요', 'error');
@@ -166,8 +180,7 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 	const pickItems = [
 		{ icon: Sparkles, label: '알아서 고르기', onSelect: () => setChosen(undefined) },
 		'divider' as const,
-		// 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않는다 (엔진도 막는다)
-		...sessions.filter(session => !session.hidden && !session.reviewer).slice(0, 30).map(session => ({ label: session.name, onSelect: () => setChosen(session.id) })),
+		...sessions.filter(session => !session.hidden && canAssign(session)).slice(0, 30).map(session => ({ label: session.name, onSelect: () => setChosen(session.id) })),
 	];
 
 	return (
@@ -228,6 +241,12 @@ export function CommandCenter() {
 	const [filter, setFilter] = useState<Filter>('all');
 	const [showHidden, setShowHidden] = useState(false);
 	const [selected, setSelected] = useState<string[]>([]);
+	useEffect(() => {
+		setSelected(current => {
+			const next = current.filter(id => sessions.some(session => session.id === id && canAssign(session)));
+			return next.length === current.length ? current : next;
+		});
+	}, [sessions]);
 
 	const shown = useMemo(() => sessions
 		.filter(session => showHidden || !session.hidden)
@@ -246,9 +265,9 @@ export function CommandCenter() {
 	const grid = useFillGrid(scroller, sections.map(section => section.sessions.length), 12, sections.length * 20);
 
 	const toggle = (id: string) => {
-		// 고르기는 일괄 지시용이다. 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않으니 고르지 못하게 한다 (풀기는 된다)
-		if (!selected.includes(id) && sessions.find(session => session.id === id)?.reviewer) {
-			toast('리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다', 'error');
+		const session = sessions.find(item => item.id === id);
+		if (!selected.includes(id) && session && !canAssign(session)) {
+			toast(isHelperSession(session) ? '도우미는 일괄 지시에 고를 수 없습니다' : '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다', 'error');
 			return;
 		}
 		setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);

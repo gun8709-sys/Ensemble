@@ -414,11 +414,14 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 
 	test('남는 세션이 없으면 새 세션을 만들어 맡기고, 이름은 맡은 일로 짓는다', async () => {
 		// 가장 최근에 쓴 폴더가 새 세션의 작업 폴더가 된다.
-		const seed = await hub.core.createSession({ kind: 'claude', cwd: folder });
+		let seed = await hub.core.createSession({ kind: 'claude', cwd: folder });
 		await hub.core.sendMessage(seed.id, '시작', []);
 		assert.equal((await hub.core.planDispatch('로그인 화면 버그 고쳐줘')).route, 'new', '일하는 세션밖에 없으면 새 세션');
 		await hub.agentFor(seed.id).reply('준비됐습니다.');
 		await untilSettled(hub.core, seed.id);
+		assert.equal((await hub.core.planDispatch('로그인 화면 버그 고쳐줘')).route, 'new', '방금 일한 세션은 보호한다');
+		seed = await hub.core.createSession({ kind: 'claude', cwd: folder });
+		await hub.core.wake(seed.id);
 		const plan = await hub.core.planDispatch('로그인 화면 버그 고쳐줘');
 		assert.deepEqual([plan.route, plan.sessionId, plan.reason], ['idle', seed.id, '지시를 기다리던 세션']);
 
@@ -559,6 +562,10 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		await untilSettled(hub.core, requester.id);
 		await helperAgent.reply('안드로이드 12 에서 재현됨. 원인은 갱신 토큰 저장 누락.');
 		await until(() => agent.sent.some(item => item.text.startsWith('[도우미 결과]')), '도우미 결과 전달');
+		assert.ok(!(await sessions()).some(session => session.id === android.id));
+		const merged = await hub.core.getHistory(requester.id);
+		assert.ok(merged.some(entry => entry.type === 'assistant' && entry.text.includes('갱신 토큰 저장 누락')));
+		assert.ok(merged.some(entry => entry.type === 'user' && entry.text.includes('안드로이드에서 토큰 만료를 재현하세요.')));
 		assert.equal(agent.sent.find(item => item.text.startsWith('[도우미 결과]')).text,
 			`[도우미 결과] "안드로이드 확인" (ID ${android.id})\n맡은 일: 안드로이드 확인\n\n안드로이드 12 에서 재현됨. 원인은 갱신 토큰 저장 누락.`);
 	});
@@ -613,7 +620,7 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 	});
 });
 
-describe('세션 허브: 쉬는 세션을 먼저 도우미로', () => {
+describe('세션 허브: 도우미 전용 세션', () => {
 	let hub;
 
 	before(async () => {
@@ -628,7 +635,7 @@ describe('세션 허브: 쉬는 세션을 먼저 도우미로', () => {
 	const sessions = async () => (await hub.core.getSnapshot()).sessions;
 	const find = async id => (await sessions()).find(session => session.id === id);
 
-	test('같은 폴더에서 쉬는 세션을 먼저 쓰고, 권한은 맡긴 세션과 같게, 모델·생각 깊이는 맡긴 세션을 넘지 않게', async () => {
+	test('같은 폴더에서 쉬는 세션도 그대로 두고, 권한은 맡긴 세션과 같게, 모델·생각 깊이는 맡긴 세션을 넘지 않게', async () => {
 		const app = join(hub.dir, 'app');
 		const web = join(hub.dir, 'web');
 		await mkdir(app, { recursive: true });
@@ -657,22 +664,22 @@ describe('세션 허브: 쉬는 세션을 먼저 도우미로', () => {
 			] },
 		});
 		await until(async () => (await sessions()).filter(session => session.helperOf === requester.id).length === 2, '도우미 2개');
-		const reused = await find(resting.id);
-		assert.deepEqual([reused.helperOf, reused.helperTask, reused.origin, reused.name], [requester.id, '문서 정리', 'helper', '문서 정리']);
-		assert.deepEqual([reused.model, reused.effort, reused.permissionMode], ['haiku', 'low', 'acceptEdits'], '고른 대로 낮추고 권한은 맡긴 세션과 같게');
-		// 쉬던 프로세스는 내리고, 도우미 지시문을 든 새 프로세스로 띄운다.
-		await until(() => hub.agentFor(resting.id) !== before, '새 프로세스');
-		const reusedAgent = hub.agentFor(resting.id);
-		assert.equal(before.alive, false);
-		assert.match(reusedAgent.options.instructions, /세션의 도우미입니다/);
-		assert.match(reusedAgent.sent[0].text, /^\[도우미 작업\] .*\n맡은 일: 문서 정리/);
-
-		const made = (await sessions()).find(session => session.helperOf === requester.id && session.id !== resting.id);
+		assert.equal((await find(resting.id)).helperOf, undefined);
+		assert.equal(hub.agentFor(resting.id), before);
+		const dedicated = (await sessions()).find(session => session.helperOf === requester.id && session.name === '문서 정리');
+		assert.notEqual(dedicated.id, resting.id);
+		assert.deepEqual([dedicated.model, dedicated.effort, dedicated.permissionMode], ['haiku', 'low', 'acceptEdits']);
+		await until(() => hub.agentFor(dedicated.id)?.sent.length, '전용 도우미 시작');
+		assert.match(hub.agentFor(dedicated.id).options.instructions, /세션의 도우미입니다/);
+		await assert.rejects(hub.core.dispatch('다른 일', dedicated.id), /도우미/);
+		assert.equal((await hub.core.broadcast([dedicated.id], '다른 일')).failed.length, 1);
+		assert.ok(!hub.core.dispatchCandidates().some(candidate => candidate.id === dedicated.id));
+		const made = (await sessions()).find(session => session.helperOf === requester.id && session.id !== dedicated.id);
 		assert.ok(![elsewhere.id, working.id].includes(made.id), '다른 폴더의 세션과 일하는 세션은 쓰지 않는다');
 		assert.deepEqual([made.name, made.cwd, made.model, made.effort, made.permissionMode], ['시험 작성', app, 'sonnet', 'high', 'acceptEdits'], '더 높게 고른 것은 맡긴 세션과 같게');
 		assert.equal((await find(elsewhere.id)).helperOf, undefined);
 		const system = (await hub.core.getReports()).find(report => report.kind === 'system');
-		assert.equal(system.text, '도우미 2개 발급 (쉬던 세션 1개 씀): 문서 정리, 시험 작성');
+		assert.equal(system.text, '도우미 2개 발급: 문서 정리, 시험 작성');
 	});
 });
 
@@ -696,7 +703,7 @@ describe('세션 허브: PC 자원 안에서 도우미 띄우기', () => {
 	test('자원이 모자라면 줄 세우고, 자원이 나는 대로 먼저 줄 선 것부터 띄운다', async () => {
 		const app = join(hub.dir, 'app');
 		await mkdir(app, { recursive: true });
-		// 깨어 있는 세션을 쓰는 것은 떠 있던 에이전트를 바꿀 뿐이라 자원이 모자라도 쓴다.
+		// 같은 폴더에 깨어 있는 세션이 있어도 새 도우미 자리를 기다린다.
 		const resting = await hub.core.createSession({ kind: 'claude', cwd: app });
 		await hub.core.sendMessage(resting.id, '준비', []);
 		await hub.agentFor(resting.id).reply('끝.');
@@ -708,17 +715,15 @@ describe('세션 허브: PC 자원 안에서 도우미 띄우기', () => {
 			rawInput: { tasks: ['화면', '엔진', '문서'].map(title => ({ title, instruction: `${title} 쪽을 맡으세요.` })) },
 		});
 		const helperNames = async () => (await sessions()).filter(session => session.helperOf === requester.id).map(session => session.name).sort();
-		await until(async () => (await helperNames()).length === 1, '깨어 있던 세션 하나만 도우미로');
-		// 도우미뿐 아니라 앙상블에 떠 있는 모든 에이전트를 함께 잰다.
+		await until(async () => (await hub.core.getReports()).some(report => report.kind === 'system'), '대기 보고');
 		assert.deepEqual(measured[0].sort(), [hub.agents.find(agent => agent.options.sessionId === resting.id).pid, hub.agentFor(requester.id).pid].sort());
-		assert.deepEqual(await helperNames(), ['화면']);
-		assert.equal((await sessions()).find(session => session.id === resting.id).helperOf, requester.id);
-		await until(async () => (await hub.core.getReports()).some(report => report.kind === 'system'), '발급 보고');
-		assert.equal((await hub.core.getReports()).find(report => report.kind === 'system').text, '도우미 1개 발급 (쉬던 세션 1개 씀): 화면 · 2개는 자원을 기다림: 엔진, 문서');
-
-		// 아직 모자라면 그대로 기다린다.
+		assert.deepEqual(await helperNames(), []);
+		assert.equal((await sessions()).find(session => session.id === resting.id).helperOf, undefined);
+		assert.equal((await hub.core.getReports()).find(report => report.kind === 'system').text, '3개는 자원을 기다림: 화면, 엔진, 문서');
 		assert.equal(await hub.core.pumpHelperQueue(), 0);
-		// CPU 가 40% 남으면 그 90% 로 2개 자리가 나지만, 막 띄운 도우미 하나가 아직 덜 쓰는 몫을 빼서 1개만 띄운다.
+		pc = { ...pc, cpu: 0.8 };
+		assert.equal(await hub.core.pumpHelperQueue(), 1);
+		assert.deepEqual(await helperNames(), ['화면']);
 		pc = { ...pc, cpu: 0.6 };
 		assert.equal(await hub.core.pumpHelperQueue(), 1);
 		assert.deepEqual(await helperNames(), ['엔진', '화면']);
@@ -987,11 +992,12 @@ describe('작업 폴더: 기본 폴더와 주제별 폴더', () => {
 		await untilSettled(hub.core, plain.sessionId);
 
 		// 주제 낱말이 나오면: 쉬는 세션이 다른 폴더에 있으면 그 세션의 작업 폴더를 옮겨 맡긴다.
+		const spare = await hub.core.createSession({ kind: 'claude', cwd: base });
 		const preview = await hub.core.planDispatch('휴대폰 첨부 화면 고쳐줘');
-		assert.equal(preview.sessionId, plain.sessionId);
+		assert.equal(preview.sessionId, spare.id);
 		assert.match(preview.reason, /폴더를 mobile 로 옮김 \(주제 "휴대폰"\)/);
 		const moved = await hub.core.dispatch('휴대폰 첨부 화면 고쳐줘');
-		assert.equal(moved.sessionId, plain.sessionId);
+		assert.equal(moved.sessionId, spare.id);
 		assert.match(moved.settingsNote, /작업 폴더를 mobile 로 옮김/);
 		assert.equal((await find(moved.sessionId)).cwd, mobileDir);
 		assert.equal(hub.agentFor(moved.sessionId).options.cwd, mobileDir, '새 폴더로 띄운다');

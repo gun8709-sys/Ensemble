@@ -35,6 +35,8 @@ export interface IDispatchCandidate {
 	readonly hidden: boolean;
 	readonly contextTokens?: number;
 	readonly lastActivityAt: number;
+	/** 마지막으로 일한 시각(밀리초). 단순한 세션 활동은 제외한다. */
+	readonly lastWorkAt?: number;
 	readonly work?: ISessionWork;
 }
 
@@ -484,7 +486,10 @@ export function planDispatch(text: string, candidates: readonly IDispatchCandida
 	}
 	// 남는 세션. 아직 끝나지 않은 일감에 묶인 세션은 그 일감 몫이라 쓰지 않는다.
 	const order = { awake: 0, idle: 1, error: 2, busy: 3 };
-	const free = visible.filter(candidate => fits(candidate) && candidate.state !== 'busy' && candidate.pendingQuestions === 0 && (!candidate.issueKey || candidate.taskDone))
+	// 하던 일과 직접 지정은 위에서 처리했다. 새 일은 마지막 작업 후 6시간이 지나야 맡긴다.
+	const cutoff = Date.now() - 6 * 60 * 60 * 1000;
+	const free = visible.filter(candidate => (candidate.lastWorkAt === undefined || candidate.lastWorkAt <= cutoff)
+		&& fits(candidate) && candidate.state !== 'busy' && candidate.pendingQuestions === 0 && (!candidate.issueKey || candidate.taskDone))
 		.sort((a, b) => preferred(a) - preferred(b) || inFolder(a) - inFolder(b) || order[a.state] - order[b.state] || (a.contextTokens ?? 0) - (b.contextTokens ?? 0) || a.lastActivityAt - b.lastActivityAt);
 	// 먼저 고를 AI 의 남는 세션이 없으면, 다른 AI 의 남는 세션보다 먼저 고를 AI 로 새 세션을 만든다.
 	if (free.length && (!prefer || kindOf(free[0]) === prefer)) {

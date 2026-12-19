@@ -4,14 +4,14 @@ import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import {
 	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
-	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, pickIdleHelpers, planDispatch, withoutKindRequest,
+	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, planDispatch, withoutKindRequest,
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
 } from '../common/sessionDispatch.js';
 import { DelayedTask, Listen, runEach, Signal, StopListening, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
 import {
-	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
+	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
 	ISessionReport, ISessionReportDetail, ISessionReviewer, ISessionUsage, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind,
 	SessionSetting, SessionState, TaskEventInit, TaskStatus,
@@ -24,7 +24,7 @@ import { instructionSummary, isProgressDots, isWorkStatusTool, ISessionWork, IWo
 import { findDeliveries, isLocalTaskKey, measureTaskWork, mentionedTaskKeys, newlyDoneSteps, nextLocalTaskKey, stepProgress, toolCommandText } from '../common/taskFlow.js';
 import { AgentEvent, AgentProcessFactory, IAgentProcess, QUICK_FORWARD_MARK, QuickAnswerRunner, resolveCommand, runQuickAnswer } from './sessionHubAgentProcess.js';
 import { IBusMessage, IBusSessionInfo, SessionHubBusClient } from './sessionHubBusClient.js';
-import { DurableAppender, writeFileDurable } from './durableFiles.js';
+import { appendFileDurable, DurableAppender, writeFileDurable } from './durableFiles.js';
 import { TaskJournal } from './taskJournal.js';
 import { CODEX_UPDATE_COMMAND, CodexModelCatalog, codexEffortChoices, EFFORT_ORDER, codexModelChoices, codexModelLabel, codexModelNotice, defaultCodexModel, ICodexCatalog, loadCodexCatalog, looksUnsupportedModel, needsNewerCli, resolveCodexChoice } from './codexModels.js';
 import { CliUpdater } from './cliUpdater.js';
@@ -70,8 +70,10 @@ interface IStoredSession {
 	/** 도우미 세션이면 일을 맡긴 세션의 ID와 맡은 일. */
 	helperOf?: string;
 	helperTask?: string;
-	/** 도우미가 맡은 일의 결과를 맡긴 세션에 넘겼다. 그 뒤에 사용자가 새 일을 주면 도우미에서 풀어 준다. */
+	/** 도우미 결과를 부모에게 넘겼는지 표시한다. */
 	helperDone?: boolean;
+	helperResult?: string;
+	sendingHelperId?: string;
 	/** PC 자원이 모자라 아직 도우미에게 맡기지 못한 일. 자원이 나는 대로 차례로 도우미를 띄워 맡긴다. 다시 켜도 남는다. */
 	helperQueue?: IQueuedHelperTask[];
 	origin?: 'dispatch' | 'helper';
@@ -117,6 +119,7 @@ interface IStoredSession {
 
 /** 에이전트에게 넘기려고 줄 세운 메시지. */
 interface IQueuedMessage {
+	readonly helperId?: string;
 	readonly text: string;
 	readonly attachments: readonly ISessionAttachment[];
 }
@@ -127,6 +130,7 @@ interface IStoredState {
 	sessions: IStoredSession[];
 	recentFolders: string[];
 	idleCleanupMs?: number;
+	economy?: IEconomySettings;
 	usageRouting?: Partial<IUsageRouting>;
 	folderSettings?: Partial<IFolderSettings>;
 	/** 이 앙상블이 세션 버스에 건 리뷰어 공지의 세션 ID (내렸다고 확인할 때까지). 버스가 끊긴 동안 지운 리뷰어의 공지를 다시 붙을 때 내린다. */
@@ -155,7 +159,6 @@ interface IStartedHelper {
 	readonly title: string;
 	readonly text: string;
 	readonly detail: string;
-	readonly reused: boolean;
 }
 
 interface IRuntime {
@@ -199,6 +202,8 @@ interface IRuntime {
 	finishRequest?: { readonly key: string; readonly at: number };
 	/** 도우미로 띄운 때. 막 뜬 에이전트는 자원을 아직 덜 써서, 잠깐은 자원을 쓰는 셈으로 친다. */
 	helperStartedAt?: number;
+	helperGrants?: Promise<void>;
+	joiningHelper?: boolean;
 	/** 하던 일 중에 바꿨지만 프로세스가 받지 않아, 이 차례가 끝나고 다시 띄울 때 적용될 설정. */
 	readonly pendingSettings: Set<SessionSetting>;
 	interrupted: boolean;
@@ -417,6 +422,7 @@ export class SessionHubCore implements ISessionHubService {
 	private readonly claudeHandoffs = new Set<string>();
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
+	private economy: IEconomySettings = { enabled: false };
 	private usageRouting: IUsageRouting = DEFAULT_USAGE_ROUTING;
 	private folderSettings: IFolderSettings = { rules: [] };
 	private cleanupTimer: ReturnType<typeof setInterval> | undefined;
@@ -504,6 +510,7 @@ export class SessionHubCore implements ISessionHubService {
 			if (typeof stored.idleCleanupMs === 'number' && stored.idleCleanupMs >= 0) {
 				this.idleCleanupMs = stored.idleCleanupMs;
 			}
+			this.economy = stored.economy ?? { enabled: false };
 			this.usageRouting = normalizeUsageRouting(stored.usageRouting);
 			this.cliUpdater.restore(stored.cliUpdates);
 			this.folderSettings = normalizeFolderSettings(stored.folderSettings);
@@ -557,6 +564,7 @@ export class SessionHubCore implements ISessionHubService {
 		if (limitCheckMs) {
 			// 이 시계 하나로 프로세스를 붙들지 않는다 (불러오기가 끝나기 전에 닫혀도 남지 않게).
 			this.limitTimer = setInterval(() => {
+				this.retryHelperResults();
 				this.resumeAfterLimits().catch(error => this.options.log(`한도 뒤 이어 하기 실패: ${error}`));
 				this.finishIdleTasks().catch(error => this.options.log(`쉬는 세션의 일감 끝내기 실패: ${error}`));
 			}, limitCheckMs);
@@ -571,7 +579,7 @@ export class SessionHubCore implements ISessionHubService {
 					this.wakeQuietly(runtime);
 				}
 			}
-			this.resumeInterruptedTurns().catch(error => this.options.log(`멈춘 작업 이어 하기 실패: ${error}`));
+			this.resumeInterruptedTurns().then(() => this.retryHelperResults()).catch(error => this.options.log(`멈춘 작업 이어 하기 실패: ${error}`));
 		}, 0);
 	}
 
@@ -591,6 +599,11 @@ export class SessionHubCore implements ISessionHubService {
 				continue;
 			}
 			record.openTurn = undefined;
+			if (record.sendingHelperId && runtime.queued[0]?.helperId === record.sendingHelperId) {
+				record.sendingHelperId = undefined;
+				this.changed(true, true);
+				continue;
+			}
 			const entries = await this.loadEntries(runtime);
 			const workedMs = Math.max(0, (record.lastActivityAt ?? open.startedAt) - open.startedAt);
 			// 작업 중에 받았지만 읽었는지 알 수 없는 메시지는 이어 갈 때 함께 넘기고, "읽기 전" 표시는 지운다.
@@ -680,7 +693,7 @@ export class SessionHubCore implements ISessionHubService {
 		}
 	}
 
-	private saveNow(): void {
+	private saveNow(strict = false): void {
 		const state: IStoredState = {
 			version: 1,
 			groups: this.groups,
@@ -688,10 +701,11 @@ export class SessionHubCore implements ISessionHubService {
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
-				queued: runtime.queued.length ? runtime.queued.map(item => ({ text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
+				queued: runtime.queued.length ? runtime.queued.map(item => ({ helperId: item.helperId, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
+			economy: this.economy,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
 			reviewerNotices: this.reviewerNotices.size ? [...this.reviewerNotices] : undefined,
@@ -700,6 +714,7 @@ export class SessionHubCore implements ISessionHubService {
 		try {
 			this.writeStored(this.ownedPath, JSON.stringify(state, undefined, '\t'));
 		} catch (error) {
+			if (strict) { throw error; }
 			this.options.log(`소유 세션 저장 실패: ${error}`);
 		}
 		this.saveSessionTasks();
@@ -839,7 +854,7 @@ export class SessionHubCore implements ISessionHubService {
 	 */
 	private isStalled(runtime: IRuntime): boolean {
 		const record = runtime.record;
-		if (record.hidden || runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size || runtime.queued.length) {
+		if (record.hidden || runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size || (runtime.queued.length && !record.limitStop)) {
 			return false;
 		}
 		if (record.limitStop) {
@@ -878,6 +893,7 @@ export class SessionHubCore implements ISessionHubService {
 			maxLiveProcesses: MAX_LIVE_PROCESSES,
 			bus: this.busStatus(),
 			idleCleanupMs: this.idleCleanupMs,
+			economy: this.economy,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
 			cliUpdates: this.cliUpdater.states(),
@@ -1132,7 +1148,7 @@ export class SessionHubCore implements ISessionHubService {
 			if (!issueKey || !isLocalTaskKey(issueKey) || record.helperOf || record.hidden || record.openTurn || record.limitStop || record.turnFailed) {
 				return false;
 			}
-			if (this.journal.statusOf(issueKey) !== 'doing' || finished.includes(issueKey) || record.work?.reportOk !== true || record.helperQueue?.length) {
+			if (this.journal.statusOf(issueKey) !== 'doing' || finished.includes(issueKey) || record.work?.reportOk !== true || this.helpersWorking(record.id)) {
 				return false;
 			}
 			const members = group(runtime);
@@ -1313,13 +1329,12 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** 이 세션이 맡긴 도우미 가운데 아직 일하거나 답을 기다리는 것이 있다. */
 	private helpersWorking(sessionId: string): boolean {
-		return [...this.runtimes.values()].some(other => other.record.helperOf === sessionId && (other.state === 'busy' || other.pendingQuestions.size > 0));
+		return !!this.runtimes.get(sessionId)?.record.helperQueue?.length ||
+			[...this.runtimes.values()].some(other => other.record.helperOf === sessionId && !other.record.helperDone);
 	}
 
 	/**
-	 * 사용자가 새 일을 줬다. 그 세션이 끝난 일감이나 끝낸 도우미 일에 묶여 있으면 풀어, 새 일이 새 일감으로 남게 한다.
-	 * - 도우미: 맡은 일의 결과를 넘긴 뒤라면 도우미에서 풀어 준다 (졸업). 결과가 옛 주인에게 가지 않고, 도우미 지시도 빠진다.
-	 *   아직 맡은 일을 하는 중이면 그 일에 대한 말로 보고 그대로 둔다.
+	 * 도우미는 부모에게 귀속되므로 별도 일감으로 전환하지 않는다.
 	 * - 끝난 일감: 다시 열지 않는다. 새 일감에 "AI-n 다음 일" 이라고 남긴다. 일감 키를 말하면 이 함수까지 오지 않는다.
 	 * 떠 있는 프로세스는 옛 지시문과 옛 일감 키(ENSEMBLE_ISSUE_KEY)를 들고 있어 새로 띄운다. 대화는 그대로 이어진다.
 	 */
@@ -1329,24 +1344,10 @@ export class SessionHubCore implements ISessionHubService {
 			return;
 		}
 		let note: string | undefined;
-		if (record.helperOf) {
-			if (!record.helperDone || runtime.state === 'busy') {
-				return;
-			}
-			const requester = this.runtimes.get(record.helperOf)?.record.name ?? '다른 세션';
-			const formerKey = record.issueKey;
-			note = formerKey ? `${formerKey} 에서 "${requester}" 의 도우미였던 세션` : `"${requester}" 의 도우미였던 세션`;
-			if (formerKey) {
-				this.appendTaskEvent({ ...this.taskEventBase(runtime, formerKey), kind: 'note', summary: `${record.name} 세션이 도우미 일을 마치고 다른 일을 맡음`, actor: 'system' });
-			}
-			record.helperOf = undefined;
-			record.helperTask = undefined;
-			record.helperDone = undefined;
-			record.origin = undefined;
-			record.issueKey = undefined;
-			this.setAlias(runtime, aliasFromText(text));
-			await this.notice(runtime, 'info', `도우미 일을 마친 세션이라 "${requester}" 의 도우미에서 풀었습니다. 이 일은 새 일감으로 따로 남깁니다.`);
-		} else if (record.issueKey) {
+		if (record.helperOf || record.origin === 'helper') {
+			return;
+		}
+		if (record.issueKey) {
 			await this.journal.ensureLoaded();
 			if (this.journal.statusOf(record.issueKey) !== 'done') {
 				return;
@@ -1458,10 +1459,11 @@ export class SessionHubCore implements ISessionHubService {
 		return { text: head, body: long ? clean.slice(0, REPORT_BODY_CHARS) : undefined, long: long || undefined, files: files.length ? files : undefined };
 	}
 
-	private saveReportsNow(): void {
+	private saveReportsNow(strict = false): void {
 		try {
 			this.writeStored(this.reportsPath, JSON.stringify({ version: 1, reports: this.reports }));
 		} catch (error) {
+			if (strict) { throw error; }
 			this.options.log(`보고 저장 실패: ${error}`);
 		}
 	}
@@ -1750,6 +1752,9 @@ export class SessionHubCore implements ISessionHubService {
 		if (!runtime) {
 			return;
 		}
+		if (this.helpersWorking(sessionId) || runtime.queued.some(item => item.helperId) || ((runtime.joiningHelper || runtime.record.helperResult) && !runtime.record.helperDone)) {
+			throw new Error('도우미 결과를 모두 받은 뒤 세션을 정리하세요.');
+		}
 		this.clearIdleTimer(runtime);
 		runtime.listener?.();
 		runtime.process?.dispose();
@@ -1877,10 +1882,13 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** 실제로 넘길 모델·생각 깊이. Codex 는 이 계정에서 쓸 수 있는 모델로 맞춘다. */
 	private agentChoice(record: IStoredSession): { model?: string; effort?: string } {
+		const override = this.economy.enabled ? this.economy[record.kind] : undefined;
+		const model = override?.model ?? record.model;
+		const effort = override?.effort ?? record.effort;
 		if (record.kind === SessionKind.Codex) {
-			return resolveCodexChoice(this.codexModels.value, record.model, record.effort);
+			return resolveCodexChoice(this.codexModels.value, model, effort);
 		}
-		return { model: record.model, effort: record.effort };
+		return { model, effort };
 	}
 
 	private ensureProcess(runtime: IRuntime): IAgentProcess {
@@ -1970,6 +1978,11 @@ export class SessionHubCore implements ISessionHubService {
 				}
 				return;
 			case 'turn-start':
+				if (record.sendingHelperId && runtime.queued[0]?.helperId === record.sendingHelperId) {
+					runtime.queued.shift();
+					record.sendingHelperId = undefined;
+					this.changed(true, true);
+				}
 				if (runtime.state !== 'busy') {
 					this.setState(runtime, 'busy');
 				}
@@ -2030,7 +2043,9 @@ export class SessionHubCore implements ISessionHubService {
 					runtime.toolCommands.set(event.id, command);
 				}
 				if (isHelperRequestTool(event.name)) {
-					this.grantHelpers(runtime, event.rawInput).catch(error => this.options.log(`도우미 발급 실패: ${error}`));
+					runtime.helperGrants = (runtime.helperGrants ?? Promise.resolve())
+						.then(() => this.grantHelpers(runtime, event.rawInput))
+						.catch(error => this.options.log(`도우미 발급 실패: ${error}`));
 				}
 				this.changed(false);
 				await this.addStreamEntry(runtime, { id, ts: Date.now(), type: 'tool', name: event.name, title: event.title, input: event.input, status: 'running' }, true);
@@ -2197,6 +2212,7 @@ export class SessionHubCore implements ISessionHubService {
 
 	private async finishTurn(runtime: IRuntime, ok: boolean, durationMs: number, error: string | undefined, drain: boolean): Promise<void> {
 		const record = runtime.record;
+		record.lastActivityAt = Date.now();
 		const interrupted = runtime.interrupted;
 		runtime.interrupted = false;
 		// 사용 한도에 걸려 끝나지 못했으면 한도가 풀린 뒤 알아서 이어서 하도록 적어 둔다.
@@ -2280,33 +2296,26 @@ export class SessionHubCore implements ISessionHubService {
 				: `사용 한도에 걸려 멈췄습니다. 한도가 풀리면(${clock}쯤) 하던 일을 알아서 이어서 합니다.`);
 		}
 
+		// 어댑터가 시작을 생략해도 성공 종료는 수신 확인으로 본다.
+		if (ok && record.sendingHelperId && runtime.queued[0]?.helperId === record.sendingHelperId) {
+			runtime.queued.shift();
+			record.sendingHelperId = undefined;
+		}
+		// 자식의 결과와 진행 중 표시 해제를 같은 저장에 담는다.
+		if (record.helperOf) { await runtime.helperGrants; }
+		if (record.helperOf && !compactTurn && !limited && !runtime.pendingQuestions.size && !runtime.pendingPermissions.size
+			&& !runtime.queued.length && !this.helpersWorking(record.id)) {
+			record.helperResult = ok ? finalText.trim() || '(보고 글 없이 끝냈습니다)' : '끝내지 못했습니다: ' + (interrupted ? '중단됨' : error || '알 수 없는 오류');
+		}
+		const unconfirmed = record.sendingHelperId;
+		record.sendingHelperId = undefined;
 		const alive = !!runtime.process?.alive && record.kind !== SessionKind.Codex;
 		this.setState(runtime, alive ? 'awake' : 'idle', ok || interrupted ? undefined : error);
 		this.changed();
-
-		// 도우미는 결과를 일을 맡긴 세션에 전한다. 사용자에게 물은 것은 답을 받은 뒤의 결과를 전한다.
-		// 사용 한도로 멈췄으면 아직 끝난 것이 아니다. 한도가 풀려 이어서 끝낸 뒤에 전한다.
-		if (record.helperOf && !compactTurn && !limited && !(ok && finalText && parseAgentQuestion(finalText))) {
-			const requester = this.runtimes.get(record.helperOf);
-			record.helperDone = true;
-			if (requester) {
-				const result = ok ? finalText.trim() || '(보고 글 없이 끝냈습니다)' : `끝내지 못했습니다: ${interrupted ? '중단됨' : error || '알 수 없는 오류'}`;
-				const text = [`[도우미 결과] "${record.name}" (ID ${record.id})`, `맡은 일: ${record.helperTask ?? record.name}`, '', result.slice(0, REPORT_BODY_CHARS)].join('\n');
-				const issueKey = requester.record.issueKey;
-				if (issueKey) {
-					// 도우미의 보고가 먼저 남도록 도우미의 차례 뒤에 두고, 합침이 남은 뒤에 결과를 건넨다.
-					runtime.taskQueue = runtime.taskQueue.then(() => this.journal.append({
-						...this.taskEventBase(requester, issueKey), kind: 'join', summary: oneLine(result, 160),
-						fromSessionId: record.id, actor: 'agent',
-					})).then(() => undefined, error => this.options.log(`일감 기록 실패: ${error}`));
-					await runtime.taskQueue;
-				}
-				await this.receiveFromSession(requester, { id: record.id, name: record.name }, text, { keepWork: true, raw: true, journal: false });
-			}
-			// 도우미 하나가 끝났으니 자원을 기다리던 도우미 일을 시작할 수 있는지 본다.
-			if (this.queuedHelperCount()) {
-				void this.pumpHelperQueue().catch(error => this.options.log(`기다리던 도우미 시작 실패: ${error}`));
-			}
+		if (unconfirmed) { return; } // 시작을 확인하지 못했으면 다음 재시도 때 원문을 전한다.
+		if (record.helperResult) {
+			await this.completeHelper(runtime, record.helperResult);
+			return;
 		}
 
 		if (runtime.restartWhenIdle) {
@@ -2372,6 +2381,25 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** 줄 서 있던 다음 메시지를 넘긴다. 없으면 쉬게 한다. */
 	private async deliverNextQueued(runtime: IRuntime): Promise<void> {
+		if (runtime.record.limitStop) {
+			return;
+		}
+		const first = runtime.queued[0];
+		if (first?.helperId) {
+			if (runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size || this.runtimes.has(first.helperId) || this.cliUpdater.isReplacing(runtime.record.kind)) { return; }
+			try {
+				const process = this.ensureProcess(runtime);
+				runtime.record.sendingHelperId = first.helperId;
+				this.setState(runtime, 'busy');
+				this.touch(runtime, '도우미 결과 전달');
+				process.send(first.text, first.attachments);
+			} catch (error) {
+				runtime.record.sendingHelperId = undefined;
+				if (runtime.record.openTurn) { this.setState(runtime, 'idle'); }
+				await this.notice(runtime, 'error', '도우미 결과를 다시 전달할 예정입니다. ' + String(error));
+			}
+			return;
+		}
 		const next = runtime.queued.shift();
 		if (!next) {
 			this.scheduleIdle(runtime);
@@ -2409,6 +2437,9 @@ export class SessionHubCore implements ISessionHubService {
 		if (wasBusy) {
 			// 줄 선 메시지는 아래에서 상태를 마저 정한 뒤에 넘긴다. 먼저 넘기면 새로 시작한 차례 위에 오류 상태를 덮어쓴다.
 			await this.onTurnEnd(runtime, false, runtime.turnStartedAt ? Date.now() - runtime.turnStartedAt : 0, error ?? '에이전트 프로세스가 작업 도중 종료되었습니다.', false);
+			if (!this.runtimes.has(record.id)) {
+				return;
+			}
 		}
 		if (error) {
 			// 대화와 권한 설정은 그대로 두고, 다시 보내면 같은 대화를 재개한다. 줄 선 메시지도 버리지 않고 그다음에 넘긴다.
@@ -2528,6 +2559,7 @@ export class SessionHubCore implements ISessionHubService {
 	private async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly answer?: boolean; readonly broadcast?: boolean }): Promise<void> {
 		const record = runtime.record;
 		const sessionId = record.id;
+		if (runtime.joiningHelper || record.helperResult) { throw new Error('결과를 이관 중인 도우미입니다.'); }
 		if (!text.trim() && !attachments.length) {
 			return;
 		}
@@ -2568,7 +2600,7 @@ export class SessionHubCore implements ISessionHubService {
 		// 관리창이 일감 키를 따라 옮긴 세션(dispatch 의 adoptMentionedTask)은 지난 보고가 다른 일감의 것이라 나누지 않는다.
 		// 일하는 중에 온 말, 알린 단계가 남은 채 한 보고(리뷰·도우미를 기다리는 중 등)는 그 일에 대한 말로 보고 나누지 않는다.
 		const reportedKey = runtime.state !== 'busy' && this.reportedLastTurn(record) && !mentionedTaskKeys(text).some(key => this.journal.statusOf(key) !== undefined) ? record.issueKey : undefined;
-		const adopted = !options.broadcast && this.adoptMentionedTask(runtime, text);
+		const adopted = !this.isHelper(runtime) && !options.broadcast && this.adoptMentionedTask(runtime, text);
 		if (!answering && !adopted) {
 			await this.leaveFinishedWork(runtime, text);
 		}
@@ -2735,6 +2767,7 @@ export class SessionHubCore implements ISessionHubService {
 	 */
 	private async receiveFromSession(to: IRuntime, from: { id: string; name: string }, text: string, options: { readonly keepWork?: boolean; readonly raw?: boolean; readonly journal?: boolean; readonly keepAwaiting?: boolean } = {}): Promise<void> {
 		await this.loadEntries(to);
+		if (to.joiningHelper || to.record.helperResult) { throw new Error('결과를 이관 중인 도우미입니다.'); }
 		await this.addEntry(to, { id: this.newEntryId(), ts: Date.now(), type: 'user', text, from });
 		// keepAwaiting: 버스 공지처럼 기다리던 상대의 답이 아닌 글은 «답을 기다림» 을 풀지 않는다
 		if (!options.keepAwaiting) {
@@ -3067,12 +3100,12 @@ export class SessionHubCore implements ISessionHubService {
 		// 숨긴 세션은 사용자가 볼 수 없는 곳에서 일하게 되므로 고르지 않는다 (맡기기·이어 하기와 같다)
 		const holders = [...this.runtimes.values()].filter(runtime => runtime.record.issueKey === key);
 		let runtime = holders
-			.filter(candidate => !candidate.record.hidden && (!toClaude || !candidate.record.reviewer))
-			.sort((a, b) => Number(!!a.record.helperOf) - Number(!!b.record.helperOf) ||
+			.filter(candidate => !candidate.record.hidden && !this.isHelper(candidate) && (!toClaude || !candidate.record.reviewer))
+			.sort((a, b) =>
 				(toClaude ? Number(b.record.kind === SessionKind.Claude) - Number(a.record.kind === SessionKind.Claude) : 0) ||
 				(b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
 		if (!runtime) {
-			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id));
+			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id) && !this.isHelper(this.runtime(id)));
 			const lastId = [...known].reverse().find(id => !this.runtimes.get(id)!.record.hidden);
 			if (!lastId) {
 				throw new Error(holders.length || known.length
@@ -3140,7 +3173,7 @@ export class SessionHubCore implements ISessionHubService {
 			throw new Error('지울 일감을 고르세요.');
 		}
 		await this.journal.setDeleted(key, true);
-		// 그 일감을 든 세션은 일감에서 풀린다. 그 일감을 돕던 도우미도 도우미에서 풀려 보통 세션이 된다.
+		// 일감만 지우고 작업 중인 도우미와 부모의 연결은 유지한다.
 		for (const runtime of this.runtimes.values()) {
 			const record = runtime.record;
 			if (record.issueKey !== key) {
@@ -3148,9 +3181,6 @@ export class SessionHubCore implements ISessionHubService {
 			}
 			record.issueKey = undefined;
 			record.taskNote = undefined;
-			record.helperOf = undefined;
-			record.helperTask = undefined;
-			record.helperDone = undefined;
 			record.turnFailed = undefined;
 			// 에이전트는 일감 키를 환경 변수로 받는다. 다음 차례부터 일감 없이 뜨게 한다.
 			if (runtime.process) {
@@ -3204,6 +3234,10 @@ export class SessionHubCore implements ISessionHubService {
 			const record = runtime.record;
 			if ((record.limitResumes ?? 0) >= MAX_LIMIT_RESUMES) {
 				record.limitStop = undefined;
+				if (record.helperOf && !this.helpersWorking(record.id)) {
+					await this.completeHelper(runtime, '끝내지 못했습니다: 사용 한도 자동 재개 횟수를 모두 사용했습니다.');
+					continue;
+				}
 				await this.notice(runtime, 'warning', `한도가 풀린 뒤 ${MAX_LIMIT_RESUMES}번 이어서 했지만 또 한도에 걸려 더는 알아서 이어 가지 않습니다. 메시지를 보내거나 관리창의 "멈춘 일 깨우기" 로 이어서 하세요.`);
 				this.changed(true, true);
 				continue;
@@ -3348,6 +3382,9 @@ export class SessionHubCore implements ISessionHubService {
 	 * 사용자가 리뷰어의 대화에 직접 쓰는 말과 다른 세션의 리뷰 요청은 막지 않는다.
 	 */
 	private reviewerRefusal(runtime: IRuntime): string | undefined {
+		if (this.isHelper(runtime)) {
+			return '도우미 전용 세션에는 관리창에서 일을 맡길 수 없습니다.';
+		}
 		return runtime.record.reviewer
 			? `"${runtime.record.name}" 세션은 리뷰어라 리뷰 말고 다른 일은 맡길 수 없습니다. 다른 세션을 고르거나, 리뷰어 지정을 푼 뒤 맡기세요.`
 			: undefined;
@@ -3355,13 +3392,15 @@ export class SessionHubCore implements ISessionHubService {
 
 	private dispatchCandidates(): IDispatchCandidate[] {
 		// 리뷰어는 지시 배정·오래 쉰 세션 정리 대상이 아니다 (사용자가 정한 역할만 한다)
-		return [...this.runtimes.values()].filter(runtime => !runtime.record.reviewer).map(runtime => {
+		return [...this.runtimes.values()].filter(runtime => !runtime.record.reviewer && !this.isHelper(runtime)).map(runtime => {
 			const record = runtime.record;
 			return {
 				id: record.id, name: record.name, kind: record.kind, baseName: record.baseName, issueKey: record.issueKey, cwd: record.cwd, state: runtime.state,
 				taskDone: !!record.issueKey && this.journal.statusOf(record.issueKey) === 'done',
 				pendingQuestions: runtime.pendingPermissions.size + runtime.pendingQuestions.size + runtime.queued.length,
 				keepAwake: record.keepAwake, hidden: record.hidden, contextTokens: record.usage?.contextTokens, lastActivityAt: record.lastActivityAt, work: record.work,
+				lastWorkAt: Math.max(record.work?.instructionAt ?? 0, record.work?.taskAt ?? 0, record.work?.reportAt ?? 0,
+					record.lastActivity || record.work?.instructionAt ? record.lastActivityAt : 0) || undefined,
 			};
 		});
 	}
@@ -3377,6 +3416,91 @@ export class SessionHubCore implements ISessionHubService {
 				remaining: remainingPercent(provider.limits?.windows),
 			}));
 		return usagePreference(usages, this.usageRouting);
+	}
+
+	private async checkedSettings(kind: SessionKind, value: IDispatchSettings): Promise<IDispatchSettings> {
+		if (kind !== SessionKind.Claude && kind !== SessionKind.Codex) {
+			throw new Error('지원하지 않는 AI입니다.');
+		}
+		const valid = await this.settingsFor(kind, value);
+		for (const key of ['model', 'effort', 'permissionMode'] as const) {
+			if (value[key] !== undefined && value[key] !== valid[key]) {
+				throw new Error('현재 지원하지 않는 설정입니다. 모델과 생각 깊이, 권한을 확인하세요.');
+			}
+		}
+		return valid;
+	}
+
+	/** 모델을 유지할 경우에도 모든 대상이 요청한 깊이를 지원해야 한다. */
+	private checkDepth(settings: IDispatchSettings, records: IStoredSession[]): void {
+		if (!settings.model && !settings.effort) { return; }
+		const catalog = this.codexModels.value;
+		for (const record of records) {
+			const effort = settings.effort ?? record.effort;
+			if (!effort) { continue; }
+			const model = settings.model ?? record.model;
+			if (resolveCodexChoice(catalog, model, effort).effort !== effort) {
+				throw new Error(record.name + ' 세션의 모델이 생각 깊이 ' + effort + '을 지원하지 않습니다. 모델과 깊이를 함께 확인하세요.');
+			}
+		}
+	}
+
+	/** 기본 설정은 보존하고 실제 프로세스에 전달하는 값만 바꾼다. */
+	async setEconomy(value: IEconomySettings): Promise<void> {
+		await this.ready;
+		const next: { enabled: boolean; claude?: IDispatchSettings; codex?: IDispatchSettings } = { enabled: value.enabled === true };
+		for (const kind of [SessionKind.Claude, SessionKind.Codex]) {
+			const input = value[kind];
+			if (input?.model || input?.effort) {
+				const choice = { model: input.model, effort: input.effort };
+				if (next.enabled) {
+					await this.checkedSettings(kind, choice);
+				}
+				next[kind] = choice;
+			}
+		}
+		if (next.enabled && next.codex) {
+			this.checkDepth(next.codex, [...this.runtimes.values()].map(rt => rt.record).filter(record => record.kind === SessionKind.Codex));
+		}
+		const before = new Map([...this.runtimes.values()].map(rt => [rt, this.agentChoice(rt.record)]));
+		this.economy = next;
+		for (const [rt, previous] of before) {
+			const choice = this.agentChoice(rt.record);
+			const changes = (['model', 'effort'] as const).filter(key => previous[key] !== choice[key]);
+			if (!changes.length) { continue; }
+			rt.record.liveModel = undefined;
+			if (!rt.process) { continue; }
+			if (rt.state === 'busy') {
+				rt.restartWhenIdle = true;
+				for (const key of changes) { rt.pendingSettings.add(key); }
+			} else {
+				this.replaceProcess(rt);
+			}
+		}
+		this.changed(true, true);
+	}
+
+	async applyBulkSettings(kind: SessionKind, settings: IDispatchSettings): Promise<number> {
+		await this.ready;
+		const valid = await this.checkedSettings(kind, settings);
+		if (!valid.model && !valid.effort && !valid.permissionMode) { return 0; }
+		const targets = [...this.runtimes.values()].map(rt => rt.record).filter(record => record.kind === kind && !record.hidden && !record.reviewer);
+		if (kind === SessionKind.Codex) {
+			this.checkDepth(valid, targets);
+			if (this.economy.enabled && this.economy.codex) {
+				this.checkDepth(this.economy.codex, targets.map(record => ({ ...record, model: valid.model ?? record.model, effort: valid.effort ?? record.effort })));
+			}
+		}
+		let count = 0;
+		for (const record of targets) {
+			if (record.hidden || record.reviewer || !this.runtimes.has(record.id)) { continue; }
+			if ((!valid.model || valid.model === record.model) && (!valid.effort || valid.effort === record.effort)
+				&& (!valid.permissionMode || valid.permissionMode === record.permissionMode)) { continue; }
+			await this.updateSession(record.id, valid);
+			count++;
+		}
+		this.changed(true, true);
+		return count;
 	}
 
 	async setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting> {
@@ -3648,7 +3772,7 @@ export class SessionHubCore implements ISessionHubService {
 		const answerId = this.newEntryId();
 		await this.addEntry(runtime, { id: answerId, ts: Date.now(), type: 'assistant', text: '', streaming: true, quick: true }, false);
 		const run = this.options.quickAnswer ?? runQuickAnswer;
-		const request = { kind: record.kind, cwd: record.cwd, model: record.model, providerSessionId: record.providerSessionId, context: this.quickContext(runtime), live: this.quickLive(runtime), question: text, alreadySent: !!sent || undefined };
+		const request = { kind: record.kind, cwd: record.cwd, model: this.agentChoice(record).model, providerSessionId: record.providerSessionId, context: this.quickContext(runtime), live: this.quickLive(runtime), question: text, alreadySent: !!sent || undefined };
 		const onDelta = (delta: string) => {
 			const entry = runtime.entries?.find(candidate => candidate.id === answerId);
 			if (entry?.type === 'assistant') {
@@ -3753,7 +3877,7 @@ export class SessionHubCore implements ISessionHubService {
 		const stale = [...this.runtimes.values()].filter(runtime => {
 			const candidate = candidates.get(runtime.record.id);
 			// 도우미가 아직 일하거나 사용자의 답을 기다리는 세션은 남긴다. 그 결과를 받을 세션이다.
-			const helping = [...this.runtimes.values()].some(other => other.record.helperOf === runtime.record.id && (other.state === 'busy' || other.pendingQuestions.size > 0 || other.pendingPermissions.size > 0));
+			const helping = this.helpersWorking(runtime.record.id);
 			return candidate && !helping && !runtime.record.helperQueue?.length && isStale(candidate, now, this.idleCleanupMs);
 		});
 		const names: string[] = [];
@@ -3767,19 +3891,8 @@ export class SessionHubCore implements ISessionHubService {
 		return names;
 	}
 
-	/** 도우미로 쓸 수 있는지 볼 세션들. */
-	private helperCandidates() {
-		// 리뷰어는 도우미로 쓰지 않는다 (리뷰 요청을 기다리는 세션)
-		return [...this.runtimes.values()].filter(runtime => !runtime.record.reviewer).map(runtime => {
-			const record = runtime.record;
-			return {
-				id: record.id, kind: record.kind, cwd: record.cwd, state: runtime.state, hidden: record.hidden,
-				pendingQuestions: runtime.pendingPermissions.size + runtime.pendingQuestions.size + runtime.queued.length,
-				issueKey: record.issueKey, taskDone: !!record.issueKey && this.journal.statusOf(record.issueKey) === 'done',
-				helperOf: record.helperOf, helperDone: record.helperDone, limited: !!record.limitStop,
-				contextTokens: record.usage?.contextTokens, lastActivityAt: record.lastActivityAt,
-			};
-		});
+	private isHelper(runtime: IRuntime): boolean {
+		return !!runtime.record.helperOf || runtime.record.origin === 'helper';
 	}
 
 	/** 그 AI 의 모델들 (높은 것부터). Codex 는 이 계정의 목록 순서(앞이 권하는 모델)를 따른다. */
@@ -3800,7 +3913,7 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** 세션이 실제로 쓰는 모델·생각 깊이 (고르지 않았으면 알려진 기본값). 모르면 undefined. */
 	private effectiveChoice(runtime: IRuntime): { model?: string; effort?: string } {
-		const record = runtime.record;
+		const record = { ...runtime.record, ...this.agentChoice(runtime.record) };
 		if (record.kind === SessionKind.Codex) {
 			const catalog = this.codexModels.value;
 			if (!catalog) {
@@ -3835,30 +3948,7 @@ export class SessionHubCore implements ISessionHubService {
 		return { model: model ?? record.model, effort: effort ?? record.effort };
 	}
 
-	/**
-	 * 쉬던 세션을 도우미로 쓴다. 맡긴 세션의 일감·권한과 고른 모델·생각 깊이로 바꾸고,
-	 * 떠 있는 프로세스는 내려 다음 지시 때 도우미 지시문을 든 새 프로세스로 뜨게 한다. 대화는 이어진다.
-	 */
-	private adoptHelper(runtime: IRuntime, requester: IRuntime, task: string, choice: { model?: string; effort?: string }): IRuntime {
-		const record = runtime.record;
-		record.helperOf = requester.record.id;
-		record.helperTask = task;
-		record.helperDone = undefined;
-		record.origin = 'helper';
-		record.taskNote = undefined;
-		record.issueKey = requester.record.issueKey;
-		record.model = choice.model;
-		record.effort = choice.effort;
-		record.permissionMode = requester.record.permissionMode;
-		if (runtime.process) {
-			this.replaceProcess(runtime);
-		}
-		this.syncBusSession(runtime);
-		this.changed(true);
-		return runtime;
-	}
-
-	/** 일을 나눠 맡기는 세션의 지시문에 넣을 도우미 규칙: 쉬는 세션 먼저, 권한은 같게, 모델·생각 깊이는 이 세션 이하. */
+	/** 도우미 권한은 같게, 모델·생각 깊이는 이 세션 이하로 제한한다. */
 	private helperRules(runtime: IRuntime): string[] {
 		const mine = this.effectiveChoice(runtime);
 		const models = this.modelOrder(runtime.record.kind).slice(0, 8);
@@ -3866,14 +3956,14 @@ export class SessionHubCore implements ISessionHubService {
 		return [
 			`도우미 수는 정해져 있지 않습니다. 서로 기다리지 않고 따로 끝낼 수 있는 조각으로, 전체가 가장 빨리 끝나는 수만큼 나눠 요청하세요 (한 번에 ${MAX_HELPERS_PER_REQUEST}개까지). 너무 잘게 나누면 맡기고 합치는 품이 더 듭니다.`,
 			`앙상블은 떠 있는 모든 에이전트가 함께 지금 PC 에서 쓸 수 있는 CPU·메모리(다른 프로그램이 쓰고 남은 것)의 ${Math.round(RESOURCE_CEILING * 100)}% 까지 쓰도록, 지금 잰 자원 상태로 그 안에서 바로 띄우고 나머지는 자원이 나는 대로 차례로 띄웁니다.`,
-			'도우미는 같은 폴더에서 쉬고 있는 세션을 먼저 쓰고, 없으면 새로 만듭니다. 권한은 이 세션과 같습니다.',
+			'도우미는 같은 폴더에 전용 세션으로 새로 만듭니다. 권한은 이 세션과 같습니다. 결과와 기록을 넘긴 뒤 정리됩니다.',
 			`일마다 model·effort 로 도우미의 모델·생각 깊이를 일에 맞게 고를 수 있습니다 (생략하면 이 세션과 같음). 이 세션(${mine.model ?? '기본 모델'} · 생각 ${mine.effort ?? '기본'})보다 높게 고르면 이 세션과 같게 맞춥니다.`,
 			models.length ? `모델은 높은 것부터 ${models.join(', ')}, 생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.` : `생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.`,
 		];
 	}
 
 	/**
-	 * 에이전트가 request_helpers 로 도우미 세션을 요청했다. 같은 폴더에서 쉬는 세션을 먼저 쓰고, 모자라면 새 세션을 만들어 일을 나눠 주고,
+	 * 에이전트가 요청한 일마다 전용 도우미를 만들고,
 	 * 요청한 쪽 MCP 서버가 기다리는 응답을 버스의 세션 정보(helperGrant)에 남긴다.
 	 */
 	private async grantHelpers(requester: IRuntime, input: unknown): Promise<void> {
@@ -3883,7 +3973,7 @@ export class SessionHubCore implements ISessionHubService {
 		}
 		const record = requester.record;
 		// 도우미 수는 PC 자원이 정한다. 이 상한은 잘못된 요청이 끝없이 늘지 않게 막는 안전장치다.
-		const active = [...this.runtimes.values()].filter(runtime => runtime.record.helperOf === record.id && (runtime.state === 'busy' || runtime.pendingQuestions.size > 0)).length
+		const active = [...this.runtimes.values()].filter(runtime => runtime.record.helperOf === record.id && !runtime.record.helperDone).length
 			+ (record.helperQueue?.length ?? 0);
 		const room = Math.max(0, MAX_ACTIVE_HELPERS - active);
 		const tasks = request.tasks.slice(0, room);
@@ -3895,24 +3985,19 @@ export class SessionHubCore implements ISessionHubService {
 			await this.recordTask(requester, request.reason ?? tasks.map(task => task.title).join(', '), () => []);
 		}
 		await this.journal.ensureLoaded();
-		// 같은 폴더에서 쉬는 세션을 먼저 쓰고, 모자라면 새로 띄운다. 에이전트들이 PC 자원을 90% 넘게 쓰게 되면 나머지는 줄 세운다.
+		// 전용 도우미 하나마다 새 프로세스 한 자리씩 쓴다.
 		const sample = tasks.length ? await this.measureResources() : undefined;
 		let budget = sample ? this.helperBudget(sample) : 0;
-		const idle = pickIdleHelpers(this.helperCandidates(), record, tasks.length);
 		const started: IStartedHelper[] = [];
 		const queued: IHelperTask[] = [];
 		for (const task of tasks) {
-			const idleRuntime = idle.length ? this.runtimes.get(idle[0]) : undefined;
-			// 깨어 있는 세션을 쓰면 떠 있던 에이전트를 바꿔 띄울 뿐이라 자원이 더 들지 않는다.
-			const cost = idleRuntime?.process ? 0 : 1;
-			if (cost > budget || queued.length) {
+			if (budget < 1 || queued.length) {
 				queued.push(task);
 				continue;
 			}
-			idle.shift();
-			budget -= cost;
+			budget--;
 			try {
-				started.push(await this.startHelper(requester, task, idleRuntime, failures));
+				started.push(await this.startHelper(requester, task, failures));
 			} catch (error) {
 				failures.push(`${task.title}: ${(error as Error).message}`);
 			}
@@ -3929,17 +4014,15 @@ export class SessionHubCore implements ISessionHubService {
 			const grant = { key: helperRequestKey(request.tasks), at: Date.now(), helpers, queued: queued.map(task => task.title), usage, note: failures.join(' ') || undefined };
 			this.bus.request('update', { sessionId: record.id, meta: { helperGrant: grant } }).catch(error => this.options.log(`도우미 응답 실패: ${error}`));
 		}
-		const reused = started.filter(helper => helper.reused).length;
 		if (started.length) {
-			const reuse = reused ? ` (쉬던 세션 ${reused}개 씀)` : '';
-			await this.notice(requester, 'info', `도우미 세션 ${started.length}개를 받았습니다${reuse}: ${started.map(helper => `${helper.runtime.record.name} (${helper.detail})`).join(', ')}`);
+			await this.notice(requester, 'info', `도우미 세션 ${started.length}개를 받았습니다: ${started.map(helper => `${helper.runtime.record.name} (${helper.detail})`).join(', ')}`);
 		}
 		if (queued.length) {
 			await this.notice(requester, 'info', `지금 PC 자원(${usage})으로는 앙상블의 에이전트들이 쓸 수 있는 자원의 ${Math.round(RESOURCE_CEILING * 100)}% 를 넘게 되어 ${queued.length}개는 줄 세웠습니다. 자원이 나는 대로 차례로 도우미를 띄워 맡깁니다: ${queued.map(task => task.title).join(', ')}`);
 		}
 		if (started.length || queued.length) {
 			const parts = [
-				started.length ? `도우미 ${started.length}개 발급${reused ? ` (쉬던 세션 ${reused}개 씀)` : ''}: ${started.map(helper => helper.runtime.record.name).join(', ')}` : undefined,
+				started.length ? `도우미 ${started.length}개 발급: ${started.map(helper => helper.runtime.record.name).join(', ')}` : undefined,
 				queued.length ? `${queued.length}개는 자원을 기다림: ${queued.map(task => task.title).join(', ')}` : undefined,
 			].filter(Boolean).join(' · ');
 			this.addReport({
@@ -3958,17 +4041,15 @@ export class SessionHubCore implements ISessionHubService {
 		this.changed();
 	}
 
-	/** 도우미 하나를 띄운다: 쉬던 세션(idleRuntime)을 쓰거나 새로 만들고, 이름·일감을 맞춘다. 첫 지시는 deliverHelper 가 보낸다. */
-	private async startHelper(requester: IRuntime, task: IHelperTask, idleRuntime: IRuntime | undefined, notes: string[]): Promise<IStartedHelper> {
+	/** 전용 세션을 만들고 첫 지시는 deliverHelper에서 보낸다. */
+	private async startHelper(requester: IRuntime, task: IHelperTask, notes: string[]): Promise<IStartedHelper> {
 		const record = requester.record;
 		// 권한은 맡긴 세션과 같게. 모델·생각 깊이는 맡긴 세션이 고른 것을 쓰되 맡긴 세션보다 높게는 쓰지 않는다.
 		const choice = this.helperChoice(requester, task, notes);
-		const helper = idleRuntime
-			? this.adoptHelper(idleRuntime, requester, task.title, choice)
-			: await this.createOwned(
-				{ kind: record.kind, cwd: record.cwd, groupId: record.groupId, model: choice.model, effort: choice.effort, permissionMode: record.permissionMode, issueKey: record.issueKey },
-				{ rememberFolder: false, origin: 'helper', helperOf: record.id, helperTask: task.title },
-			);
+		const helper = await this.createOwned(
+			{ kind: record.kind, cwd: record.cwd, groupId: record.groupId, model: choice.model, effort: choice.effort, permissionMode: record.permissionMode, issueKey: record.issueKey },
+			{ rememberFolder: false, origin: 'helper', helperOf: record.id, helperTask: task.title },
+		);
 		helper.helperStartedAt = Date.now();
 		this.setAlias(helper, task.title);
 		if (record.issueKey) {
@@ -3980,8 +4061,7 @@ export class SessionHubCore implements ISessionHubService {
 		return {
 			runtime: helper,
 			title: task.title,
-			reused: !!idleRuntime,
-			detail: [idleRuntime ? '쉬던 세션' : '새 세션', choice.model ?? '기본 모델', `생각 ${choice.effort ?? '기본'}`].join(' · '),
+			detail: ['새 세션', choice.model ?? '기본 모델', `생각 ${choice.effort ?? '기본'}`].join(' · '),
 			text: [
 				`[도우미 작업] "${record.name}" 세션이 일을 나눠 맡겼습니다.`,
 				`맡은 일: ${task.title}`,
@@ -3997,7 +4077,96 @@ export class SessionHubCore implements ISessionHubService {
 		const runtime = helper.runtime;
 		await this.addEntry(runtime, { id: this.newEntryId(), ts: Date.now(), type: 'user', text: helper.text, from: { id: requester.record.id, name: requester.record.name } });
 		this.newInstruction(runtime, oneLine(`${runtime.record.helperTask}`, 160));
-		await this.deliver(runtime, helper.text, []).catch(error => this.notice(runtime, 'error', (error as Error).message));
+		try {
+			await this.deliver(runtime, helper.text, []);
+		} catch (error) {
+			await this.onTurnEnd(runtime, false, 0, (error as Error).message);
+		}
+	}
+
+	/** 원본 이력과 첨부는 그대로 두고 부모 대화에 복사한다. 일감 사건은 작성자를 유지하고 합침으로 연결한다. */
+	private retryHelperResults(): void {
+		for (const runtime of this.runtimes.values()) {
+			if (runtime.state === 'busy' || runtime.record.openTurn || runtime.record.limitStop || runtime.joiningHelper) { continue; }
+			if (runtime.record.helperResult) {
+				void this.completeHelper(runtime, runtime.record.helperResult).catch(error => this.options.log(String(error)));
+			} else if (runtime.queued[0]?.helperId) {
+				void this.deliverNextQueued(runtime).catch(error => this.options.log(String(error)));
+			}
+		}
+	}
+
+	private async completeHelper(runtime: IRuntime, result: string): Promise<void> {
+		const record = runtime.record;
+		const parent = record.helperOf && this.runtimes.get(record.helperOf);
+		if (!parent || runtime.joiningHelper || this.runtimes.get(record.id) !== runtime) {
+			return;
+		}
+		if (runtime.state === 'busy' || runtime.queued.length || runtime.pendingPermissions.size || runtime.pendingQuestions.size || this.helpersWorking(record.id)) { return; }
+		runtime.joiningHelper = true;
+		record.helperResult = result;
+		try {
+			this.saveNow(true);
+			await Promise.all([runtime.taskQueue, parent.taskQueue, this.loadEntries(parent)]);
+			const history = await this.loadEntries(runtime);
+			this.appender.flush(this.historyPath(record.id));
+			await this.journal.ensureLoaded();
+			this.journal.syncFromDisk();
+			const tasks = await this.journal.getTasks(new Map());
+			const keys = new Set(tasks.filter(task => task.sessionIds.includes(record.id)).map(task => task.issueKey));
+			if (record.issueKey) {
+				keys.add(record.issueKey);
+			}
+			for (const key of keys) {
+				if ((await this.journal.getEvents(key)).some(event => event.kind === 'join' && event.fromSessionId === record.id && event.sessionId === parent.record.id)) { continue; }
+				await this.journal.append({
+					...this.taskEventBase(parent, key), kind: 'join', summary: oneLine(result, 160),
+					fromSessionId: record.id, actor: 'agent',
+				});
+			}
+			if (this.runtimes.get(parent.record.id) !== parent || this.runtimes.get(record.id) !== runtime) {
+				return;
+			}
+			const from = { id: record.id, name: record.name };
+			const text = [`[도우미 결과] "${record.name}" (ID ${record.id})`, `맡은 일: ${record.helperTask ?? record.name}`, '', result.slice(0, REPORT_BODY_CHARS)].join('\n');
+			// 같은 시각에 여러 도우미가 끝나도 한 도우미의 기록이 도중에 섞이지 않게 한 번에 붙인다.
+			const ids = new Set(parent.entries!.map(entry => entry.id));
+			const prefix = 'helper:' + record.id + ':';
+			const merged: SessionEntry[] = [
+				{ id: prefix + 'begin', ts: Date.now(), type: 'notice', level: 'info', text: `[도우미 대화] ${record.name} (${record.id})` },
+				...history.map(entry => ({ ...entry, id: prefix + 'entry:' + entry.id })),
+				{ id: prefix + 'end', ts: Date.now(), type: 'user', text, from },
+			];
+			const missing = merged.filter(entry => !ids.has(entry.id));
+			const path = this.historyPath(parent.record.id);
+			this.appender.flush(path);
+			appendFileDurable(path, missing.map(entry => JSON.stringify({ op: 'add', entry }) + '\n').join(''));
+			for (const entry of missing) {
+				void this.addStreamEntry(parent, entry, false);
+			}
+			this.reports = this.reports.map(report => report.sessionId === record.id
+				? { ...report, sessionId: parent.record.id, sessionName: parent.record.name } : report);
+			this.saveReportsNow(true);
+			parent.record.awaitingPeerAt = undefined;
+			if (!parent.queued.some(item => item.helperId === record.id)) {
+				parent.queued.push({ helperId: record.id, text, attachments: [] });
+			}
+			try { this.saveNow(true); } catch (error) {
+				parent.queued.splice(parent.queued.findIndex(item => item.helperId === record.id), 1);
+				throw error;
+			}
+			record.helperDone = true;
+			await this.deleteSession(record.id, false);
+			this.changed(true, true);
+			if (parent.queued[0]?.helperId) { await this.deliverNextQueued(parent); }
+		} catch (error) {
+			await this.notice(parent, 'error', `도우미 "${record.name}"의 기록을 합치지 못했습니다. 원본을 보존합니다. ${error}`);
+		} finally {
+			runtime.joiningHelper = false;
+		}
+		if (this.queuedHelperCount()) {
+			void this.pumpHelperQueue().catch(error => this.options.log(`기다리던 도우미 시작 실패: ${error}`));
+		}
 	}
 
 	/** 지금 자원 상태. 떠 있는 모든 에이전트(어느 세션이든)의 프로세스를 함께 잰다. 직접 잴 때는 잇따라 불러도 3초 안의 것을 다시 쓴다. */
@@ -4056,22 +4225,24 @@ export class SessionHubCore implements ISessionHubService {
 			for (const requester of waiting) {
 				const queue = requester.record.helperQueue ?? [];
 				while (queue.length && this.runtimes.get(requester.record.id) === requester) {
-					const idleId = pickIdleHelpers(this.helperCandidates(), requester.record, 1)[0];
-					const idleRuntime = idleId ? this.runtimes.get(idleId) : undefined;
-					const cost = idleRuntime?.process ? 0 : 1;
-					if (cost > budget) {
+					if (budget < 1) {
 						break;
 					}
-					const task = queue.shift()!;
-					budget -= cost;
+					const task = queue[0]!;
+					budget--;
 					const notes: string[] = [];
 					try {
-						const helper = await this.startHelper(requester, task, idleRuntime, notes);
+						const helper = await this.startHelper(requester, task, notes);
+						queue.shift();
 						count++;
 						await this.notice(requester, 'info', `PC 자원(${resourceLine(sample)})이 나서 기다리던 도우미를 띄웠습니다: ${helper.runtime.record.name} (${helper.detail})${notes.length ? ` ${notes.join(' ')}` : ''}`);
 						await this.deliverHelper(requester, helper);
 					} catch (error) {
+						if (queue[0] === task) {
+							queue.shift();
+						}
 						await this.notice(requester, 'warning', `기다리던 도우미 "${task.title}" 을(를) 띄우지 못했습니다: ${(error as Error).message}`);
+						await this.receiveFromSession(requester, { id: requester.record.id, name: requester.record.name }, `[도우미 결과] ${task.title}\n끝내지 못했습니다: ${(error as Error).message}`, { keepWork: true, raw: true });
 					}
 				}
 				if (!queue.length) {

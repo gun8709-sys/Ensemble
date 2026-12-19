@@ -189,7 +189,7 @@ describe('멈춘 일 이어 하기', () => {
 			await untilSettled(hub.core, helper.id);
 			await until(() => agent.sent.length > sentBefore, '맡긴 세션이 결과를 받음');
 			assert.match(agent.sent.at(-1).text, /^\[도우미 결과\][\s\S]*요약을 마쳤습니다/);
-			assert.equal(hub.core.runtimes.get(helper.id).record.helperDone, true);
+			assert.equal(hub.core.runtimes.has(helper.id), false, '결과를 인계한 도우미는 정리된다');
 		} finally {
 			await hub.close();
 			await removeDir(hub.dir);

@@ -341,7 +341,7 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
-	test('도우미 일을 마친 세션에 새 일을 주면 도우미에서 풀려 새 일감으로 한다. 일하는 중인 도우미에게 한 말은 도우미 일로 본다', async () => {
+	test('도우미 결과와 대화를 부모에 합치고 전용 세션을 정리한다', async () => {
 		const hub = await openHub();
 		try {
 			const { core } = hub;
@@ -364,35 +364,12 @@ describe('일감의 일생 (세션 허브)', () => {
 			await until(() => agent.sent.some(item => item.text.startsWith('[도우미 결과]')), '도우미 결과 전달');
 			await agent.reply('결과를 받았습니다.');
 			await untilSettled(core, session.id);
-			await untilSettled(core, helper.id);
-
-			// 결과를 넘긴 뒤에 새 일을 주면 도우미에서 풀어 준다.
-			await core.sendMessage(helper.id, '설정 화면 다크 모드 만들어줘', []);
-			const freed = await snapshotOf();
-			const fresh = hub.agentFor(helper.id);
-			fresh.emit({ type: 'tool-start', id: 'w1', name: WORK_STATUS, title: '작업 알림', rawInput: { task: '다크 모드', steps: [{ text: '색 정하기', status: 'active' }] } });
-			await until(async () => (await snapshotOf()).issueKey === 'AI-2', '새 일감 AI-2');
-			await fresh.reply('다크 모드를 만들었습니다.');
-			await untilSettled(core, helper.id);
-			const born = (await core.getTaskEvents('AI-2'))[0];
-			const first = await core.getTaskEvents('AI-1');
-			const notice = (await core.getHistory(helper.id)).filter(entry => entry.type === 'notice').at(-1);
-			assert.deepStrictEqual({
-				freed: [freed.helperOf, freed.helperTask, freed.origin, freed.issueKey, freed.name],
-				restarted: [fresh !== helperAgent, fresh.options.instructions.includes('도우미입니다'), fresh.options.env.ENSEMBLE_ISSUE_KEY],
-				born: [born.origin, born.purpose, born.evidence],
-				left: first.filter(item => item.kind === 'note').map(item => item.summary),
-				// 새 일의 결과는 옛 주인에게 가지 않는다.
-				results: agent.sent.filter(item => item.text.startsWith('[도우미 결과]')).length,
-				notice: notice?.text,
-			}, {
-				freed: [undefined, undefined, undefined, undefined, '설정 화면 다크 모드 제작'],
-				restarted: [true, false, undefined],
-				born: ['chat', '설정 화면 다크 모드 만들어줘', 'AI-1 에서 "결제" 의 도우미였던 세션'],
-				left: ['안드로이드 확인 세션이 도우미 일을 마치고 다른 일을 맡음'],
-				results: 1,
-				notice: '도우미 일을 마친 세션이라 "결제" 의 도우미에서 풀었습니다. 이 일은 새 일감으로 따로 남깁니다.',
-			});
+			assert.equal(await snapshotOf(), undefined);
+			const history = await core.getHistory(session.id);
+			assert.ok(history.some(entry => entry.text === '로그도 같이 봐줘'));
+			assert.equal(history.filter(entry => entry.text?.startsWith('[도우미 결과]')).length, 1);
+			assert.equal((await core.getTaskEvents('AI-1')).filter(item => item.kind === 'join' && item.fromSessionId === helper.id).length, 1);
+			await assert.rejects(core.sendMessage(helper.id, '새 작업', []));
 		} finally {
 			await hub.close();
 			await removeDir(hub.dir);
@@ -413,7 +390,12 @@ describe('일감의 일생 (세션 허브)', () => {
 			await untilSettled(core, session.id);
 			await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status === 'done', 'AI-1 완료');
 
-			// 끝난 일감에 묶인 세션도 남는 세션이다. 새 일을 맡으면 옛 일감에서 풀린다.
+			// 6시간 보호 뒤에는 끝난 일감의 세션에 새 일을 맡겨도 된다.
+			assert.equal((await core.planDispatch('결제 문서 정리해줘')).route, 'new');
+			const old = Date.now() - 7 * 3600_000;
+			const record = core.runtimes.get(session.id).record;
+			record.lastActivityAt = old;
+			record.work = { ...record.work, taskAt: old, reportAt: old, instructionAt: old };
 			const plan = await core.planDispatch('결제 문서 정리해줘');
 			const dispatched = await core.dispatch('결제 문서 정리해줘');
 			const unbound = (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey;

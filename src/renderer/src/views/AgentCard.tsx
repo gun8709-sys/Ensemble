@@ -22,6 +22,10 @@ import { useNow } from '../lib/hooks';
 import { openChat } from '../lib/nav';
 import { attempt, toast } from '../lib/store';
 
+export function isHelperSession(session: ISessionHubSession): boolean {
+	return !!session.helperOf || session.origin === 'helper';
+}
+
 function StepIcon({ status }: { status: 'pending' | 'active' | 'done' }) {
 	if (status === 'done') {
 		return <CheckCircle2 size={13} className="shrink-0 text-ok" />;
@@ -76,7 +80,7 @@ export function sessionMenu(session: ISessionHubSession) {
 		// 리뷰어: 사용자가 정한 역할만 하고 늘 깨어 있으며 정리되지 않는다. 세션 버스 공지로 모든 세션에 알린다
 		session.reviewer
 			? { icon: ShieldCheck, label: '리뷰어 역할 고치기', onSelect: () => openReviewerDialog(session) }
-			: { icon: ShieldCheck, label: '리뷰어로 지정…', onSelect: () => openReviewerDialog(session), disabled: !!session.helperOf || session.hidden },
+			: { icon: ShieldCheck, label: '리뷰어로 지정…', onSelect: () => openReviewerDialog(session), disabled: isHelperSession(session) || session.hidden },
 		...(session.reviewer ? [{ icon: ShieldOff, label: '리뷰어 지정 풀기', onSelect: () => void clearReviewer(session) }] : []),
 		session.hidden
 			? { icon: Eye, label: '관리창에 보이기', onSelect: () => void attempt(hub.updateSession(session.id, { hidden: false })) }
@@ -163,9 +167,10 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 			)}
 		>
 			<div className="flex items-center gap-1.5">
-				<Tip label={selected ? '선택 풀기' : session.reviewer ? '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없음' : '여러 세션에 한꺼번에 지시하려면 고르기 (Ctrl+클릭)'}>
+				<Tip label={selected ? '선택 풀기' : isHelperSession(session) ? '도우미는 일괄 지시에 고를 수 없음' : session.reviewer ? '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없음' : '여러 세션에 한꺼번에 지시하려면 고르기 (Ctrl+클릭)'}>
 					<button
 						type="button"
+						disabled={isHelperSession(session) && !selected}
 						onClick={event => {
 							event.stopPropagation();
 							onToggleSelect();
@@ -183,7 +188,7 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 				{session.reviewer
 					? <Tip label={<span className="whitespace-pre-line">{`리뷰어 · ${session.reviewer.role}\n리뷰 받을 작업: ${session.reviewer.scope}`}</span>}><span className="inline-flex shrink-0"><Chip tone="accent"><ShieldCheck size={11} />리뷰어</Chip></span></Tip>
 					: null}
-				{session.origin === 'helper' && <Chip tone="accent">도우미</Chip>}
+				{isHelperSession(session) && <Chip tone="accent">도우미</Chip>}
 				{session.issueKey && <Chip>{session.issueKey}</Chip>}
 				<span className="flex-1" />
 				<KeepAwakeToggle session={session} />

@@ -188,6 +188,7 @@ export interface ISessionHubSnapshot {
 	/** 이만큼 쉰 세션은 정리한다 (항상 깨어 있게 한 세션은 빼고). 0 이면 정리하지 않는다. */
 	readonly idleCleanupMs: number;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
+	readonly economy: IEconomySettings;
 	readonly usageRouting: IUsageRouting;
 	/** 앙상블이 만드는 에이전트의 기본 폴더와 주제별 작업 폴더. */
 	readonly folderSettings: IFolderSettings;
@@ -510,6 +511,12 @@ export interface ISessionReport {
 }
 
 /** 알아서 맡길 때 새 세션을 만들게 되면 쓸 모델·생각 깊이·권한. 이미 있는 세션이 받으면 쓰지 않는다. 비우면 기본값. */
+export interface IEconomySettings {
+	readonly enabled: boolean;
+	readonly claude?: Pick<IDispatchSettings, 'model' | 'effort'>;
+	readonly codex?: Pick<IDispatchSettings, 'model' | 'effort'>;
+}
+
 export interface IDispatchSettings {
 	readonly model?: string;
 	readonly effort?: string;
@@ -618,6 +625,8 @@ export interface ISessionHubService {
 	/** 조건과 상관없이 지금 확인하고, 새 버전이 있으면 올린다 (그 AI 로 일하는 세션이 있으면 거절). */
 	updateCliNow(kind: SessionKind): Promise<void>;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정을 바꾼다 (준 것만). */
+	setEconomy(value: IEconomySettings): Promise<void>;
+	applyBulkSettings(kind: SessionKind, settings: IDispatchSettings): Promise<number>;
 	setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 	/** 기본 폴더와 주제별 작업 폴더를 바꾼다 (통째로). 없는 폴더면 오류. */
 	setFolderSettings(value: IFolderSettings): Promise<IFolderSettings>;

@@ -1,18 +1,20 @@
 // 설정: AI 계정, 휴대폰 연결, 세션 정리·버스, 화면.
 
 import { motion } from 'motion/react';
-import { Bug, Check, CloudDownload, Eye, EyeOff, FileText, FolderOpen, KeyRound, RotateCw, Monitor, Plus, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, X, Zap } from 'lucide-react';
+import { Brain, Cpu, ListChecks, PiggyBank, ShieldAlert, ShieldCheck, Bug, Check, CloudDownload, Eye, EyeOff, FileText, FolderOpen, KeyRound, RotateCw, Monitor, Plus, Power, Moon, Radio, RefreshCw, Settings as SettingsIcon, Smartphone, Sun, Trash2, Wifi, X, Zap } from 'lucide-react';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type { IMobileAdbStatus, IMobileConnectStatus } from '@core/mobileConnect';
 import type { IPcPatchNotes, IPcUpdateStatus } from '@core/pcUpdate';
 import type { CliUpdateMode } from '@core/cliUpdate';
-import type { ICliUpdateState } from '@core/sessionHub';
+import { type ICliUpdateState, type IDispatchSettings, type IEconomySettings, type IProviderOptions, SessionKind } from '@core/sessionHub';
+import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
+import { effortsFor } from '../lib/models';
 import type { IStartupSettings } from '@shared/protocol';
 import { encodeQr } from '@core/qrCode';
 import { DEFAULT_USAGE_ROUTING, IFolderRule, IFolderSettings, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '@core/sessionDispatch';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
-import { Chip, Dialog, EASE, IconButton, Segmented } from '../components/ui';
+import { Chip, Dialog, EASE, IconButton, KindGlyph, Segmented } from '../components/ui';
 import { openLoginGuide, ProviderDetail, refreshUsage, useUsageRefreshing } from '../components/Usage';
 import { hub, mobile, native, transport, updater } from '../lib/engine';
 import { formatAgo, formatDuration } from '../lib/format';
@@ -230,6 +232,114 @@ function UsageRoutingSetting() {
 				<span className="text-faint"> 지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.</span>
 			</div>
 		</div>
+	);
+}
+
+const AI_KINDS = [SessionKind.Claude, SessionKind.Codex] as const;
+
+function AiChoices({ options, value, onChange, bulk = false }: {
+	options: IProviderOptions; value: IDispatchSettings; onChange: (next: IDispatchSettings) => void; bulk?: boolean;
+}) {
+	const efforts = value.model ? effortsFor(options, value.model) : options.efforts;
+	const open = OPEN_PERMISSIONS.has(value.permissionMode ?? '');
+	const changeModel = (model: string) => {
+		const allowed = model ? effortsFor(options, model) : options.efforts;
+		const effort = allowed.some(item => item.id === value.effort && !item.disabled) ? value.effort : undefined;
+		onChange({ ...value, model: model || undefined, effort });
+	};
+	return (
+		<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+			<SettingSelect icon={Cpu} label={options.modelNotice ? `모델 · ${options.modelNotice}` : '모델'} value={value.model ?? ''}
+				options={[{ id: '', label: '모델 유지' }, ...options.models]} onChange={changeModel} />
+			{options.efforts.length > 0 && <SettingSelect icon={Brain} label="생각 깊이" value={value.effort ?? ''}
+				options={[{ id: '', label: '깊이 유지' }, ...efforts]} onChange={effort => onChange({ ...value, effort: effort || undefined })} />}
+			{bulk && <SettingSelect icon={open ? ShieldAlert : ShieldCheck} tone={open ? 'warn' : 'plain'} label="권한" value={value.permissionMode ?? ''}
+				options={[{ id: '', label: '권한 유지' }, ...options.permissionModes]} onChange={permissionMode => onChange({ ...value, permissionMode: permissionMode || undefined })} />}
+		</div>
+	);
+}
+
+function BulkChoices({ options }: { options: IProviderOptions }) {
+	const [value, setValue] = useState<IDispatchSettings>({});
+	const [busy, setBusy] = useState(false);
+	const changes = [
+		value.model && `모델 ${options.models.find(item => item.id === value.model)?.label ?? value.model}`,
+		value.effort && `생각 깊이 ${options.efforts.find(item => item.id === value.effort)?.label ?? value.effort}`,
+		value.permissionMode && `권한 ${options.permissionModes.find(item => item.id === value.permissionMode)?.label ?? value.permissionMode}`,
+	].filter(Boolean);
+	const apply = async () => {
+		if (busy || !changes.length) { return; }
+		setBusy(true);
+		try {
+			const open = OPEN_PERMISSIONS.has(value.permissionMode ?? '');
+			const message = `리뷰어를 제외하고 열려 있는 ${options.label} 세션에 다음 설정을 적용할까요?\n\n${changes.join(' · ')}${open ? '\n작업을 실행할 때 권한 확인을 건너뜁니다.' : ''}`;
+			if (!await confirmAction('세션 설정 일괄 변경', message, '적용', open)) { return; }
+			const count = await attempt(hub.applyBulkSettings(options.kind, value), '세션 설정을 바꾸지 못했습니다');
+			if (count !== undefined) {
+				toast(count ? `${options.label} 세션 ${count}개의 설정을 바꿨습니다` : '변경된 세션이 없습니다');
+				setValue({});
+			}
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<fieldset disabled={busy} className="flex min-w-0 flex-1 items-center gap-2 disabled:opacity-60">
+			<AiChoices options={options} value={value} onChange={setValue} bulk />
+			<IconButton icon={Check} label={`${options.label} 세션에 일괄 적용`} disabled={busy || !changes.length} onClick={() => void apply()} />
+		</fieldset>
+	);
+}
+
+function AiSettings({ economy }: { economy: IEconomySettings }) {
+	const [providers, setProviders] = useState<Partial<Record<SessionKind, IProviderOptions | null>>>({});
+	const [saving, setSaving] = useState(false);
+	const load = (kind: SessionKind) => {
+		setProviders(prev => ({ ...prev, [kind]: undefined }));
+		void hub.getProviderOptions(kind).then(
+			options => setProviders(prev => ({ ...prev, [kind]: options })),
+			() => setProviders(prev => ({ ...prev, [kind]: null })),
+		);
+	};
+	useEffect(() => { AI_KINDS.forEach(load); }, []);
+	const save = async (next: IEconomySettings) => {
+		setSaving(true);
+		try {
+			await attempt(hub.setEconomy(next), '긴축재정 설정을 저장하지 못했습니다');
+		} finally {
+			setSaving(false);
+		}
+	};
+	const configured = AI_KINDS.some(kind => economy[kind]?.model || economy[kind]?.effort);
+	const rows = (bulk: boolean) => AI_KINDS.map(kind => {
+		const options = providers[kind];
+		return (
+			<div key={kind} className="flex items-center gap-2 py-1.5 text-[12px]">
+				<div className="w-20 shrink-0"><KindGlyph kind={kind} withLabel /></div>
+				{options === undefined ? <span className="text-faint">선택 항목 불러오는 중…</span> : !options ? (
+					<div className="flex items-center gap-2 text-bad">선택 항목을 불러오지 못했습니다<IconButton icon={RefreshCw} label="다시 불러오기" onClick={() => load(kind)} /></div>
+				) : bulk ? <BulkChoices options={options} /> : (
+					<fieldset disabled={saving} className="min-w-0 flex-1 disabled:opacity-60">
+						<AiChoices options={options} value={economy[kind] ?? {}} onChange={({ model, effort }) => void save({ ...economy, [kind]: { model, effort } })} />
+					</fieldset>
+				)}
+			</div>
+		);
+	});
+	return (
+		<>
+			<Section icon={PiggyBank} title="긴축재정 모드" action={
+				<Toggle on={economy.enabled} disabled={saving || (!configured && !economy.enabled)} onChange={enabled => void save({ ...economy, enabled })} label={economy.enabled ? '긴축재정 모드 끄기' : configured ? '긴축재정 모드 켜기' : '모델이나 생각 깊이를 먼저 고르세요'} />
+			}>
+				<p className="mb-2 text-[12px] text-muted">모델이나 생각 깊이를 고르고 켜면 모든 세션에 임시로 적용됩니다. 끄면 각 세션의 설정으로 돌아갑니다.</p>
+				{rows(false)}
+			</Section>
+			<Section icon={ListChecks} title="열린 세션 일괄 변경">
+				<p className="mb-2 text-[12px] text-muted">리뷰어를 제외하고 열려 있는 세션의 설정을 바꿉니다. 바꿀 항목만 고른 뒤 해당 AI의 체크 표시를 누르세요.</p>
+				{economy.enabled && <p className="mb-2 text-[12px] text-warn">긴축재정 모드에서 지정한 항목은 모드를 끈 뒤 변경한 값으로 적용됩니다.</p>}
+				{rows(true)}
+			</Section>
+		</>
 	);
 }
 
@@ -620,6 +730,8 @@ export function SettingsView() {
 					</div>
 					<UsageRoutingSetting />
 				</Section>
+
+				{snapshot?.economy && <AiSettings economy={snapshot.economy} />}
 
 				{transport.local && <CliUpdateSection />}
 

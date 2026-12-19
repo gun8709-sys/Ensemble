@@ -1132,6 +1132,14 @@
 		return state.snapshot && state.snapshot.sessions.find(session => session.id === id);
 	}
 
+	function isHelperSession(session) {
+		return !!session.helperOf || session.origin === 'helper';
+	}
+
+	function canAssign(session) {
+		return !!session && !session.reviewer && !isHelperSession(session);
+	}
+
 	// ---- 세션 목록 ----
 
 	/** 관리 · 세션 · 일감 · 보고. 휴대폰에서는 위 탭, 넓은 화면에서는 왼쪽 그림 막대로 오간다. */
@@ -1237,6 +1245,9 @@
 		const body = el('div', 'row-body');
 		const top = el('div', 'row-top');
 		top.appendChild(el('span', 'row-name', session.name));
+		if (isHelperSession(session)) {
+			top.appendChild(el('span', 'chip', '도우미'));
+		}
 		if (session.reviewer) {
 			// 리뷰어로 지정한 세션: 이름 옆 방패 그림. 길게 누르면 역할과 리뷰 받을 작업이 보인다.
 			const mark = top.appendChild(badge('shield', '리뷰어 · ' + session.reviewer.role + ' · 리뷰 받을 작업: ' + session.reviewer.scope));
@@ -1349,7 +1360,7 @@
 			toast('이미 지웠거나 숨긴 세션입니다.');
 			return;
 		}
-		if (session.helperOf) {
+		if (isHelperSession(session) && !session.reviewer) {
 			toast('도우미 세션은 리뷰어로 지정할 수 없습니다. 보통 세션을 고르거나 새 세션을 만들어 지정하세요.');
 			return;
 		}
@@ -1450,7 +1461,7 @@
 			return;
 		}
 		// 도우미 세션은 리뷰어로 지정할 수 없어 방패를 그리지 않는다 (PC 카드 메뉴도 막아 둔다)
-		const reviewerLook = session.helperOf && !session.reviewer ? 'helper' : session.reviewer ? 'on' : 'off';
+		const reviewerLook = isHelperSession(session) && !session.reviewer ? 'helper' : session.reviewer ? 'on' : 'off';
 		if (chatReviewer && chatReviewer.dataset.look !== reviewerLook) {
 			const focused = chatReviewer.contains(document.activeElement);
 			chatReviewer.textContent = '';
@@ -1479,6 +1490,9 @@
 			title.textContent = session.name;
 		}
 		const parts = [KIND_LABEL[session.kind] || session.kind, STATE_LABEL[session.state] || session.state];
+		if (isHelperSession(session)) {
+			parts.unshift('도우미');
+		}
 		if (session.contextPercent !== undefined) {
 			parts.push('컨텍스트 ' + session.contextPercent + '%');
 		}
@@ -2813,15 +2827,18 @@
 
 	/**
 	 * 지시 대상 방식에 맞는 세션. 고른 세션에는 다른 앱의 세션도 들어갈 수 있다.
-	 * 리뷰어는 리뷰 말고 다른 일을 맡지 않으므로 지시 대상에서 늘 빠진다 (PC 도 고르지 못하게 하고, 엔진도 거절한다).
+	 * 리뷰어와 도우미는 배정에서 빼되 전체 중지는 도우미에게도 적용한다.
 	 */
-	function targetsOf(mode) {
-		const sessions = sessionsInOrder().filter(session => !session.reviewer);
+	function targetsOf(mode, includeHelpers = false) {
+		const sessions = sessionsInOrder().filter(session => includeHelpers ? !session.reviewer : canAssign(session));
 		const owned = filter => sessions.filter(filter).map(session => ({ id: session.id, name: session.name, asleep: session.state === 'idle' || session.state === 'error' }));
 		if (mode === 'auto') {
 			// 받을 세션은 보낼 때 PC 가 정한다. 늘 하나로 센다.
 			const id = state.planOverride || (state.plan && state.plan.sessionId);
 			const session = id ? sessionOf(id) : null;
+			if (session && !canAssign(session)) {
+				return [];
+			}
 			return [{ id: session ? session.id : '', name: session ? session.name : (state.plan ? state.plan.sessionName : '새 세션'), asleep: false }];
 		}
 		if (mode === 'all') {
@@ -3400,7 +3417,7 @@
 			manage.agents.appendChild(el('p', 'boot', '에이전트를 불러오는 중…'));
 			return;
 		}
-		const known = new Set(snapshot.sessions.map(session => session.id).concat((snapshot.external || []).map(session => session.id)));
+		const known = new Set(snapshot.sessions.filter(canAssign).map(session => session.id).concat((snapshot.external || []).map(session => session.id)));
 		state.selected.forEach(id => {
 			if (!known.has(id)) {
 				state.selected.delete(id);
@@ -3412,8 +3429,11 @@
 		if (String(state.target).startsWith('group:') && !snapshot.groups.some(group => 'group:' + group.id === state.target)) {
 			state.target = 'auto';
 		}
-		if (state.planOverride && !sessionOf(state.planOverride)) {
+		if (state.planOverride && !canAssign(sessionOf(state.planOverride))) {
 			state.planOverride = undefined;
+		}
+		if (state.plan && state.plan.sessionId && !canAssign(sessionOf(state.plan.sessionId))) {
+			state.plan = null;
 		}
 		const titles = root.querySelector('.bar .bar-titles');
 		if (titles && snapshot.computer) {
@@ -3565,11 +3585,11 @@
 		check.checked = state.selected.has(session.id);
 		check.setAttribute('aria-label', session.name + '을(를) 지시 대상으로 고르기');
 		check.addEventListener('change', () => toggleSelected(session.id, check.checked));
-		if (session.reviewer && !check.checked) {
-			// 리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없다 (이미 고른 것은 풀 수 있다)
+		if (!canAssign(session) && !check.checked) {
+			const reason = isHelperSession(session) ? '도우미는 일괄 지시에 고를 수 없습니다' : '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다';
 			check.disabled = true;
-			check.setAttribute('aria-label', session.name + '은(는) 리뷰어라 지시 대상으로 고를 수 없습니다');
-			tip(pick, '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다');
+			check.setAttribute('aria-label', session.name + ' · ' + reason);
+			tip(pick, reason);
 		}
 		pick.appendChild(check);
 		card.appendChild(pick);
@@ -3579,6 +3599,9 @@
 		const top = el('div', 'agent-top');
 		top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
 		top.appendChild(el('span', 'agent-name', session.name));
+		if (isHelperSession(session)) {
+			top.appendChild(el('span', 'chip', '도우미'));
+		}
 		if (session.issueKey) {
 			top.appendChild(el('span', 'chip', session.issueKey));
 		}
@@ -3617,7 +3640,7 @@
 		}
 		// 도우미 관계: 일을 맡긴 세션, 받은 도우미
 		if (session.helperOf) {
-			main.appendChild(el('div', 'agent-relation', '도우미 · ' + (session.helperOfName ? session.helperOfName + '에게서 받은 일' : '맡긴 세션은 정리됨')));
+			main.appendChild(el('div', 'agent-relation', session.helperOfName ? session.helperOfName + '에게서 받은 일' : '맡긴 세션은 정리됨'));
 		}
 		const helpers = sessionsInOrder().filter(candidate => candidate.helperOf === session.id);
 		if (helpers.length) {
@@ -3713,7 +3736,7 @@
 		const sessions = sessionsInOrder();
 		const shown = sessions.filter(session => state.filter === 'all' || phaseOf(session) === state.filter);
 		manage.agentTitle.textContent = '에이전트 ' + (state.filter === 'all' ? sessions.length : shown.length + ' / ' + sessions.length);
-		const pickable = shown.filter(session => !session.reviewer); // 리뷰어는 고를 수 없다
+		const pickable = shown.filter(canAssign);
 		const allPicked = pickable.length && pickable.every(session => state.selected.has(session.id));
 		manage.pickAll.textContent = allPicked ? '고른 것 풀기' : '모두 고르기';
 		manage.pickAll.hidden = !shown.length;
@@ -3909,7 +3932,7 @@
 
 	function toggleAll() {
 		// 리뷰어는 일괄 지시에 고를 수 없다
-		const shown = sessionsInOrder().filter(session => !session.reviewer && (state.filter === 'all' || phaseOf(session) === state.filter));
+		const shown = sessionsInOrder().filter(session => canAssign(session) && (state.filter === 'all' || phaseOf(session) === state.filter));
 		const all = shown.every(session => state.selected.has(session.id));
 		shown.forEach(session => {
 			if (all) {
@@ -3986,7 +4009,7 @@
 				try {
 					const result = await api('/api/dispatch-plan', { text });
 					if (request === planRequest) {
-						state.plan = result;
+						state.plan = result.sessionId && !canAssign(sessionOf(result.sessionId)) ? null : result;
 						drawPlan();
 					}
 				} catch (error) {
@@ -4073,8 +4096,7 @@
 	}
 
 	function pickPlanSession() {
-		// 리뷰어에게는 리뷰 말고 다른 일을 맡기지 않는다 (엔진도 거절한다)
-		const sessions = sessionsInOrder().filter(session => !session.reviewer);
+		const sessions = sessionsInOrder().filter(canAssign);
 		if (!sessions.length) {
 			toast('맡길 수 있는 세션이 없습니다. 보내면 새 세션이 받습니다.');
 			return;
@@ -4088,6 +4110,11 @@
 				radio.name = 'plan-session';
 				radio.checked = session.id === (state.planOverride || (state.plan && state.plan.sessionId));
 				radio.addEventListener('change', () => {
+					if (!canAssign(sessionOf(session.id))) {
+						close();
+						toast('지시할 수 있는 세션이 바뀌었습니다. 대상을 다시 골라 주세요.');
+						return;
+					}
 					state.planOverride = session.id;
 					updateTarget();
 					close();
@@ -4282,7 +4309,7 @@
 
 	/** 멈출 대상: 고른 대상 가운데 작업 중인 세션 (알아서 맡기기면 모든 에이전트 가운데). */
 	function busyTargets() {
-		return targetsOf(state.target === 'auto' ? 'all' : state.target).filter(target => {
+		return targetsOf(state.target === 'auto' ? 'all' : state.target, true).filter(target => {
 			const session = sessionOf(target.id);
 			return session && session.state === 'busy';
 		});
