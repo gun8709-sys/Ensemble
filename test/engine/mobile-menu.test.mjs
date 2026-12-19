@@ -87,6 +87,24 @@ describe('휴대폰 메뉴: 사용량 따라 AI 고르기', () => {
 
 	const api = (url, data = {}) => post(mobile.port, '/remote/api', { url, data }, token);
 
+	test('휴대폰 긴축 설정과 열린 세션 변경은 PC에 반영되고 잘못된 권한은 거부한다', async () => {
+		const a = await hub.core.createSession({ kind: 'claude', cwd: hub.dir, model: 'opus' });
+		const b = await hub.core.createSession({ kind: 'claude', cwd: hub.dir });
+		await hub.core.updateSession(b.id, { reviewer: { role: '검토', scope: '검토 전용' } });
+		assert.equal((await api('/api/economy')).json.enabled, false);
+		assert.equal((await api('/api/economy/set', { kind: 'claude', model: 'haiku' })).status, 200);
+		await api('/api/economy/set', { kind: 'claude', effort: 'low' });
+		assert.equal((await api('/api/economy/set', { enabled: true })).json.enabled, true);
+		assert.deepEqual((await hub.core.getSnapshot()).economy.claude, { model: 'haiku', effort: 'low' });
+		assert.equal((await api('/api/economy/set', { kind: 'claude', permissionMode: 'plan' })).status, 400);
+		assert.equal((await api('/api/settings/bulk', { kind: 'claude', permissionMode: 'wrong' })).status, 400);
+		assert.equal((await api('/api/settings/bulk', { kind: 'claude', permissionMode: 'plan' })).json.count, 1);
+		const sessions = (await hub.core.getSnapshot()).sessions;
+		assert.equal(sessions.find(s => s.id === a.id).permissionMode, 'plan');
+		assert.equal(sessions.find(s => s.id === b.id).permissionMode, 'manual');
+		assert.equal((await api('/api/economy/set', { enabled: false })).json.enabled, false);
+	});
+
 	test('지금 설정과 판단을 받는다', async () => {
 		const response = await api('/api/usage-routing');
 		assert.equal(response.status, 200);

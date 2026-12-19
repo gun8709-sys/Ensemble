@@ -15,7 +15,7 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, requestedKind, usagePreference } from '../common/sessionDispatch.js';
 import {
-	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
+	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
 import { layoutTaskFlow, measureTaskWork, taskWorkSession } from '../common/taskFlow.js';
@@ -68,6 +68,8 @@ interface IMobileHub {
 	refreshProviders?(): Promise<IProviderStatus[]>;
 	readonly onProviders?: Listen<readonly IProviderStatus[]>;
 	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
+	setEconomy?(value: IEconomySettings): Promise<void>;
+	applyBulkSettings?(kind: SessionKind, settings: IDispatchSettings): Promise<number>;
 	setUsageRouting?(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 }
 
@@ -1472,6 +1474,38 @@ export class MobileConnectCore implements IMobileConnectService {
 				}
 				await power.run(action);
 				return this.powerStatus();
+			}
+			case '/api/economy':
+				return (await hub.getSnapshot()).economy;
+			case '/api/economy/set':
+			case '/api/settings/bulk': {
+				const bulk = target === '/api/settings/bulk';
+				const kind = [SessionKind.Claude, SessionKind.Codex].find(item => data['kind'] === item);
+				try {
+					if (!bulk && typeof data['enabled'] === 'boolean') {
+						if (!hub.setEconomy || Object.keys(data).length !== 1) { throw new Error('모드만 켜거나 끌 수 있습니다.'); }
+						const current = (await hub.getSnapshot()).economy;
+						if (data['enabled'] && !current.claude && !current.codex) { throw new Error('모델이나 생각 깊이를 먼저 고르세요.'); }
+						await hub.setEconomy({ ...current, enabled: data['enabled'] });
+					} else {
+						const keys = bulk ? ['model', 'effort', 'permissionMode'] : ['model', 'effort'];
+						if (!kind || Object.keys(data).some(key => key !== 'kind' && (!keys.includes(key) || typeof data[key] !== 'string'))) {
+							throw new Error('AI와 변경할 항목을 확인하세요.');
+						}
+						if (bulk) {
+							const change = await this.newSessionSettings(kind, data);
+							if (!hub.applyBulkSettings || !Object.keys(change).length) { throw new Error('바꿀 항목을 선택하세요.'); }
+							return { count: await hub.applyBulkSettings(kind, change) };
+						}
+						if (!hub.setEconomy || !keys.some(key => key in data)) { throw new Error('변경할 항목이 없습니다.'); }
+						const current = (await hub.getSnapshot()).economy;
+						const change = await this.newSessionSettings(kind, { ...current[kind], ...data });
+						await hub.setEconomy({ ...current, [kind]: { model: change.model, effort: change.effort } });
+					}
+					return (await hub.getSnapshot()).economy;
+				} catch (error) {
+					throw new RequestError(400, (error as Error).message);
+				}
 			}
 			case '/api/usage-routing':
 				return this.usageRouting();

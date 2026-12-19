@@ -6481,6 +6481,100 @@
 	 * 메뉴 › 사용량 따라 AI 고르기: 관리 화면에서 AI 를 말하지 않고 맡긴 일을 남은 사용량이 많은 AI 쪽에 더 준다.
 	 * PC 설정의 «AI 계정 · 남은 사용량» 아래 설정과 같은 것을 휴대폰에서 켜고 끄고 기준을 고른다.
 	 */
+	function aiSettingsPanel() {
+		const panel = el('section', 'panel');
+		const kinds = ['claude', 'codex'];
+		const options = {};
+		const draft = { claude: {}, codex: {} };
+		let economy, busy = false;
+		const change = async (path, data) => {
+			if (busy) { return; }
+			busy = true;
+			draw();
+			try {
+				const result = await api(path, data);
+				if (path === '/api/settings/bulk') {
+					draft[data.kind] = {};
+					toast(result.count + '개 세션의 설정을 바꿨습니다.');
+				} else {
+					economy = result;
+				}
+			} catch (error) { toast(error.message || '설정을 바꾸지 못했습니다.'); }
+			finally { busy = false; draw(); }
+		};
+		const draw = () => {
+			panel.textContent = '';
+			panel.appendChild(el('h3', null, '긴축재정 모드'));
+			if (!economy) {
+				panel.appendChild(el('p', 'muted', '불러오는 중…'));
+				return;
+			}
+			const toggle = el('input');
+			toggle.type = 'checkbox';
+			toggle.checked = economy.enabled;
+			toggle.disabled = busy || (!economy.enabled && !kinds.some(kind => economy[kind]));
+			toggle.addEventListener('change', () => change('/api/economy/set', { enabled: toggle.checked }));
+			const label = el('label', 'kind');
+			label.appendChild(toggle);
+			label.appendChild(el('span', null, '모든 세션에 임시 적용'));
+			panel.appendChild(label);
+			panel.appendChild(el('p', 'muted', '모델이나 생각 깊이를 고른 뒤 켜세요. 끄면 각 세션의 설정으로 돌아갑니다. 진행 중인 작업에는 다음 차례부터 적용됩니다.'));
+			for (const bulk of [false, true]) {
+				if (bulk) {
+					panel.appendChild(el('h3', null, '열린 세션 일괄 변경'));
+					panel.appendChild(el('p', 'muted', '리뷰어를 제외한 열린 세션에 적용합니다. 긴축 모드로 덮어쓴 항목은 모드를 끄면 변경한 값이 적용됩니다.'));
+				}
+				for (const kind of kinds) {
+					const name = kind === 'claude' ? 'Claude' : 'Codex';
+					const opt = options[kind];
+					panel.appendChild(el('div', 'notify-label', name));
+					if (!opt) { panel.appendChild(el('p', 'muted', '선택 항목을 불러오지 못했습니다.')); continue; }
+					const row = el('div', 'notify-row');
+					const picked = bulk ? draft[kind] : economy[kind] || {};
+					const changes = [];
+					const add = (key, icon, title, choices) => {
+						if (!choices.length) { return; }
+						const current = picked[key] || '';
+						const item = choices.find(c => c.id === current);
+						if (current) { changes.push(title + ' ' + (item ? item.label : current)); }
+						const chip = settingChip(icon, name + ' ' + title, [{ id: '', label: title + ' 유지' }, ...choices], current, {
+							warn: key === 'permissionMode' && OPEN_PERMISSIONS.includes(current),
+							change: value => {
+								const patch = { [key]: value };
+								if (key === 'model' && value && picked.effort && !effortsFor(opt, value).some(e => e.id === picked.effort)) { patch.effort = ''; }
+								if (bulk) { Object.assign(picked, patch); draw(); }
+								else { change('/api/economy/set', { kind, ...patch }); }
+							}
+						});
+						chip.querySelector('select').disabled = busy;
+						row.appendChild(chip);
+					};
+					add('model', 'cpu', '모델', opt.models);
+					add('effort', 'brain', '생각 깊이', picked.model ? effortsFor(opt, picked.model) : opt.efforts);
+					if (bulk) {
+						add('permissionMode', 'shield', '권한', opt.permissionModes);
+						const apply = button('secondary', '적용', async () => {
+							const warn = OPEN_PERMISSIONS.includes(picked.permissionMode) ? '\n권한 확인이 생략될 수 있습니다.' : '';
+							if (await ask(name + ' 일괄 변경', '리뷰어를 제외한 열린 ' + name + ' 세션에 적용합니다.\n' + changes.join(' · ') + warn, '적용')) {
+								await change('/api/settings/bulk', { kind, ...picked });
+							}
+						});
+						apply.disabled = busy || !changes.length;
+						row.appendChild(apply);
+					}
+					panel.appendChild(row);
+				}
+			}
+		};
+		draw();
+		Promise.all([api('/api/economy'), ...kinds.map(kind => api('/api/options', { kind }).catch(() => null))]).then(values => {
+			economy = values[0];
+			kinds.forEach((kind, i) => { options[kind] = values[i + 1]; });
+			draw();
+		}).catch(() => { panel.textContent = 'AI 설정을 불러오지 못했습니다. PC 연결을 확인한 뒤 설정을 다시 여세요.'; });
+		return panel;
+	}
+
 	function usageRoutingPanel() {
 		const panel = el('section', 'panel');
 		panel.appendChild(el('h3', null, '사용량 따라 AI 고르기'));
@@ -6689,6 +6783,7 @@
 			page.appendChild(usagePanel);
 		}
 		if (!state.offline) {
+			page.appendChild(aiSettingsPanel());
 			page.appendChild(usageRoutingPanel());
 		}
 
