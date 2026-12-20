@@ -18,8 +18,8 @@
 ## 바꾼 것을 앱에 넣는 법 (끄지 않고)
 
 1. `pnpm typecheck` 와 `pnpm test` 가 통과하는지 본다.
-2. 일을 다 마친 뒤 마지막에 **`pnpm pc:patch build`** 를 한 번 한다. `.build/pc` 에 서명한 패치가 생깁니다. 일반 패치는 끝자리가 자동으로 오릅니다. 큰 업데이트에는 `--bump feature`, 재설치가 필요한 변경에는 `--bump reinstall`을 붙입니다. 패치 빌드가 갱신한 package.json 버전도 변경 내역에 포함하세요.
-3. 앙상블은 그 패치를 받아 두었다가, **일하는 세션이 하나도 없을 때** 끄지 않고 적용합니다.
+2. 검증과 리뷰를 마친 뒤 **`pnpm pc:patch build`** 를 한 번 한다. `.build/pc` 에 서명한 패치가 생깁니다. 일반 패치는 끝자리가 자동으로 오릅니다. 큰 업데이트에는 `--bump feature`, 재설치가 필요한 변경에는 `--bump reinstall`을 붙입니다. 패치 빌드가 갱신한 package.json 버전도 변경 내역에 포함하세요.
+3. 아래 세 곳 배포 절차에 따라 GitHub와 NAS에 즉시 올립니다. 앙상블은 그 패치를 받아 두었다가, **일하는 세션이 하나도 없을 때** 끄지 않고 적용합니다.
    당신 세션도 일하는 중이므로 당신의 차례가 끝난 뒤에 적용됩니다.
    - 적용할 때 엔진이 다시 뜨므로 쉬는 세션들의 에이전트 프로세스도 다시 시작됩니다. 대화는 이어집니다.
    - 화면(`src/renderer`), 엔진(`src/core`), 다리(`src/preload`), 휴대폰 화면(`resources/ensemble-mobile`)은 이렇게 끄지 않고 바뀝니다.
@@ -50,11 +50,19 @@ pnpm try --stop         # 시험 앙상블만 끈다 (실제 앙상블은 건드
 
 - 휴대폰 화면: `resources/ensemble-mobile`. 바꾸면 `version.json` 의 `ui` 를 올립니다. PC 패치에 같이 들어가 휴대폰은 다음 연결 때 새 화면을 씁니다.
 - 휴대폰 앱(안드로이드): `mobile/android`. 바꾸면 `mobile/android/version.json` 의 버전을 올리고 `pnpm mobile:apk` 로 `.build/mobile/Ensemble.apk` 를 만듭니다.
-  그 APK 와 정보 파일(`Ensemble.apk.json`)이 생기면, 이 PC 에 연결된 휴대폰 앱(2.1.5 이상)이 새 앱이 있다고 알림·알림 막대로 알리고 받게 합니다(NAS 에 올리지 않아도 됨).
+  그 APK 와 정보 파일(`Ensemble.apk.json`)이 생기면, 이 PC 에 연결된 휴대폰 앱(2.1.5 이상)이 새 앱이 있다고 알림·알림 막대로 알리고 받게 합니다.
 
-## 사용자에게 먼저 물을 것
+## 작업 완료 즉시 로컬·GitHub·NAS 배포
 
-- NAS 에 올리기: `pnpm pc:patch publish`, `pnpm mobile:patch publish`, `pnpm mobile:relay`. 다른 PC·휴대폰에도 바로 퍼집니다.
+사용자가 앙상블 작업의 세 곳 배포를 사전 승인했습니다. 사용자가 해당 작업에서 따로 보류를 지시하지 않으면 검증과 리뷰가 끝난 즉시 추가 확인 없이 진행합니다. 도우미가 나눠 작업할 때는 담당 세션이 취합해 한 번만 배포합니다.
+
+1. 다른 세션의 미완성 변경이 섞이면 별도 작업 트리에서 이번 변경을 검증하고 빌드합니다. PC 패치는 위 절차로 한 번만 만들어 실제 로컬 앙상블이 감시하는 저장소의 `.build/pc`에 둡니다. 별도 빌드 시 서명된 ZIP을 먼저 놓고 `pc.json`을 마지막에 원자적으로 교체합니다.
+2. 아래 GitHub 절차에 따라 버전 변경까지 커밋하고 `main`에 푸시합니다.
+3. 로컬에서 검증한 동일한 PC 패치를 `pnpm pc:patch publish`로 NAS에 즉시 올립니다. 버전·빌드 번호·파일 해시가 준비한 패치와 일치하는지 먼저 확인합니다. 재빌드되는 `--bump`와 `--min-base`는 게시할 때 붙이지 않습니다.
+4. 변경된 휴대폰 화면은 `pnpm mobile:patch build`와 `pnpm mobile:patch publish`로 배포합니다. Android 앱도 변경했으면 두 명령에 `--shell .build/mobile/Ensemble.apk`를 붙입니다. 중계 코드 변경은 `pnpm mobile:relay`로 배포합니다.
+5. GitHub 원격 커밋과 로컬·NAS 패치의 서명, 버전, 빌드 번호와 파일 해시를 대조합니다. 더 최신 패치가 있으면 변경 포함 여부를 확인하고 누락 시 최신본에 통합합니다. 실패한 곳은 원인을 해결해 재시도하고 미완료 상태를 알립니다.
+
+문서나 작업 지침만 바뀌면 로컬과 GitHub에 반영하고 앱 버전은 유지합니다.
 
 ## 수정 내역 올리기 (GitHub)
 
