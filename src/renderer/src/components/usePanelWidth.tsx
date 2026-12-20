@@ -13,7 +13,7 @@ export function usePanelWidth(id: 'reports' | 'task') {
 	}, []);
 	const fallback = reports ? '360px' : 'clamp(420px, 40%, 720px)';
 	const min = reports ? 300 : 360;
-	const remaining = reports ? 520 : 280;
+	const remaining = reports ? 520 : 380;
 	const width = ratio === null ? fallback : `clamp(${min}px, ${ratio * 100}%, 100% - ${remaining}px)`;
 	const label = (reports ? '보고' : '일감 상세') + ' 너비 조절';
 
