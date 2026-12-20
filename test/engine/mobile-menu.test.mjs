@@ -188,6 +188,31 @@ describe('휴대폰 메뉴: PC 전원', () => {
 		assert.equal(response.json.wake.ready, false);
 	});
 
+	test('페어링한 기기에서만 세션 그룹과 폴더를 지정하고 설정과 일감을 관리한다', async () => {
+		const group = await api('/api/session-admin/group-create', { name: '시험 그룹' });
+		assert.equal(group.status, 200);
+		const groupId = group.json.id;
+		assert.ok((await api('/api/session-locations')).json.groups.some(g => g.id === groupId));
+		assert.equal((await api('/api/create', { kind: 'claude', cwd: '../' })).status, 400);
+		const created = await api('/api/create', { kind: 'claude', cwd: hub.dir, groupId });
+		assert.equal(created.status, 200);
+		const sessionId = created.json.id;
+		assert.equal((await api('/api/session-admin/rename', { sessionId, name: '작업 확인' })).status, 200);
+		const item = (await api('/api/session-admin/list')).json.sessions.find(s => s.id === sessionId);
+		assert.equal(item.name, '작업 확인');
+		assert.equal(item.groupId, groupId);
+		assert.equal((await api('/api/pc-settings/state')).status, 200);
+		assert.equal((await api('/api/pc-settings/policy', { kind: 'claude', mode: 'daily', hour: 25 })).status, 400);
+		const issueKey = 'MOB-77';
+		await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '시험', status: 'doing' });
+		assert.equal((await api('/api/board/status', { issueKey, previous: 'doing', status: 'todo' })).status, 200);
+		assert.equal((await api('/api/board/visibility', { issueKey, previous: 'doing', removed: true })).status, 409);
+		assert.equal((await api('/api/board/visibility', { issueKey, previous: 'todo', removed: true })).status, 200);
+		for (const url of ['/api/session-admin/list', '/api/session-locations', '/api/pc-settings/state', '/api/board/search']) {
+			assert.equal((await post(mobile.port, '/remote/api', { url, data: {} })).status, 401);
+		}
+	});
+
 	test('끄기를 걸고 취소한다', async () => {
 		let response = await api('/api/pc-power', { action: 'shutdown' });
 		assert.equal(response.status, 200);

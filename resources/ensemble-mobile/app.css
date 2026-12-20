@@ -405,6 +405,14 @@ body.pc-working .banner {
 	display: block;
 }
 
+.banner .wake-pc { display: none; }
+body.offline:not(.pc-working) .banner .wake-pc {
+	display: inline-flex;
+	flex: none;
+	min-height: 44px;
+	white-space: nowrap;
+}
+
 .banner-head {
 	display: flex;
 	align-items: center;
@@ -1378,6 +1386,8 @@ body.rejoined .confetti {
 
 .row:active {
 	background: var(--side);
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
 }
 
 .dot {
@@ -1416,14 +1426,32 @@ body.rejoined .confetti {
 .row-top, .row-bottom {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 3px 8px;
+	flex-wrap: wrap;
+}
+
+.row-bottom {
+	margin-top: 4px;
+}
+
+/* 표시가 많으면 다음 줄로 내려 이름과 최근 작업을 읽을 폭을 남긴다. */
+.row-name, .row-last {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow-wrap: anywhere;
+	min-width: min(7em, 100%);
+	overflow: hidden;
+}
+
+.row-top .chip {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .row-name {
-	overflow: hidden;
 	font-weight: 600;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
 /* 세션 목록의 리뷰어 표시 (이름 옆 방패) */
@@ -1442,11 +1470,23 @@ body.rejoined .confetti {
 
 .row-last {
 	flex: 1;
-	overflow: hidden;
 	color: var(--muted);
 	font-size: 14px;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+}
+
+.row-bottom > :last-child:not(.row-last) {
+	margin-left: auto;
+}
+
+@media (max-width: 359px) {
+	.row {
+		padding-inline: 10px;
+		gap: 8px;
+	}
+
+	.row-top, .row-bottom {
+		column-gap: 4px;
+	}
 }
 
 .chip {
@@ -1489,7 +1529,23 @@ body.rejoined .confetti {
 	padding: 14px 12px 18px;
 }
 
+.chat .md, .chat .msg-text {
+	line-height: 1.65;
+}
+
+@media (max-width: 359px) {
+	.chat {
+		padding-inline: 8px;
+	}
+
+	.chat .msg.user {
+		max-width: 94%;
+		padding-inline: 10px;
+	}
+}
+
 .msg {
+	min-width: 0;
 	max-width: 100%;
 	overflow-wrap: anywhere;
 }
@@ -1840,6 +1896,35 @@ textarea {
 	gap: 6px;
 }
 
+.composer textarea:focus {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.composer .setting-chip {
+	height: 40px;
+}
+
+.composer .setting-chip:focus-within {
+	border-color: var(--accent);
+	box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.composer .setting-chip:active, .composer .send-button:enabled:active,
+.composer .preview-remove:active, .chat .option:enabled:active {
+	filter: brightness(0.85);
+}
+
+@media (max-width: 359px) {
+	.composer {
+		padding-inline: 6px;
+	}
+
+	.composer .composer-line {
+		gap: 4px;
+	}
+}
+
 .composer textarea {
 	flex: 1;
 	min-width: 0;
@@ -1941,6 +2026,24 @@ textarea {
 	height: 64px;
 	border-radius: 8px;
 	object-fit: cover;
+}
+
+/* 가로 스크롤 안쪽에 삭제 단추 전체가 들어가도록 여백을 둔다. */
+.composer .previews:not(:empty) {
+	padding: 10px 12px 8px 0;
+	gap: 18px;
+}
+
+.composer .preview-remove {
+	top: -10px;
+	right: -12px;
+	width: 36px;
+	height: 36px;
+	font-size: 20px;
+}
+
+.composer .preview.file {
+	padding-right: 26px;
 }
 
 .preview-remove {
@@ -3563,7 +3666,26 @@ a.agent-main:active {
 	height: 18px;
 }
 
-.send-button:disabled {
+.send-button[aria-busy="true"] svg {
+	display: none;
+}
+
+.send-button[aria-busy="true"]::after {
+	content: "";
+	width: 18px;
+	height: 18px;
+	border: 2px solid currentColor;
+	border-right-color: transparent;
+	border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.send-button[aria-busy="true"]::after {
+		animation: busy-turn 0.9s linear infinite;
+	}
+}
+
+.send-button:disabled:not([aria-busy="true"]) {
 	opacity: 0.35;
 }
 

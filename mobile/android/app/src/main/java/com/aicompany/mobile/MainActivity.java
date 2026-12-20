@@ -44,7 +44,7 @@ public class MainActivity extends AppCompatActivity {
     private WebView web;
     private String base;
     private ValueCallback<Uri[]> pendingFiles;
-    private int attempt;
+    private volatile int attempt;
     /** 작업 알림을 눌러 열었을 때 바로 보여 줄 세션. */
     private String pendingSession;
     /** 연결하는 동안 보이는 로딩 화면. 웹 화면이 처음 그려지면 걷는다. */
@@ -273,7 +273,7 @@ public class MainActivity extends AppCompatActivity {
         icons.setOrientation(LinearLayout.HORIZONTAL);
         icons.setGravity(android.view.Gravity.CENTER);
         // PC가 꺼져 있을 때: 집 NAS 중계가 PC에 켜기 신호(매직 패킷)를 보낸다.
-        if (kind != UNPAIRED && Store.hasRelay(this)) addRound(icons, Ui.round(this, Ui.ICON_POWER, "PC 켜기 · 집 NAS가 PC에 켜기 신호를 보냅니다", v -> wake()));
+        if (kind != UNPAIRED && Store.hasRelay(this)) col.addView(Ui.primary(this, Ui.ICON_POWER, "PC 켜기", v -> wake()), centered(-1, 10));
         // 구버전 앱이라 PC와 맞지 않을 수도 있어, 연결이 안 될 때도 새 버전을 받을 수 있게 한다(PC 또는 NAS 중계에서).
         if (kind != UNPAIRED && Store.paired(this)) addRound(icons, Ui.round(this, Ui.ICON_DOWNLOAD, "새 앱 받기 · PC나 NAS에서 휴대폰 앱 새 버전을 받습니다", v -> downloadUpdate()));
         addRound(icons, Ui.round(this, Ui.ICON_LINK, "연결 설정 · 주소를 보고 다른 PC와 페어링합니다", v -> settings()));
@@ -301,13 +301,19 @@ public class MainActivity extends AppCompatActivity {
 
     /** NAS 중계에 PC 켜기를 부탁하고, 켜질 때까지(최대 약 3분) 다시 연결해 본다. */
     private void wake() {
+        if (!Store.paired(this) || !Store.hasRelay(this)) {
+            say("PC가 켜져 있을 때 NAS 중계를 설정하고 휴대폰을 다시 연결하세요.");
+            return;
+        }
+        handler.removeCallbacks(quietReconnect);
+        base = null;
         final int mine = ++attempt;
         String pc = Store.computer(this);
         String name = pc.isEmpty() ? "PC" : pc;
         showProgress(name + "에 켜기 신호를 보내는 중…");
         new Thread(() -> {
             String reply;
-            try { reply = Tunnel.wake(Store.relayHost(this), Store.relayPort(this), Store.relayPc(this), Store.relayDevice(this), Store.relayKey(this)); }
+            try { reply = Tunnel.wake(Store.relayLanHost(this), Store.relayHost(this), Store.relayPort(this), Store.relayPc(this), Store.relayDevice(this), Store.relayKey(this)); }
             catch (Exception e) { reply = "FAIL " + e.getMessage(); }
             final String r = reply;
             if ("ON".equals(r)) { runOnUiThread(() -> { if (mine == attempt) connect(); }); return; }
@@ -839,6 +845,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** 화면을 떠나면 로컬 중계 터널을 닫는다. 다시 돌아오면 connect()가 새로 연다. */
     @Override protected void onDestroy() {
+        ++attempt;
         handler.removeCallbacks(quietReconnect);
         handler.removeCallbacks(trialCheck);
         handler.removeCallbacks(retryTick);
@@ -1143,7 +1150,18 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface public void repair() { runOnUiThread(MainActivity.this::repair); }
         @JavascriptInterface public void unpaired() { runOnUiThread(MainActivity.this::unpaired); }
         /** 화면이 연달아 PC에 닿지 못하면 부른다. 뒤에서 길을 다시 고른다. */
-        @JavascriptInterface public void reconnect() { runOnUiThread(() -> connect(true)); }
+        @JavascriptInterface public void reconnect() { runOnUiThread(() -> {
+            if (web != null && web.getParent() == root) connect(true);
+        }); }
+        @JavascriptInterface public void wakePc() { runOnUiThread(() -> {
+            if (web == null || web.getParent() != root || isFinishing()) return;
+            new AlertDialog.Builder(MainActivity.this).setTitle("PC 켜기")
+                .setMessage(Store.computer(MainActivity.this) + "에 NAS를 통해 켜기 신호를 보낼까요?")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("켜기", (dialog, which) -> {
+                    if (web != null && web.getParent() == root) wake();
+                }).show();
+        }); }
         @JavascriptInterface public void openFile(String url, String name) { runOnUiThread(() -> download(url, name)); }
         /** AI 가 올린 파일을 휴대폰의 다운로드 폴더에 저장한다. */
         @JavascriptInterface public void saveFile(String url, String name) { runOnUiThread(() -> saveToDownloads(url, name)); }

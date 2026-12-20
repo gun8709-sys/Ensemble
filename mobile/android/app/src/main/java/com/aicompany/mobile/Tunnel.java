@@ -101,15 +101,14 @@ final class Tunnel {
      * PC 켜기: 중계에 "ENS1 WAKE …"를 보내 PC에 매직 패킷을 보내 달라고 한다(PC가 켜져 있을 때 알려 둔 랜카드 주소로).
      * 돌려주는 값: OK(보냄) · ON(이미 켜짐) · WAIT(방금 보냄) · ERR NOMAC(켜기 정보 없음) · ""(거부·연결 실패).
      */
-    static String wake(String host, int port, String pc, String device, String key) throws Exception {
+    static String wake(String lanHost, String host, int port, String pc, String device, String key) throws Exception {
         byte[] n = new byte[16];
         RANDOM.nextBytes(n);
         StringBuilder nonce = new StringBuilder();
         for (byte x : n) nonce.append(String.format("%02x", x));
         long seconds = System.currentTimeMillis() / 1000;
         String line = "ENS1 WAKE " + pc + " " + device + " " + seconds + " " + nonce + " " + hmac(key, "wake|" + pc + "|" + device + "|" + seconds + "|" + nonce) + "\n";
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(host, port), 8000);
+        try (Socket s = connectRelay(lanHost, host, port)) {
             s.setSoTimeout(8000);
             s.getOutputStream().write(line.getBytes(StandardCharsets.UTF_8));
             InputStream in = s.getInputStream();
@@ -153,7 +152,7 @@ final class Tunnel {
      * 그 위에 TLS 를 얹으면 PC 의 모바일 서버와 바로 이야기한다. 액티비티와 상관없이(서비스에서) 쓰며,
      * 화면이 쓰는 터널(current)은 건드리지 않는다.
      */
-    static Socket dial(String lanHost, String host, int port, String pc, String device, String key) throws Exception {
+    private static Socket connectRelay(String lanHost, String host, int port) throws Exception {
         Socket remote = null;
         if (lanHost != null && !lanHost.isEmpty() && !lanHost.equalsIgnoreCase(host)) {
             // 집 Wi-Fi 에서는 내부 주소로 먼저 (외부 주소는 공유기가 되돌려 주지 않을 수 있다). 밖에서는 닿지 않으니 짧게만 기다린다.
@@ -161,7 +160,11 @@ final class Tunnel {
             try { lan.connect(new InetSocketAddress(lanHost, port), 2000); remote = lan; }
             catch (Exception e) { try { lan.close(); } catch (Exception ignored) {} }
         }
-        if (remote == null) remote = connectAny(host, port);
+        return remote == null ? connectAny(host, port) : remote;
+    }
+
+    static Socket dial(String lanHost, String host, int port, String pc, String device, String key) throws Exception {
+        Socket remote = connectRelay(lanHost, host, port);
         try {
             remote.setTcpNoDelay(true);
             byte[] n = new byte[16];

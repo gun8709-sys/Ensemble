@@ -34,7 +34,10 @@ import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } fr
 // 토큰은 해시만 저장하고, PC 에서 언제든 기기 연결을 끊을 수 있다.
 
 /** 모바일 서버가 세션 허브에서 쓰는 부분. */
-interface IMobileHub {
+interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubService,
+	'createGroup' | 'renameGroup' | 'deleteGroup' | 'reorderGroups' | 'placeSessions' | 'wake' | 'sleep' | 'sendBetweenSessions' |
+	'startBus' | 'stopBus' | 'setFolderSettings' | 'setCliUpdatePolicy' | 'updateCliNow' | 'setSessionDefaults' |
+	'getRecentFolders' | 'setTaskStatus' | 'removeTaskFromBoard'> {
 	readonly onSnapshot: Listen<ISessionHubSnapshot>;
 	readonly onEntry: Listen<ISessionEntryEvent>;
 	readonly onReport: Listen<ISessionReport>;
@@ -47,7 +50,7 @@ interface IMobileHub {
 	createSession(options: ICreateSessionOptions): Promise<ISessionHubSession>;
 	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
 	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;
-	interrupt(sessionId: string, thenRead?: boolean): Promise<void>;
+	interrupt(sessionId: string, thenRead?: boolean, waitingEntryId?: string): Promise<void>;
 	getReports(limit?: number): Promise<ISessionReport[]>;
 	getReport(reportId: string): Promise<ISessionReportDetail | undefined>;
 	getPendingQuestions(): Promise<IPendingQuestion[]>;
@@ -60,7 +63,6 @@ interface IMobileHub {
 	setIdleCleanup(ms: number): Promise<void>;
 	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
 	deleteTask(issueKey: string): Promise<void>;
-	setTaskStatus(issueKey: string, status: 'done'): Promise<void>;
 	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
 	resumeStalled(): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
@@ -1399,8 +1401,8 @@ export class MobileConnectCore implements IMobileConnectService {
 			available: !!power,
 			// 휴대폰과 PC 의 시계가 어긋나도 되게, 남은 시간(ms)으로 보낸다.
 			scheduled: power?.scheduled ? { action: power.scheduled.action, left: Math.max(0, power.scheduled.at - Date.now()) } : undefined,
-			busy: snapshot.sessions.filter(session => !session.hidden && session.state === 'busy').length,
-			wake: { ready: !!wake && wake.magic !== false && relay.enabled, note: wakeNote },
+			busy: snapshot.sessions.filter(session => session.state === 'busy').length,
+			wake: { ready: !!wake && wake.magic !== false && wake.shutdownWake !== false && this.relay.connected && relay.enabled, note: wakeNote },
 		};
 	}
 
@@ -1471,6 +1473,241 @@ export class MobileConnectCore implements IMobileConnectService {
 		const hub = this.options.hub;
 		const text = (key: string) => typeof data[key] === 'string' ? data[key] as string : '';
 		switch (target) {
+			case '/api/session-admin/list':
+			case '/api/session-admin/group-create':
+			case '/api/session-admin/group-rename':
+			case '/api/session-admin/group-delete':
+			case '/api/session-admin/group-order':
+			case '/api/session-admin/session-order':
+			case '/api/session-admin/move':
+			case '/api/session-admin/rename':
+			case '/api/session-admin/hidden':
+			case '/api/session-admin/wake':
+			case '/api/session-admin/sleep':
+			case '/api/session-admin/message': {
+				const manager = hub;
+				const snapshot = await hub.getSnapshot();
+				const groups = snapshot.groups.slice().sort((a, b) => a.order - b.order);
+				const sessions = snapshot.sessions.slice().sort((a, b) => a.order - b.order);
+				const name = () => {
+					const value = text('name').trim();
+					if (!value || value.length > 200 || /[\r\n\0]/.test(value)) { throw new RequestError(400, '이름은 한 줄로 1~200자까지 입력하세요.'); }
+					return value;
+				};
+				const shift = (ids: string[], id: string) => {
+					const delta = data['delta'];
+					if (delta !== -1 && delta !== 1) { throw new RequestError(400, '이동 방향이 잘못되었습니다.'); }
+					const i = ids.indexOf(id);
+					if (i < 0 || !ids[i + delta]) { throw new RequestError(409, '더 이동할 수 없습니다. 목록을 새로고침하세요.'); }
+					ids.splice(i, 1);
+					ids.splice(i + delta, 0, id);
+					return ids;
+				};
+				const unsupported = () => new RequestError(501, '이 PC에서는 지원하지 않는 기능입니다.');
+				const groupId = text('groupId');
+				if (target === '/api/session-admin/list') {
+					return {
+						groups: groups.map(({ id, name }) => ({ id, name })),
+						sessions: sessions.map(({ id, name, groupId, kind, hidden, state, keepAwake }) => ({ id, name, groupId, kind, hidden, state, keepAwake })),
+					};
+				}
+				if (target === '/api/session-admin/group-create') {
+					if (!manager.createGroup) { throw unsupported(); }
+					return manager.createGroup(name());
+				}
+				if (target.startsWith('/api/session-admin/group-')) {
+					if (!groups.some(g => g.id === groupId)) { throw new RequestError(404, '그룹을 찾지 못했습니다.'); }
+					if (target === '/api/session-admin/group-rename') {
+						if (!manager.renameGroup) { throw unsupported(); }
+						await manager.renameGroup(groupId, name());
+					} else if (target === '/api/session-admin/group-delete') {
+						if (!manager.deleteGroup) { throw unsupported(); }
+						await manager.deleteGroup(groupId);
+					} else {
+						if (!manager.reorderGroups) { throw unsupported(); }
+						await manager.reorderGroups(shift(groups.map(g => g.id), groupId));
+					}
+					return { ok: true };
+				}
+				const session = sessions.find(s => s.id === text('sessionId'));
+				if (!session) { throw new RequestError(404, '세션을 찾지 못했습니다.'); }
+				const id = session.id;
+				switch (target) {
+					case '/api/session-admin/rename':
+						await hub.updateSession(id, { name: name() });
+						break;
+					case '/api/session-admin/hidden':
+						if (typeof data['hidden'] !== 'boolean') { throw new RequestError(400, '숨김 설정을 확인하세요.'); }
+						await hub.updateSession(id, { hidden: data['hidden'] });
+						break;
+					case '/api/session-admin/move':
+					case '/api/session-admin/session-order': {
+						if (!manager.placeSessions) { throw unsupported(); }
+						if (typeof data['groupId'] !== 'string' || (groupId && !groups.some(g => g.id === groupId))) {
+							throw new RequestError(400, '이동할 그룹을 확인하세요.');
+						}
+						const destination = groupId || undefined;
+						const ids = sessions.filter(s => s.groupId === destination).map(s => s.id);
+						if (target === '/api/session-admin/move') {
+							if (session.groupId === destination) { throw new RequestError(409, '이미 해당 그룹에 있습니다.'); }
+							ids.push(id);
+						} else {
+							shift(ids, id);
+						}
+						await manager.placeSessions(ids.map((item, order) => ({ id: item, groupId: destination, order })));
+						break;
+					}
+					case '/api/session-admin/wake':
+						if (!manager.wake) { throw unsupported(); }
+						if (session.hidden || session.kind === SessionKind.Codex) { throw new RequestError(409, '직접 깨울 수 없는 세션입니다.'); }
+						await manager.wake(id);
+						break;
+					case '/api/session-admin/sleep':
+						if (!manager.sleep) { throw unsupported(); }
+						if (session.state === 'busy' || session.keepAwake) { throw new RequestError(409, '작업 중이거나 늘 깨어 있는 세션입니다.'); }
+						await manager.sleep(id);
+						break;
+					case '/api/session-admin/message': {
+						if (!manager.sendBetweenSessions) { throw unsupported(); }
+						const to = sessions.find(s => s.id === text('to') && !s.hidden);
+						const message = text('message').trim();
+						if (!to || session.hidden || to.id === id || !message || message.length > 32000) {
+							throw new RequestError(400, '보내는 세션과 받는 세션, 메시지 내용을 확인하세요.');
+						}
+						await manager.sendBetweenSessions(id, to.id, message);
+						break;
+					}
+				}
+				return { ok: true };
+			}
+
+			case '/api/pc-settings/state': {
+				const { bus, cliUpdates, sessions, folderSettings, sessionDefaults } = await hub.getSnapshot();
+				return {
+					bus: { running: bus.running, error: bus.error, count: bus.externalSessions.length },
+					cli: cliUpdates.map(item => ({ ...item, busy: sessions.some(s => s.kind === item.kind && s.state === 'busy') })),
+					folders: folderSettings, kind: sessionDefaults.kind,
+				};
+			}
+			case '/api/pc-settings/bus':
+			case '/api/pc-settings/folders':
+			case '/api/pc-settings/policy':
+			case '/api/pc-settings/update':
+			case '/api/pc-settings/tool':
+			case '/api/pc-settings/defaults': {
+				const pc = hub;
+				const keys = (...names: string[]) => Object.keys(data).length === names.length && names.every(name => Object.prototype.hasOwnProperty.call(data, name));
+				try {
+					if (target === '/api/pc-settings/bus') {
+						if (!keys('running') || typeof data['running'] !== 'boolean' || !pc.startBus || !pc.stopBus) { throw new Error('버스 설정을 확인하세요.'); }
+						const status = data['running'] ? await pc.startBus() : await pc.stopBus();
+						if (status.running !== data['running']) { throw new Error(status.error || '버스 상태를 바꾸지 못했습니다.'); }
+					} else if (target === '/api/pc-settings/folders') {
+						const raw = data['rules'];
+						if (!keys('defaultFolder', 'rules') || !pc.setFolderSettings || !Array.isArray(raw) || raw.length > 50) { throw new Error('작업 폴더 규칙은 최대 50개입니다.'); }
+						const path = (value: unknown): string => {
+							if (typeof value !== 'string' || value.length > 1000 || /[\x00-\x1f]/.test(value) || !isAbsolute(value.trim()) ||
+								(process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(value.trim()))) { throw new Error('PC의 로컬 절대 경로를 입력하세요.'); }
+							return value.trim();
+						};
+						const rules = raw.map(rule => {
+							if (!rule || typeof rule.topic !== 'string' || rule.topic.length > 500 || !/[^,，\s]/.test(rule.topic)) { throw new Error('주제 낱말을 입력하세요.'); }
+							return { topic: rule.topic as string, folder: path(rule.folder) };
+						});
+						await pc.setFolderSettings({ defaultFolder: data['defaultFolder'] === '' ? undefined : path(data['defaultFolder']), rules });
+					} else {
+						const kind = [SessionKind.Claude, SessionKind.Codex].find(k => k === text('kind'));
+						if (!kind) { throw new Error('AI를 확인하세요.'); }
+						if (target === '/api/pc-settings/policy') {
+							const mode = text('mode');
+							const hour = data['hour'];
+							if (!keys('kind', 'mode', 'hour') || !pc.setCliUpdatePolicy || (mode !== 'idle' && mode !== 'daily' && mode !== 'off') ||
+								typeof hour !== 'number' || !Number.isInteger(hour) || hour < 0 || hour > 23) { throw new Error('업데이트 조건과 시각을 확인하세요.'); }
+							await pc.setCliUpdatePolicy(kind, { mode, hour });
+						} else if (target === '/api/pc-settings/update' && keys('kind') && pc.updateCliNow) {
+							const snap = await hub.getSnapshot();
+							if (snap.sessions.some(s => s.kind === kind && s.state === 'busy') || snap.cliUpdates.some(c => c.kind === kind && c.running)) { throw new Error('작업이나 업데이트가 끝난 뒤 다시 시도하세요.'); }
+							await pc.updateCliNow(kind);
+							const result = (await hub.getSnapshot()).cliUpdates.find(c => c.kind === kind);
+							if (result?.failed) { throw new Error(result.message || '업데이트에 실패했습니다.'); }
+						} else if (target === '/api/pc-settings/tool' && keys('kind') && pc.setSessionDefaults) {
+							await pc.setSessionDefaults(kind);
+						} else if (target === '/api/pc-settings/defaults' && keys('kind', 'model', 'effort', 'permissionMode', 'confirmed') && pc.setSessionDefaults) {
+							if (['model', 'effort', 'permissionMode'].some(k => typeof data[k] !== 'string' || text(k) !== text(k).trim()) ||
+								typeof data['confirmed'] !== 'boolean' || (['bypassPermissions', 'full-access'].includes(text('permissionMode')) && !data['confirmed'])) {
+								throw new Error('새 세션 권한과 기본값을 확인하세요.');
+							}
+							await pc.setSessionDefaults(kind, await this.newSessionSettings(kind, data));
+						} else { throw new Error('지원하지 않는 설정입니다.'); }
+					}
+					return { ok: true };
+				} catch (error) {
+					throw new RequestError(400, error instanceof Error ? error.message : '설정을 바꾸지 못했습니다.');
+				}
+			}
+
+			case '/api/board/search': {
+				const term = text('query').trim().toLowerCase();
+				if (!term || term.length > 256) {
+					throw new RequestError(400, '검색어를 확인하세요.');
+				}
+				// PC 폴더 경로는 전송하지 않고 일치하는 공개 세션 ID만 돌려준다.
+				return { ids: (await hub.getSnapshot()).sessions.filter(session => !session.hidden &&
+					session.cwd?.toLowerCase().includes(term)).map(session => session.id) };
+			}
+			case '/api/board/status':
+			case '/api/board/visibility':
+			case '/api/board/feedback': {
+				const issueKey = text('issueKey').trim();
+				if (!issueKey) {
+					throw new RequestError(400, '일감을 고르세요.');
+				}
+				const task = (await hub.getTasks()).find(item => item.issueKey === issueKey);
+				if (!task) {
+					throw new RequestError(404, '일감을 찾지 못했습니다.');
+				}
+				if (task.status !== text('previous')) {
+					throw new RequestError(409, '일감 상태가 바뀌었습니다. 새로고침하세요.');
+				}
+				// host.ts에서 전달하는 실제 세션 허브의 고정된 세 메서드만 사용한다.
+				const tasksHub = hub;
+				if (target === '/api/board/status') {
+					const status = text('status');
+					if (status !== 'unknown' && status !== 'todo' && status !== 'doing' && status !== 'review') {
+						throw new RequestError(400, '옮길 상태를 확인하세요.');
+					}
+					if (task.status === 'review' || task.status === status) {
+						throw new RequestError(409, '이 상태로 옮길 수 없습니다.');
+					}
+					await tasksHub.setTaskStatus(issueKey, status);
+				} else if (target === '/api/board/visibility') {
+					const removed = data['removed'];
+					if (typeof removed !== 'boolean') {
+						throw new RequestError(400, '보드 표시 여부를 확인하세요.');
+					}
+					if (removed && task.status === 'review') {
+						throw new RequestError(409, '검토 중인 일감은 보드에서 뺄 수 없습니다.');
+					}
+					await tasksHub.removeTaskFromBoard(issueKey, removed);
+				} else {
+					const message = text('message').trim();
+					if (!message || message.length > 20000 || task.status === 'review') {
+						throw new RequestError(400, '피드백과 일감 상태를 확인하세요.');
+					}
+					const sessions = new Map((await hub.getSnapshot()).sessions.map(session => [session.id, session]));
+					const owner = sessions.get(text('sessionId'));
+					if (!owner || owner.hidden || owner.reviewer || owner.helperOf || owner.origin === 'helper' ||
+						owner.issueKey !== issueKey || taskWorkSession(task.sessionIds, issueKey, sessions)?.id !== owner.id) {
+						throw new RequestError(409, '담당 세션을 다시 확인하세요.');
+					}
+					await tasksHub.sendBetweenSessions(undefined, owner.id, '[' + issueKey + '] 피드백: ' + message);
+				}
+				return { ok: true };
+			}
+			case '/api/session-locations': {
+				const [recent, snapshot] = await Promise.all([hub.getRecentFolders(), hub.getSnapshot()]);
+				return { recent, groups: snapshot.groups.map(({ id, name }) => ({ id, name })) };
+			}
 			case '/api/pc-update':
 				return this.pcStatus(true);
 			case '/api/pc-power/status':
@@ -1681,7 +1918,7 @@ export class MobileConnectCore implements IMobileConnectService {
 				await hub.answerQuestion(text('sessionId'), text('questionId'), text('answer'));
 				return { ok: true };
 			case '/api/interrupt':
-				await hub.interrupt(text('sessionId'), data['thenRead'] === true);
+				await hub.interrupt(text('sessionId'), data['thenRead'] === true, text('entryId') || undefined);
 				return { ok: true };
 			case '/api/tasks': {
 				const gen = this.gen;
@@ -1738,8 +1975,16 @@ export class MobileConnectCore implements IMobileConnectService {
 				if (!kind) {
 					throw new Error('에이전트 종류가 올바르지 않습니다.');
 				}
-				// 휴대폰에서는 PC 폴더를 고르지 않는다. 세션 전용 폴더에서 시작한다.
-				const session = await hub.createSession({ kind, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
+				const cwd = text('cwd').trim() || undefined;
+				const groupId = text('groupId') || undefined;
+				if (cwd && (!isAbsolute(cwd) || cwd.length > 1000 || /[\x00-\x1f]/.test(cwd) ||
+					(process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(cwd)) || !(await fs.promises.stat(cwd).catch(() => undefined))?.isDirectory())) {
+					throw new RequestError(400, 'PC에 있는 로컬 작업 폴더의 절대 경로를 확인하세요.');
+				}
+				if (groupId && !(await hub.getSnapshot()).groups.some(g => g.id === groupId)) {
+					throw new RequestError(400, '그룹이 변경됐습니다. 다시 선택하세요.');
+				}
+				const session = await hub.createSession({ kind, cwd, groupId, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
 				if (text('firstMessage').trim()) {
 					await hub.sendMessage(session.id, text('firstMessage'), []);
 				}

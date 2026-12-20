@@ -202,7 +202,7 @@
 			}
 			const fresh = saved.newSession;
 			if (fresh && typeof fresh === 'object') {
-				state.newDraft = { name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
+				state.newDraft = { name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), groupId: String(fresh.groupId || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
 			}
 		} catch {
 			// 기기 저장소를 쓸 수 없다. 쓰던 글은 이번에만 남는다.
@@ -1068,6 +1068,9 @@
 		head.appendChild(el('span', 'banner-dot'));
 		head.appendChild(el('span', 'banner-off'));
 		head.appendChild(el('span', 'banner-on'));
+		if (bridge && bridge.wakePc) {
+			head.appendChild(pcButton('secondary wake-pc', 'power', 'PC 켜기', 'NAS를 통해 PC 켜기', () => bridge.wakePc()));
+		}
 		banner.appendChild(head);
 		bannerWords(banner);
 		const road = el('div', 'cat-road');
@@ -1162,6 +1165,14 @@
 		return header(computer || 'PC에 연결하는 중…', '', {
 			brand: true,
 			actions: [
+				{ icon: 'power', label: 'PC 전원', run: () => {
+					if (state.offline) {
+						if (bridge && bridge.wakePc) bridge.wakePc();
+						else toast('연결 실패 화면의 PC 켜기를 사용하세요.');
+						return;
+					}
+					sheet('PC 전원', body => body.appendChild(powerPanel()));
+				} },
 				{ icon: 'plus', label: '새 세션', run: () => { location.hash = '#/new'; } },
 				{ icon: 'more', label: '메뉴', run: () => { location.hash = '#/menu'; } },
 			],
@@ -1538,7 +1549,7 @@
 		}, 'round quick'));
 		waitingBar.appendChild(iconButton('stop', '멈추고 이 메시지부터 읽기', event => {
 			event.currentTarget.disabled = true;
-			stopWork(true);
+			stopWork(true, last.id);
 		}, 'round halt'));
 	}
 
@@ -1556,9 +1567,9 @@
 	}
 
 	/** 하던 일을 멈춘다. thenRead 면 작업 중에 보낸 메시지를 버리지 않고 멈춘 뒤 바로 읽게 한다. */
-	async function stopWork(thenRead) {
+	async function stopWork(thenRead, entryId) {
 		try {
-			await api('/api/interrupt', { sessionId: state.sessionId, thenRead });
+			await api('/api/interrupt', { sessionId: state.sessionId, thenRead, entryId });
 		} catch (error) {
 			toast(error instanceof NetworkError ? 'PC에 닿지 않았습니다.' : (error.message || '멈추지 못했습니다.'));
 		}
@@ -2492,7 +2503,8 @@
 				send.textContent = '';
 				send.appendChild(svgIcon(mode));
 			}
-			tip(send, mode === 'stop' ? '멈추기' : busy ? '보내기 · 지금 단계가 끝나면 읽습니다' : '보내기');
+			send.setAttribute('aria-busy', String(state.sending));
+			tip(send, state.sending ? '보내는 중' : mode === 'stop' ? '멈추기' : busy ? '보내기 · 지금 단계가 끝나면 읽습니다' : '보내기');
 			send.disabled = state.sending || (mode === 'send' && !hasContent);
 		};
 
@@ -6122,7 +6134,27 @@
 		root.appendChild(offlineBanner());
 		const form = el('form', 'form');
 		root.appendChild(form);
-		form.appendChild(el('p', 'lead', 'PC의 세션 전용 폴더에서 시작합니다. 특정 프로젝트 폴더에서 일하려면 PC에서 세션을 만드세요.'));
+		const folder = el('input');
+		folder.placeholder = '비우면 세션 전용 폴더 사용';
+		folder.value = state.newDraft.cwd || '';
+		folder.maxLength = 1000;
+		folder.setAttribute('list', 'recent-folders');
+		const recent = el('datalist');
+		recent.id = 'recent-folders';
+		const group = el('select', 'notify-select');
+		group.appendChild(new Option('그룹 없음', ''));
+		const locationLabel = el('label', 'label', 'PC 작업 폴더');
+		locationLabel.appendChild(folder);
+		const groupLabel = el('label', 'label', '세션 그룹');
+		groupLabel.appendChild(group);
+		form.append(locationLabel, recent, groupLabel);
+		api('/api/session-locations').then(info => {
+			for (const path of info.recent) recent.appendChild(new Option(path, path));
+			for (const g of info.groups) group.appendChild(new Option(g.name, g.id));
+			group.value = state.newDraft.groupId || '';
+		}).catch(() => { groupLabel.hidden = true; });
+		folder.oninput = () => { state.newDraft.cwd = folder.value; saveDrafts(); };
+		group.onchange = () => { state.newDraft.groupId = group.value; saveDrafts(); };
 		const kinds = el('div', 'kinds');
 		kinds.appendChild(el('p', 'boot', '쓸 수 있는 에이전트를 확인하는 중…'));
 		form.appendChild(el('label', 'label', '에이전트'));
@@ -6206,7 +6238,7 @@
 			try {
 				const selection = picked?.kind === chosen ? picked : state.newDraft.settings;
 				const settings = selection?.kind === chosen ? { model: selection.model, effort: selection.effort, permissionMode: selection.permissionMode } : {};
-				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, ...settings });
+				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, cwd: folder.value.trim(), groupId: group.value, ...settings });
 				state.newDraft = { name: '', message: '', kind: '' };
 				saveDrafts(true);
 				await loadSnapshot().catch(() => undefined);
@@ -6770,7 +6802,7 @@
 			const row = el('div', 'notify-row pc-actions');
 			row.appendChild(pcButton('secondary', 'power', '끄기', '1분 뒤 PC 를 끕니다 (그 사이 취소할 수 있음)', () => confirmRun('shutdown', status)));
 			row.appendChild(pcButton('secondary', 'moon', '절전', 'PC 를 절전 상태로 둡니다', () => confirmRun('sleep', status)));
-			row.appendChild(pcButton('secondary', 'rotate', '다시 켜기', '1분 뒤 PC 를 다시 켭니다 (재부팅)', () => confirmRun('reboot', status)));
+			row.appendChild(pcButton('secondary', 'rotate', '재부팅', '1분 뒤 PC를 재부팅합니다', () => confirmRun('reboot', status)));
 			box.appendChild(row);
 			if (status.wake && status.wake.note) {
 				box.appendChild(el('p', 'muted', status.wake.note));
@@ -6792,7 +6824,7 @@
 			const unsaved = 'PC 의 다른 프로그램은 저장하지 않은 것을 묻지 않고 닫힙니다. ';
 			const titles = { shutdown: 'PC 를 끌까요?', sleep: 'PC 를 절전할까요?', reboot: 'PC 를 다시 켤까요?' };
 			const details = {
-				shutdown: busy + unsaved + '1분 뒤 꺼집니다. ' + (status.wake && status.wake.ready ? '연결이 끊긴 화면의 "PC 켜기"로 다시 켤 수 있습니다.' : (status.wake && status.wake.note) || ''),
+				shutdown: busy + unsaved + '1분 뒤 꺼집니다. ' + ((status.wake && status.wake.note) || ''),
 				sleep: busy + '5초 뒤 절전에 들어갑니다. 연결이 끊긴 화면의 "PC 켜기"로 깨웁니다.',
 				reboot: busy + unsaved + '1분 뒤 다시 켜집니다. Windows 로그인 뒤 앙상블이 저절로 켜지면 다시 이어집니다.',
 			};
@@ -6801,9 +6833,509 @@
 				await run(action);
 			}
 		};
-		box.hidden = true;
-		api('/api/pc-power/status').then(status => draw(status, true), () => draw(null, true));
+		box.textContent = 'PC 전원 상태 확인 중…';
+		api('/api/pc-power/status').then(status => {
+			if (status && status.available) draw(status, true);
+			else box.textContent = '이 PC에서는 전원을 제어할 수 없습니다.';
+		}, () => { box.textContent = '전원 상태 확인 실패. PC 연결 후 다시 시도하세요.'; });
 		return box;
+	}
+
+	function sessionAdminPanel() {
+		const panel = el('section', 'panel');
+		panel.appendChild(el('h3', null, '세션 관리'));
+		panel.appendChild(button('secondary', '세션과 그룹 관리', () => sheet('세션과 그룹 관리', body => {
+			let current = '';
+			let group = '';
+			let pending = false;
+			const request = (path, data) => api('/api/session-admin/' + path, data);
+			const row = (...nodes) => {
+				const line = el('div', 'sheet-actions');
+				line.style.marginTop = '8px';
+				line.style.flexWrap = 'wrap';
+				line.append(...nodes);
+				body.appendChild(line);
+			};
+			const field = (tag, label) => {
+				const wrap = el('label', 'sheet-sub', label);
+				wrap.style.display = 'block';
+				const input = el(tag, 'notify-select');
+				input.style.cssText = 'display:block;width:100%;box-sizing:border-box;min-height:42px;margin-top:4px;border-radius:10px;padding:8px;font-size:16px';
+				wrap.appendChild(input);
+				body.appendChild(wrap);
+				return input;
+			};
+			const select = (label, items, value, change) => {
+				const box = field('select', label);
+				for (const item of items) {
+					const option = el('option', null, item.name);
+					option.value = item.id;
+					box.appendChild(option);
+				}
+				if (items.some(item => item.id === value)) { box.value = value; }
+				if (change) { box.onchange = () => change(box.value); }
+				return box;
+			};
+			const action = (label, fn, disabled) => {
+				const btn = button('secondary', label, fn);
+				btn.disabled = !!disabled;
+				return btn;
+			};
+			async function refresh(path, payload) {
+				if (pending) { return; }
+				pending = true;
+				body.inert = true;
+				let saved = false;
+				try {
+					if (path) {
+						const result = await request(path, payload);
+						saved = true;
+						if (path === 'group-create') { group = result.id; }
+						toast(path === 'message' ? '메시지를 보냈습니다.' : '변경했습니다.');
+					}
+					const list = await request('list');
+					if (body.isConnected) { draw(list); }
+				} catch (error) {
+					if (saved || !path) {
+						body.textContent = saved ? '변경은 반영됐지만 목록을 받지 못했습니다.' : '목록을 받지 못했습니다.';
+						row(action('다시 불러오기', () => refresh()));
+					}
+					toast(error.message || 'PC 연결을 확인하세요.');
+				} finally {
+					pending = false;
+					body.inert = false;
+				}
+			}
+			function draw(list) {
+				body.textContent = '';
+				const { groups, sessions } = list;
+				const destinations = [{ id: '', name: '그룹 없음' }, ...groups];
+				const ordered = destinations.flatMap(g => sessions.filter(s => (s.groupId || '') === g.id)
+					.map(s => ({ id: s.id, name: (s.hidden ? '[숨김] ' : '') + g.name + ' / ' + s.name + ' · ' + s.kind + ' · ' + s.id.slice(0, 6) })));
+				row(action('목록 새로고침', () => refresh()));
+				if (ordered.length) {
+					current = select('관리할 세션', ordered, current, id => { current = id; draw(list); }).value;
+					const s = sessions.find(item => item.id === current);
+					const sessionId = s.id;
+					const groupId = s.groupId || '';
+					const peers = sessions.filter(item => item.groupId === s.groupId);
+					const index = peers.indexOf(s);
+					const name = field('input', '세션 이름');
+					name.value = s.name;
+					name.maxLength = 200;
+					row(action('이름 변경', () => refresh('rename', { sessionId, name: name.value })),
+						action(s.hidden ? '숨김 해제' : '숨기기', async () => {
+							if (s.hidden || await ask('세션을 숨길까요?', s.name + ' 세션의 실행이 중단되고 리뷰어 지정도 해제됩니다.', '숨기기')) {
+								refresh('hidden', { sessionId, hidden: !s.hidden });
+							}
+						}));
+					const move = select('이동할 그룹', destinations, groupId);
+					const change = action('그룹 이동', () => refresh('move', { sessionId, groupId: move.value }), true);
+					move.onchange = () => { change.disabled = move.value === groupId; };
+					const order = delta => refresh('session-order', { sessionId, groupId, delta });
+					row(change, action('위로', () => order(-1), index === 0), action('아래로', () => order(1), index === peers.length - 1));
+					if (!s.hidden) {
+						const live = s.state === 'awake' || s.state === 'busy';
+						body.appendChild(el('p', 'sheet-sub', (STATE_LABEL[s.state] || s.state) +
+							(s.keepAwake ? ' · 늘 깨어 있기' : '') + (s.kind === 'codex' ? ' · Codex는 메시지를 받을 때 실행됩니다.' : '')));
+						if (live || s.kind !== 'codex') {
+							row(action(live ? '재우기' : '깨우기', () => refresh(live ? 'sleep' : 'wake', { sessionId }),
+								live && (s.state === 'busy' || s.keepAwake)));
+						}
+						const visible = new Set(sessions.filter(item => !item.hidden && item.id !== sessionId).map(item => item.id));
+						if (visible.size) {
+							const recipient = select('받는 세션', ordered.filter(item => visible.has(item.id)));
+							const message = field('textarea', s.name + ' 세션에서 보낼 메시지');
+							message.rows = 3;
+							message.maxLength = 32000;
+							row(action('세션 간 메시지 보내기', async () => {
+								const value = message.value.trim();
+								if (!value) { message.focus(); return; }
+								const to = recipient.value;
+								if (await ask('메시지를 보낼까요?', s.name + ' → ' + recipient.selectedOptions[0].textContent + '\n' + value, '보내기')) {
+									refresh('message', { sessionId, to, message: value });
+								}
+							}));
+						}
+					}
+				} else {
+					body.appendChild(el('p', 'sheet-sub', '등록된 세션이 없습니다.'));
+				}
+				body.appendChild(el('h3', null, '그룹 관리'));
+				const create = field('input', '새 그룹 이름');
+				create.maxLength = 200;
+				row(action('그룹 만들기', () => refresh('group-create', { name: create.value })));
+				if (groups.length) {
+					group = select('관리할 그룹', groups, group, id => { group = id; draw(list); }).value;
+					const index = groups.findIndex(g => g.id === group);
+					const g = groups[index];
+					const groupId = g.id;
+					const name = field('input', '그룹 이름');
+					name.value = g.name;
+					name.maxLength = 200;
+					const order = delta => refresh('group-order', { groupId, delta });
+					row(action('이름 변경', () => refresh('group-rename', { groupId, name: name.value })),
+						action('그룹 삭제', async () => {
+							if (await ask('그룹을 삭제할까요?', g.name + ' 안의 세션은 그룹 없음으로 이동합니다.', '삭제')) {
+								refresh('group-delete', { groupId });
+							}
+						}));
+					row(action('그룹 위로', () => order(-1), index === 0), action('그룹 아래로', () => order(1), index === groups.length - 1));
+				}
+			}
+			body.textContent = '목록을 불러오는 중…';
+			refresh();
+		})));
+		return panel;
+	}
+
+	function pcSettingsPanel() {
+		const panel = el('section', 'panel');
+		panel.appendChild(el('h3', null, 'PC 설정'));
+		const entry = (title, draw) => panel.appendChild(button('secondary wide', title, () => {
+			sheet(title, body => {
+				const load = async () => {
+					body.textContent = '불러오는 중…';
+					try {
+						const info = await api('/api/pc-settings/state');
+						body.textContent = '';
+						draw(body, info, action);
+					} catch (error) {
+						body.textContent = error.message || 'PC 연결을 확인하세요.';
+						body.appendChild(button('secondary wide', '다시 시도', load));
+					}
+				};
+				const action = (label, run) => button('primary wide', label, async event => {
+					const node = event.currentTarget;
+					const controls = Array.from(body.querySelectorAll('button, input, select')).filter(c => !c.disabled);
+					controls.forEach(c => { c.disabled = true; });
+					node.textContent = '처리 중…';
+					try {
+						if (await run() === false) { return; }
+						toast('적용했습니다.');
+						if (body.isConnected) { await load(); }
+					} catch (error) { toast(error.message || '변경하지 못했습니다.'); }
+					finally {
+						node.textContent = label;
+						controls.forEach(c => { c.disabled = false; });
+					}
+				});
+				load();
+			});
+		}));
+		const select = (label, choices, value) => {
+			const node = el('select');
+			node.setAttribute('aria-label', label);
+			choices.forEach(([id, name]) => node.add(new Option(name, id)));
+			node.value = String(value);
+			return node;
+		};
+		entry('CLI 업데이트', (body, info, action) => {
+			for (const item of info.cli) {
+				const kind = item.kind;
+				const box = el('div', 'panel');
+				box.appendChild(el('h3', null, [item.label, item.version, item.latest && item.latest !== item.version ? '최신 ' + item.latest : ''].filter(Boolean).join(' · ')));
+				const status = item.running ? '업데이트 중…' : item.waiting || item.message || '아직 확인하지 않았습니다.';
+				box.appendChild(el('p', 'muted', status + (item.checkedAt ? ' · ' + new Date(item.checkedAt).toLocaleString() : '')));
+				const mode = select('자동 업데이트', [['idle', '일하는 세션이 없을 때'], ['daily', '매일 정한 시각 뒤에'], ['off', '자동 업데이트 끄기']], item.policy.mode);
+				const hour = select('PC 기준 시각', Array.from({ length: 24 }, (_, i) => [i, i + '시 (PC 기준)']), item.policy.hour);
+				mode.onchange = () => { hour.hidden = mode.value !== 'daily'; };
+				mode.onchange();
+				box.append(mode, hour, action('조건 저장', () => api('/api/pc-settings/policy', { kind, mode: mode.value, hour: Number(hour.value) })));
+				const update = action('지금 업데이트', async () => {
+					if (!await ask(item.label + ' 업데이트', 'PC에서 새 버전을 확인하고 설치합니다.', '업데이트')) { return false; }
+					return api('/api/pc-settings/update', { kind }, 300000);
+				});
+				update.disabled = item.running || item.busy;
+				if (item.busy) { box.appendChild(el('p', 'muted', '작업 중인 세션이 있어 지금은 업데이트할 수 없습니다.')); }
+				box.appendChild(update);
+				body.appendChild(box);
+			}
+		});
+		entry('세션 버스', (body, { bus }, action) => {
+			body.appendChild(el('p', null, bus.running ? '연결됨 · 다른 세션 ' + bus.count + '개' : '꺼짐'));
+			if (bus.error) { body.appendChild(el('p', 'muted', bus.error)); }
+			body.appendChild(action(bus.running ? '버스 중지' : '버스 시작', async () => {
+				if (bus.running && !await ask('버스 중지', '다른 앱의 세션과 메시지를 주고받을 수 없게 됩니다.', '중지')) { return false; }
+				return api('/api/pc-settings/bus', { running: !bus.running });
+			}));
+		});
+		entry('작업 폴더', (body, { folders }, action) => {
+			const field = (label, value, max) => {
+				const input = el('input');
+				input.placeholder = label;
+				input.setAttribute('aria-label', label);
+				input.value = value || '';
+				input.maxLength = max;
+				input.style.width = '100%';
+				return input;
+			};
+			const base = field('기본 폴더 경로', folders.defaultFolder, 1000);
+			body.append(el('h3', null, '기본 폴더'), base, el('p', 'muted', 'PC의 로컬 절대 경로를 입력하세요. 비우면 최근 폴더 또는 세션 전용 폴더를 사용합니다.'));
+			const list = el('div');
+			body.append(el('h3', null, '주제별 작업 폴더'), el('p', 'muted', '관리창 지시에 맞는 낱말이 여럿이면 가장 긴 낱말의 폴더를 사용합니다.'), list);
+			const rows = new Map();
+			const add = rule => {
+				if (rows.size >= 50) { toast('최대 50개까지 추가할 수 있습니다.'); return; }
+				const row = el('div', 'panel');
+				const topic = field('주제 낱말 (쉼표로 구분)', rule.topic, 500);
+				const folder = field('PC 폴더 경로', rule.folder, 1000);
+				row.append(topic, folder, button('secondary', '주제 삭제', () => { rows.delete(row); row.remove(); }));
+				list.appendChild(row);
+				rows.set(row, { topic, folder });
+			};
+			folders.rules.forEach(add);
+			body.append(button('secondary wide', '주제 추가', () => add({})), action('폴더 저장', async () => {
+				const rules = Array.from(rows.values(), r => ({ topic: r.topic.value.trim(), folder: r.folder.value.trim() }));
+				if (!await ask('폴더 설정 저장', '새 작업에 적용되며, 주제가 맞으면 쉬고 있는 세션의 작업 폴더도 바뀔 수 있습니다.', '저장')) { return false; }
+				return api('/api/pc-settings/folders', { defaultFolder: base.value.trim(), rules });
+			}));
+		});
+		entry('새 세션 기본값', (body, info, action) => {
+			const kinds = [['claude', 'Claude'], ['codex', 'Codex']];
+			const tool = select('기본 도구', kinds, info.kind);
+			body.append(el('h3', null, '기본 도구'), tool, action('기본 도구 저장', () => api('/api/pc-settings/tool', { kind: tool.value })));
+			for (const [kind, label] of kinds) {
+				const box = el('div', 'panel');
+				body.appendChild(box);
+				box.appendChild(el('h3', null, label));
+				const row = el('div', 'composer-settings new-settings', '불러오는 중…');
+				box.appendChild(row);
+				api('/api/options', { kind }).then(options => {
+					if (!box.isConnected) { return; }
+					let picked = defaultSettings(kind, options);
+					const refresh = () => drawPickedSettings(row, options, picked, next => { picked = next; refresh(); });
+					refresh();
+					box.appendChild(action(label + ' 기본값 저장', async () => {
+						const confirmed = OPEN_PERMISSIONS.includes(picked.permissionMode);
+						if (confirmed && !await ask('새 세션 권한 변경', '앞으로 이 도구로 만드는 세션은 작업 실행 시 권한 확인을 건너뜁니다.', '적용')) { return false; }
+						await api('/api/pc-settings/defaults', { ...picked, confirmed });
+						delete state.kindOptions[kind];
+					}));
+				}).catch(() => { row.textContent = '설정을 불러오지 못했습니다. 창을 다시 여세요.'; });
+			}
+		});
+		return panel;
+	}
+
+	function boardToolsPanel() {
+		const panel = el('section', 'panel');
+		panel.appendChild(el('h3', null, '일감과 지시 대상'));
+		const row = el('div', 'notify-row');
+		panel.appendChild(row);
+		function search(body, label, changed) {
+			const input = el('input', 'report-search-input');
+			input.type = 'search';
+			input.maxLength = 256;
+			input.placeholder = label;
+			input.setAttribute('aria-label', label);
+			input.addEventListener('input', changed);
+			const box = el('div', 'report-search');
+			box.appendChild(input);
+			body.appendChild(box);
+			return input;
+		}
+		function matches(input, fields) {
+			const value = fields.join(' ').toLowerCase();
+			return input.value.trim().toLowerCase().split(/\s+/).every(word => value.includes(word));
+		}
+		function tasks(body) {
+			let items = [], removed = false, pending = false;
+			const query = search(body, '일감 번호 · 제목 · 목적 · 세션 검색', draw);
+			const toggle = button('chip-button', '', () => { removed = !removed; draw(); });
+			const list = el('div');
+			body.append(toggle, button('chip-button', '새로고침', reload), list);
+			async function reload() {
+				if (pending) { return; }
+				pending = true;
+				list.textContent = '일감 불러오는 중…';
+				try {
+					items = (await api('/api/tasks')).tasks;
+				} catch (error) {
+					items = [];
+					toast(error.message || '일감 조회 실패');
+				} finally {
+					pending = false;
+					draw();
+				}
+			}
+			function draw() {
+				if (pending) { return; }
+				toggle.textContent = removed ? '보드에서 뺀 일감 감추기' : '보드에서 뺀 일감도 보기';
+				toggle.setAttribute('aria-pressed', String(removed));
+				list.replaceChildren();
+				for (const task of items) {
+					if ((!removed && task.removedFromBoard) || !matches(query, [task.issueKey, task.title, task.purpose,
+						...task.sessions.map(session => session.name)])) { continue; }
+					const item = el('details', 'panel');
+					item.appendChild(el('summary', null, (task.removedFromBoard ? '[보드 제외] ' : '') +
+						task.issueKey + ' · ' + taskStatusLabel(task.status) + ' · ' + (task.title || '제목 없음')));
+					item.addEventListener('toggle', () => {
+						if (item.open && item.childElementCount === 1) { controls(item, task); }
+					});
+					list.appendChild(item);
+				}
+				if (!list.childElementCount) { list.textContent = '표시할 일감 없음'; }
+			}
+			function controls(item, task) {
+				const issueKey = task.issueKey;
+				let saving = false;
+				async function change(path, patch, label, input) {
+					if (saving) { return; }
+					saving = true;
+					try {
+						if (!input && !await ask(label, issueKey + ' · ' + (task.title || ''), label)) { return; }
+						if (!item.isConnected) { return; }
+						await api(path, { issueKey, previous: task.status, ...patch });
+						toast(label + ' 완료');
+						if (input) {
+							if (input.value.trim() === patch.message) { input.value = ''; }
+						} else {
+							state.tasks = null;
+							await reload();
+						}
+					} catch (error) {
+						toast(error.message || '요청 실패');
+					} finally { saving = false; }
+				}
+				const actions = el('div', 'notify-row');
+				item.appendChild(actions);
+				actions.appendChild(button('chip-button', '일감 흐름', () => { location.hash = '#/t/' + encodeURIComponent(issueKey); }));
+				for (const [status, name] of TASK_COLUMNS) {
+					if (status === task.status || (task.status === 'review') !== (status === 'done')) { continue; }
+					const label = name + '(으)로 이동';
+					actions.appendChild(button('chip-button', name, () =>
+						change(status === 'done' ? '/api/approve-task' : '/api/board/status', { status }, label)));
+				}
+				if (task.status !== 'review' || task.removedFromBoard) {
+					const label = task.removedFromBoard ? '보드에 되돌리기' : '보드에서 빼기';
+					actions.appendChild(button('secondary', label, () => change('/api/board/visibility', { removed: !task.removedFromBoard }, label)));
+				}
+				const owner = task.workSession?.working && sessionOf(task.workSession.id);
+				if (task.status !== 'review' && owner && canAssign(owner) && owner.issueKey === issueKey) {
+					const input = el('textarea', 'report-search-input');
+					input.placeholder = owner.name + '에게 피드백';
+					input.setAttribute('aria-label', input.placeholder);
+					input.maxLength = 20000;
+					item.append(input, button('secondary', '피드백 보내기', () => {
+						if (input.value.trim()) {
+							change('/api/board/feedback', { sessionId: owner.id, message: input.value.trim() }, '피드백 전송', input);
+						}
+					}));
+				}
+			}
+			reload();
+		}
+		function sessions(body, close) {
+			const selected = new Set(state.selected);
+			let timer, folders = new Set(), only = false, generation = 0;
+			const query = search(body, '세션 · 작업 · 일감 번호 · 폴더 검색', () => {
+				clearTimeout(timer);
+				const ticket = ++generation;
+				folders = new Set();
+				draw();
+				const term = query.value.trim();
+				if (!term) { return; }
+				timer = setTimeout(async () => {
+					if (!body.isConnected) { return; }
+					try {
+						const result = await api('/api/board/search', { query: term });
+						if (generation === ticket) { folders = new Set(result.ids); draw(); }
+					} catch {
+						if (generation === ticket && body.isConnected) { toast('폴더 검색 실패'); }
+					}
+				}, 300);
+			});
+			const actions = el('div', 'notify-row');
+			const list = el('div');
+			const apply = button('primary', '', () => {
+				const valid = new Set(candidates().filter(entry => entry.allowed).map(entry => entry.session.id));
+				if ([...selected].some(id => !valid.has(id))) { toast('대상 변경됨. 선택 초기화 후 다시 선택'); return; }
+				if (selected.size > 256) { toast('한 번에 최대 256개 선택 가능'); return; }
+				state.selected.clear();
+				for (const id of selected) { state.selected.add(id); }
+				state.target = selected.size ? 'selected' : 'auto';
+				close();
+				location.hash = '#/';
+			});
+			const remove = button('secondary', '고른 세션 지우기', async () => {
+				const targets = candidates().filter(item => !item.external && item.allowed && selected.has(item.session.id)).map(item => item.session);
+				if (!targets.length || targets.length !== selected.size) {
+					toast('이 PC의 일반 세션만 골라 주세요.');
+					return;
+				}
+				const names = targets.map(s => s.name + (s.state === 'busy' ? ' (작업 중)' : '')).join(' · ');
+				const answer = await askWithOption('세션 ' + targets.length + '개 지우기', names + '\n진행 중인 작업도 중단됩니다. 기본적으로 대화 기록은 PC에 남습니다.', '지우기', DELETE_HISTORY_OPTION);
+				if (!answer || !body.isConnected) return;
+				body.inert = true;
+				let deleted = 0;
+				try {
+					for (const s of targets) {
+						await api('/api/delete-session', { sessionId: s.id, deleteHistory: answer.checked });
+						selected.delete(s.id);
+						state.selected.delete(s.id);
+						deleted++;
+						if (answer.checked) forgetSessionFiles(s.id);
+					}
+					toast(deleted + '개 세션 삭제 완료');
+				} catch (error) {
+					toast(deleted + '개 삭제 후 중단 · ' + error.message);
+				} finally {
+					if (!state.selected.size && state.target === 'selected') state.target = 'auto';
+					await loadSnapshot().catch(() => undefined);
+					body.inert = false;
+					if (body.isConnected) draw();
+				}
+			});
+			body.append(actions, apply, remove, list);
+			function candidates() {
+				return sessionsInOrder().map(session => ({ session, allowed: canAssign(session), external: false }))
+					.concat((state.snapshot?.external || []).map(session => ({ session, allowed: true, external: true })));
+			}
+			function draw() {
+				const shown = candidates().filter(({ session }) => (!only || selected.has(session.id)) &&
+					(folders.has(session.id) || matches(query, [session.name, session.work?.title, session.issueKey, session.kind])));
+				actions.replaceChildren();
+				for (const add of [true, false]) {
+					actions.appendChild(button('chip-button', add ? '결과 모두 선택' : '결과 선택 해제', () => {
+						for (const { session, allowed } of shown) {
+							if (add && allowed) { selected.add(session.id); }
+							if (!add) { selected.delete(session.id); }
+						}
+						draw();
+					}));
+				}
+				actions.append(button('chip-button', only ? '전체 보기' : '선택만 보기', () => { only = !only; draw(); }),
+					button('chip-button', '전체 해제', () => { selected.clear(); only = false; draw(); }));
+				remove.hidden = !selected.size;
+				apply.textContent = selected.size ? selected.size + '개 세션에 지시 작성' : '선택 해제 후 관리로';
+				list.replaceChildren();
+				for (const { session, allowed, external } of shown) {
+					const line = el('div', 'notify-row');
+					const check = el('input');
+					check.type = 'checkbox';
+					check.checked = selected.has(session.id);
+					check.disabled = !allowed && !check.checked;
+					check.addEventListener('change', () => {
+						if (check.checked) { selected.add(session.id); } else { selected.delete(session.id); }
+						draw();
+					});
+					const label = el('label', 'kind');
+					label.append(check, el('span', null, [session.name, session.issueKey, session.work?.title,
+						external ? '외부' : !allowed ? '지시 제외' : ''].filter(Boolean).join(' · ')));
+					line.appendChild(label);
+					if (!external) {
+						line.appendChild(button('chip-button', '대화', () => { location.hash = '#/s/' + session.id; }));
+					}
+					list.appendChild(line);
+				}
+				if (!shown.length) { list.textContent = '표시할 세션 없음'; }
+			}
+			draw();
+		}
+		row.append(button('secondary', '일감 상태·보드', () => sheet('일감 관리', tasks)),
+			button('secondary', '세션 검색·다중 지시', () => sheet('지시 대상 선택', sessions)));
+		return panel;
 	}
 
 	function renderMenu() {
@@ -6837,6 +7369,9 @@
 			page.appendChild(usagePanel);
 		}
 		if (!state.offline) {
+			page.appendChild(sessionAdminPanel());
+			page.appendChild(boardToolsPanel());
+			page.appendChild(pcSettingsPanel());
 			page.appendChild(contextOptimizationPanel());
 			page.appendChild(aiSettingsPanel());
 			page.appendChild(usageRoutingPanel());

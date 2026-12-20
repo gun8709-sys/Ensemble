@@ -126,7 +126,7 @@ function CardCompose({ session, onDone }: { session: ISessionHubSession; onDone:
 						}
 					}}
 					placeholder={quick ? '바로 답 받기 · 하던 일은 계속합니다' : busy ? '하던 일 뒤에 읽습니다' : `${session.name}에게`}
-					className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1 text-[12.5px] outline-none placeholder:text-faint"
+					className="max-h-40 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[12.5px] outline-none placeholder:text-faint"
 				/>
 				{busy && <IconButton icon={quick ? Send : Zap} label={quick ? queueLabel : quickLabel} onClick={() => void send(!quick)} disabled={!text.trim()} />}
 				<IconButton icon={quick ? Zap : Send} label={quick ? quickLabel : busy ? queueLabel : '보내기'} tone="accent" onClick={() => void send()} disabled={!text.trim()} />
@@ -154,12 +154,19 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 			exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
 			transition={{ duration: 0.26, ease: EASE }}
 			onClick={event => {
+				if ((event.target as Element).closest('button, a, textarea, input, [role="button"], [role="menuitem"]')) {
+					return;
+				}
 				if (selecting || event.ctrlKey || event.metaKey) {
 					event.preventDefault();
 					onToggleSelect();
 				}
 			}}
-			onDoubleClick={() => openChat(session.id)}
+			onDoubleClick={event => {
+				if (!selecting && !(event.target as Element).closest('button, a, textarea, input, [role="button"], [role="menuitem"]')) {
+					openChat(session.id);
+				}
+			}}
 			className={cx(
 				'lift group relative flex flex-col rounded-2xl border bg-panel p-3',
 				busy && 'busy-ring',
@@ -171,12 +178,14 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 				<Tip label={selected ? '선택 풀기' : isHelperSession(session) ? '도우미는 일괄 지시에 고를 수 없음' : session.reviewer ? '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없음' : '여러 세션에 한꺼번에 지시하려면 고르기 (Ctrl+클릭)'}>
 					<button
 						type="button"
-						disabled={isHelperSession(session) && !selected}
+						aria-label={session.name + ' 선택'}
+						aria-pressed={selected}
+						disabled={(isHelperSession(session) || !!session.reviewer) && !selected}
 						onClick={event => {
 							event.stopPropagation();
 							onToggleSelect();
 						}}
-						className={cx('flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all', selected ? 'border-accent bg-accent text-white' : 'border-line-strong opacity-0 group-hover:opacity-100', selecting && 'opacity-100')}
+						className={cx('flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all', selected ? 'border-accent bg-accent text-white' : 'border-line-strong hover:border-accent disabled:opacity-30', selecting && 'opacity-100')}
 					>
 						{selected && <Check size={11} strokeWidth={3} />}
 					</button>
@@ -195,7 +204,7 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 				<KeepAwakeToggle session={session} />
 				<ContextMeter session={session} />
 				<Menu items={sessionMenu(session)}>
-					<button type="button" className="flex h-6 w-6 items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:bg-sunken hover:text-fg group-hover:opacity-100" aria-label="더 보기">
+					<button type="button" className="flex h-6 w-6 items-center justify-center rounded-md text-muted opacity-70 focus-visible:opacity-100 transition-opacity hover:bg-sunken hover:text-fg group-hover:opacity-100" aria-label="더 보기">
 						<MoreHorizontal size={15} />
 					</button>
 				</Menu>
@@ -276,7 +285,7 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 					<span className="ml-1.5 inline-flex min-w-0 items-center gap-1 truncate"><FolderOpen size={11} className="shrink-0" /><span className="truncate">{folderLabel(session.cwd, session.id)}</span></span>
 				</Tip>
 				<span className="flex-1" />
-				<div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
+				<div className="flex items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
 					{busy && <IconButton icon={Zap} size="xs" label="서두르기 (나눌 수 있는 일은 도우미에게 맡김)" onClick={() => void attempt(hub.hurry(session.id)).then(() => toast(`${session.name}에게 서두르라고 했습니다`))} />}
 					{busy && <IconButton icon={Square} size="xs" tone="danger" label="멈추기" onClick={() => void attempt(hub.interrupt(session.id))} />}
 					<IconButton icon={MessageSquarePlus} size="xs" label="여기서 바로 말 걸기" active={composing} onClick={() => setComposing(value => !value)} />

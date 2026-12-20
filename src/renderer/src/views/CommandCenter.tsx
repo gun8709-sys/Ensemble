@@ -1,8 +1,9 @@
 // 관리창: 모든 에이전트를 한눈에 보고, 지시하고, 답하고, 보고를 받는다.
 
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
-import { Activity, ChevronDown, Cpu, Eye, EyeOff, LayoutGrid, MessageCircleQuestion, Plus, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
+import { Activity, ChevronDown, Cpu, Eye, EyeOff, LayoutGrid, MessageCircleQuestion, Plus, Search, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { describeWork } from '@core/sessionWork';
 import type { IDispatchPlan } from '@core/sessionDispatch';
 import { type IProviderOptions, type ISessionHubSession, SessionKind } from '@core/sessionHub';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
@@ -49,15 +50,27 @@ async function deleteSessions(targets: readonly ISessionHubSession[], done: () =
 }
 
 // 일하는 세션·질문·프로세스·세션 버스·멈춘 일·AI 사용량은 모든 화면 위에 고정된 상태 띠(components/StatusBar)에 있다.
-function Header({ filter, setFilter, showHidden, setShowHidden }: { filter: Filter; setFilter: (filter: Filter) => void; showHidden: boolean; setShowHidden: (value: boolean) => void }) {
+function Header({ counts, query, setQuery, filter, setFilter, showHidden, setShowHidden }: { counts: Record<Filter, number>; query: string; setQuery: (value: string) => void; filter: Filter; setFilter: (filter: Filter) => void; showHidden: boolean; setShowHidden: (value: boolean) => void }) {
 	return (
-		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-4">
+		<div className="drag @container flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
 			<div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[15px] font-semibold"><LayoutGrid size={17} className="text-accent" />관리창</div>
-			<div className="flex-1" />
+			<div className="no-drag flex h-8 min-w-36 flex-1 items-center gap-2 rounded-lg border border-line bg-sunken px-2 text-muted focus-within:border-accent focus-within:bg-panel">
+				<Search size={14} className="shrink-0" />
+				<input aria-label="세션 이름, 작업, 폴더 검색" placeholder="세션 · 작업 · 폴더 검색" value={query}
+					onChange={event => setQuery(event.target.value)}
+					onKeyDown={event => {
+						if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+							event.stopPropagation();
+							setQuery('');
+						}
+					}}
+					className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-muted" />
+				{query && <IconButton icon={X} size="xs" label="검색어 지우기" onClick={() => setQuery('')} />}
+			</div>
 			<Segmented<Filter> value={filter} onChange={setFilter} options={[
-				{ value: 'all', label: <Users size={13} />, tip: '모든 세션' },
-				{ value: 'busy', label: <Activity size={13} />, tip: '일하거나 답을 기다리는 세션' },
-				{ value: 'resting', label: <Cpu size={13} />, tip: '쉬는 세션' },
+				{ value: 'all', label: <><Users size={13} /><span className="hidden @min-[620px]:inline">전체</span>{counts.all}</>, tip: '모든 세션' },
+				{ value: 'busy', label: <><Activity size={13} /><span className="hidden @min-[620px]:inline">진행·대기</span>{counts.busy}</>, tip: '일하거나 답을 기다리는 세션' },
+				{ value: 'resting', label: <><Cpu size={13} /><span className="hidden @min-[620px]:inline">휴식</span>{counts.resting}</>, tip: '쉬는 세션' },
 			]} />
 			<IconButton icon={showHidden ? Eye : EyeOff} label={showHidden ? '숨긴 세션 감추기' : '숨긴 세션도 보기'} active={showHidden} onClick={() => setShowHidden(!showHidden)} />
 			<IconButton icon={Plus} label="새 세션" tone="accent" onClick={() => openNewSession()} />
@@ -74,7 +87,7 @@ function QuestionInbox() {
 	return (
 		<section className="mb-5">
 			<div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-warn"><MessageCircleQuestion size={14} />답을 기다림 {open.length}</div>
-			<div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(320px,1fr))]">
+			<div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))]">
 				<AnimatePresence initial={false}>
 					{open.map(question => <QuestionCard key={`${question.sessionId}:${question.entry.id}`} sessionId={question.sessionId} sessionName={question.sessionName} entry={question.entry} compact />)}
 				</AnimatePresence>
@@ -248,6 +261,7 @@ export function CommandCenter() {
 	const sessions = useSessions();
 	const groups = useStore(state => state.snapshot?.groups);
 	const ready = useStore(state => state.ready);
+	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
 	const [showHidden, setShowHidden] = useState(false);
 	const [selected, setSelected] = useState<string[]>([]);
@@ -258,10 +272,24 @@ export function CommandCenter() {
 		});
 	}, [sessions]);
 
-	const shown = useMemo(() => sessions
-		.filter(session => showHidden || !session.hidden)
-		.filter(session => filter === 'all' || (filter === 'busy' ? session.state === 'busy' || session.pendingQuestions > 0 : session.state !== 'busy' && session.pendingQuestions === 0))
-		.toSorted((a, b) => rank(a) - rank(b) || a.order - b.order), [sessions, filter, showHidden]);
+	const { shown, counts } = useMemo(() => {
+		const term = query.trim().toLowerCase();
+		const counts = { all: 0, busy: 0, resting: 0 };
+		const shown = sessions.filter(session => {
+			if (!showHidden && session.hidden) {
+				return false;
+			}
+			if (term && ![session.name, session.cwd, session.issueKey, describeWork(session.work).title]
+				.some(value => value?.toLowerCase().includes(term))) {
+				return false;
+			}
+			const category = session.state === 'busy' || session.pendingQuestions > 0 ? 'busy' : 'resting';
+			counts.all++;
+			counts[category]++;
+			return filter === 'all' || category === filter;
+		}).toSorted((a, b) => rank(a) - rank(b) || a.order - b.order);
+		return { shown, counts };
+	}, [sessions, filter, showHidden, query]);
 
 	const sections = useMemo(() => {
 		const known = new Set((groups ?? []).map(group => group.id));
@@ -286,7 +314,7 @@ export function CommandCenter() {
 	return (
 		<div className="flex h-full min-w-0">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<Header filter={filter} setFilter={setFilter} showHidden={showHidden} setShowHidden={setShowHidden} />
+				<Header counts={counts} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} showHidden={showHidden} setShowHidden={setShowHidden} />
 				<div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 [scrollbar-gutter:stable]">
 					{/* 질문함 높이만큼 카드 자리에서 뺀다. flow-root 로 안쪽 여백까지 잰다. */}
 					<div data-fill-extra className="flow-root"><QuestionInbox /></div>
@@ -299,7 +327,7 @@ export function CommandCenter() {
 									className="grid gap-3"
 									style={{
 										// 카드가 적으면 빈 자리를 가득 채우고, 많으면 최소 크기에서 멈추고 아래로 넘긴다.
-										gridTemplateColumns: grid.columns ? `repeat(${grid.columns}, minmax(0, 1fr))` : `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))`,
+										gridTemplateColumns: grid.columns ? `repeat(${grid.columns}, minmax(0, 1fr))` : `repeat(auto-fill, minmax(min(100%, ${CARD_MIN_WIDTH}px), 1fr))`,
 										gridAutoRows: `minmax(${grid.rowHeight}px, auto)`,
 									}}
 								>
@@ -314,7 +342,7 @@ export function CommandCenter() {
 					</LayoutGroup>
 					{ready && !shown.length && (
 						<Empty icon={Users} title={sessions.length ? '조건에 맞는 세션이 없습니다' : '아직 세션이 없습니다'}>
-							{sessions.length ? '위의 거르기를 바꿔 보세요.' : <>아래에 할 일을 적으면 알아서 세션을 만들어 맡기고, <button type="button" className="text-accent underline" onClick={() => openNewSession()}>직접 만들 수도</button> 있습니다.</>}
+							{sessions.length ? <button type="button" className="text-accent underline" onClick={() => { setQuery(''); setFilter('all'); setShowHidden(sessions.every(session => session.hidden)); }}>검색과 필터 초기화</button> : <>아래에 할 일을 적으면 알아서 세션을 만들어 맡기고, <button type="button" className="text-accent underline" onClick={() => openNewSession()}>직접 만들 수도</button> 있습니다.</>}
 						</Empty>
 					)}
 				</div>

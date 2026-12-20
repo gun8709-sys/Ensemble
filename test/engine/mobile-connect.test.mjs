@@ -544,7 +544,9 @@ describe('휴대폰에서 세션 다루기', () => {
 		const after = (await api(mobile, phone.token, '/api/history', { sessionId })).json.entries.find(entry => entry.id === question.id);
 		assert.ok([allow.value, allow.label].includes(after.answer), '답이 기록됨');
 
-		// 중단
+		// 이미 읽은 대기 메시지의 옛 단추로 지금 작업을 중단하지 않는다.
+		assert.equal((await api(mobile, phone.token, '/api/interrupt', { sessionId, thenRead: true, entryId: 'expired' })).status, 200);
+		assert.equal(hub.agentFor(sessionId).interrupts, 0);
 		assert.equal((await api(mobile, phone.token, '/api/interrupt', { sessionId })).status, 200);
 		await until(() => hub.agentFor(sessionId).interrupts === 1, '중단이 전달됨');
 		await untilSettled(hub.core, sessionId);

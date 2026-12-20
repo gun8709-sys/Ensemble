@@ -205,6 +205,8 @@ export function Segmented<T extends string>({ value, options, onChange, size = '
 					<button
 						key={option.value}
 						type="button"
+						aria-label={option.tip}
+						aria-pressed={value === option.value}
 						onClick={() => onChange(option.value)}
 						className={cx('relative rounded-md px-2.5 transition-colors duration-150', size === 'sm' ? 'h-6 text-[12px]' : 'h-8 text-[13px]', value === option.value ? 'text-fg' : 'text-muted hover:text-fg')}
 					>

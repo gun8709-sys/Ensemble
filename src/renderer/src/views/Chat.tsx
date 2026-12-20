@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from 'motion/react';
 import {
-	ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, Zap, MessagesSquare,
+	ArrowDown, ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, Zap, MessagesSquare,
 	MoreHorizontal, Paperclip, Pencil, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -82,7 +82,7 @@ function SessionList({ activeId }: { activeId: string | undefined }) {
 		[sessions, groups, tasks, sort, grouping, query]);
 
 	return (
-		<div className="flex w-64 shrink-0 flex-col border-r border-line bg-bg">
+		<div className="flex w-64 @max-[54rem]/chat:w-52 shrink-0 flex-col border-r border-line bg-bg">
 			<div className="drag flex h-12 items-center gap-1 px-3">
 				<div className="flex-1 text-[13px] font-semibold">대화</div>
 				<IconButton icon={Plus} label="새 세션" onClick={() => openNewSession()} />
@@ -139,8 +139,8 @@ const ToolRow = memo(function ToolRow({ entry }: { entry: IToolEntry }) {
 			<button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] text-muted transition-colors hover:bg-sunken hover:text-fg">
 				<ChevronRight size={12} className={cx('shrink-0 text-faint transition-transform duration-150', open && 'rotate-90')} />
 				<Icon size={13} className="shrink-0" />
-				<span className="shrink-0 font-medium text-fg/80">{entry.name}</span>
-				<span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{entry.title}</span>
+				<span title={entry.name} className="max-w-[45%] truncate font-medium text-fg/80">{entry.name}</span>
+				<span title={entry.title} className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{entry.title}</span>
 				{entry.status === 'running' ? <Loader2 size={13} className="shrink-0 animate-spin text-accent" /> : entry.status === 'error' ? <XCircle size={13} className="shrink-0 text-bad" /> : <Check size={13} className="shrink-0 text-ok opacity-60" />}
 			</button>
 			<AnimatePresence initial={false}>
@@ -202,8 +202,8 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 		case 'user':
 			return (
 				<div className="flex flex-col items-end">
-					<div className="mb-0.5 flex items-center gap-1.5 text-[11px] text-faint">
-						{entry.from && <span className="inline-flex items-center gap-1 text-accent"><ArrowRightLeft size={11} />{entry.from.name}</span>}
+					<div className="mb-0.5 flex max-w-full flex-wrap items-center justify-end gap-1.5 text-[11px] text-faint">
+						{entry.from && <span className="inline-flex min-w-0 items-center gap-1 text-accent"><ArrowRightLeft size={11} className="shrink-0" />{entry.from.name}</span>}
 						{entry.broadcast && <Chip tone="accent">관리창 지시</Chip>}
 						{entry.quick && <Chip tone="accent">바로 묻기</Chip>}
 						{entry.waiting && <WaitingActions key={entry.id} sessionId={sessionId} entryId={entry.id} canAskNow={!!entry.text.trim() && !entry.attachments?.length} />}
@@ -217,7 +217,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 									const image = attachmentImage(attachment);
 									return image
 										? <ZoomableImage key={index} image={image} gallery={entry.attachments!.map(attachmentImage).filter((item): item is IViewerImage => !!item)} className="max-h-40 rounded-lg" />
-										: <Chip key={index}><Paperclip size={11} />{attachment.name}</Chip>;
+										: <Chip key={index} className="max-w-full"><Paperclip size={11} className="shrink-0" /><span title={attachment.name} className="truncate">{attachment.name}</span></Chip>;
 								})}
 							</div>
 						) : null}
@@ -245,7 +245,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 			return (
 				<div className={cx('flex items-start gap-2 rounded-xl px-3 py-2 text-[12px]', entry.level === 'error' ? 'bg-bad-soft text-bad' : entry.level === 'warning' ? 'bg-warn-soft text-warn' : 'bg-sunken text-muted')}>
 					<Icon size={14} className="mt-0.5 shrink-0" />
-					<div className="selectable"><Markdown text={entry.text} /></div>
+					<div className="selectable min-w-0"><Markdown text={entry.text} /></div>
 				</div>
 			);
 		}
@@ -286,14 +286,6 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 		input.current?.focus();
 	}, [session.id]);
 
-	useEffect(() => {
-		const element = input.current;
-		if (element) {
-			element.style.height = 'auto';
-			element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
-		}
-	}, [text]);
-
 	const slash = text.startsWith('/') && !text.includes(' ') && !text.includes('\n')
 		? (options?.slashCommands ?? []).filter(command => `/${command}`.startsWith(text)).slice(0, 8)
 		: [];
@@ -307,6 +299,7 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 			return;
 		}
 		const files = attachments;
+		input.current?.focus();
 		clear();
 		setAttachments([]);
 		if (now && canAsk) {
@@ -318,11 +311,11 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 
 	const empty = !text.trim() && !attachments.length;
 	return (
-		<div className="shrink-0 px-6 pb-4">
+		<div className="shrink-0 px-6 pb-4 @max-[36rem]/panel:px-3">
 			<div className="relative mx-auto max-w-3xl">
 				<AnimatePresence>
 					{slash.length > 0 && (
-						<motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 4 }} transition={{ duration: 0.14 }} className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-line bg-raised p-1 shadow-xl">
+						<motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 4 }} transition={{ duration: 0.14 }} className="absolute bottom-full left-0 z-10 mb-2 w-72 max-w-full rounded-xl border border-line bg-raised p-1 shadow-xl">
 							{slash.map((command, index) => (
 								<button key={command} type="button" onMouseDown={event => { event.preventDefault(); setText(`/${command} `); }} className={cx('block w-full rounded-lg px-2 py-1 text-left font-mono text-[12px]', index === slashIndex % slash.length ? 'bg-sunken text-fg' : 'text-muted')}>/{command}</button>
 							))}
@@ -361,7 +354,8 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 								}
 							}}
 							placeholder={quick ? '바로 답 받기 · 하던 일은 계속합니다' : busy ? '일하는 중 · 보내면 하던 일 뒤에 읽습니다' : `${session.name}에게 메시지`}
-							className="selectable max-h-64 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13.5px] outline-none placeholder:text-faint"
+							aria-label="메시지 입력 · Enter로 전송, Shift+Enter로 줄바꿈"
+							className="selectable field-sizing-content max-h-64 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13.5px] outline-none placeholder:text-faint"
 						/>
 						{canAsk && !empty && <IconButton icon={quick ? Send : Zap} label={quick ? queueLabel : quickLabel} onClick={() => void send(!quick)} />}
 						<AnimatePresence mode="wait" initial={false}>
@@ -411,10 +405,10 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 	const busy = session.state === 'busy';
 	const now = useNow(1000, busy);
 	return (
-		<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-4">
+		<div className="drag flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line py-1 pl-5 pr-4 @max-[36rem]/panel:px-3">
 			<StateDot state={session.state} questions={session.pendingQuestions} />
 			<KindGlyph kind={session.kind} size={15} />
-			<button type="button" onDoubleClick={() => void renameSession(session)} className="min-w-0 truncate text-[14px] font-semibold">{session.name}</button>
+			<button type="button" title={session.name} onDoubleClick={() => void renameSession(session)} className="min-w-24 max-w-[45%] truncate text-left text-[14px] font-semibold">{session.name}</button>
 			{isHelperSession(session) && <Chip tone="accent">도우미</Chip>}
 			<ReviewerMark session={session} size={15} />
 			<span className="shrink-0 text-[11.5px] text-faint">{busy && session.turnStartedAt ? `${STATE_LABEL.busy} · ${formatDuration(now - session.turnStartedAt)}` : STATE_LABEL[session.state]}</span>
@@ -441,6 +435,7 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 	const [limit, setLimit] = useState(PAGE);
 	const scroller = useRef<HTMLDivElement>(null);
 	const stick = useRef(true);
+	const [showLatest, setShowLatest] = useState(false);
 
 	useEffect(() => {
 		setLimit(PAGE);
@@ -482,17 +477,33 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 		const element = scroller.current;
 		if (element) {
 			stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+			setShowLatest(!stick.current);
 		}
 	}, []);
+
+	// 창 크기나 입력 줄 수가 바뀌어도 최신 대화를 보고 있을 때만 끝을 따라간다.
+	useLayoutEffect(() => {
+		const element = scroller.current;
+		if (!element) return;
+		const observer = new ResizeObserver(() => {
+			if (stick.current) {
+				element.scrollTop = element.scrollHeight;
+			} else {
+				onScroll();
+			}
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [onScroll]);
 
 	const shown = useMemo(() => history ? history.slice(Math.max(0, history.length - limit)) : [], [history, limit]);
 	const hiddenCount = (history?.length ?? 0) - shown.length;
 
 	return (
-		<div className="flex min-w-0 flex-1 flex-col">
+		<div className="@container/panel flex min-w-0 flex-1 flex-col">
 			<ChatHeader session={session} />
 			<div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
-				<div className="mx-auto max-w-3xl space-y-3 px-6 py-5">
+				<div className="mx-auto max-w-3xl space-y-3 px-6 py-5 [overflow-wrap:anywhere] @max-[36rem]/panel:px-3">
 					{hiddenCount > 0 && (
 						<div className="text-center">
 							<button type="button" onClick={() => { stick.current = false; setLimit(value => value + PAGE); }} className="rounded-lg px-3 py-1 text-[12px] text-muted hover:bg-sunken">이전 대화 {hiddenCount}개 더 보기</button>
@@ -510,6 +521,18 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 					)}
 				</div>
 			</div>
+			{showLatest && (
+				<div className="relative mx-auto w-full max-w-3xl">
+					<IconButton icon={ArrowDown} label="최신 대화로 이동" className="absolute! right-4 bottom-2 border border-line bg-raised shadow-md"
+						onClick={() => {
+							const element = scroller.current;
+							if (element) {
+								element.scrollTop = element.scrollHeight;
+								onScroll();
+							}
+						}} />
+				</div>
+			)}
 			<Composer session={session} options={options} />
 		</div>
 	);
@@ -528,7 +551,7 @@ export function ChatView({ sessionId }: { sessionId: string | undefined }) {
 	}, [ready, sessionId, sessions]);
 
 	return (
-		<div className="flex h-full min-w-0">
+		<div className="@container/chat flex h-full min-w-0">
 			<SessionList activeId={session?.id} />
 			{session ? <ChatPanel key={session.id} session={session} /> : (
 				<div className="flex flex-1 flex-col">
