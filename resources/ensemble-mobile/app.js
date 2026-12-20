@@ -6141,6 +6141,7 @@
 		form.appendChild(settingsRow);
 		/** 고른 설정. 에이전트를 바꾸면 그 에이전트의 기본값으로 돌아간다. */
 		let picked = null;
+		const formOptions = new Map();
 		const drawNewSettings = async () => {
 			const kind = chosen;
 			settingsRow.textContent = '';
@@ -6148,7 +6149,14 @@
 			if (!kind) {
 				return;
 			}
-			const options = await ensureKindOptions(kind);
+			// 양식을 열 때 PC 설정을 읽고 이 양식 안에서만 재사용한다.
+			if (!formOptions.has(kind)) {
+				formOptions.set(kind, api('/api/options', { kind }).catch(() => {
+					formOptions.delete(kind);
+					return null;
+				}));
+			}
+			const options = await formOptions.get(kind);
 			if (kind !== chosen || !options) {
 				return;
 			}
@@ -6202,7 +6210,8 @@
 			create.disabled = true;
 			create.textContent = '만드는 중…';
 			try {
-				const settings = picked && picked.kind === chosen ? { model: picked.model, effort: picked.effort, permissionMode: picked.permissionMode } : {};
+				const selection = picked?.kind === chosen ? picked : state.newDraft.settings;
+				const settings = selection?.kind === chosen ? { model: selection.model, effort: selection.effort, permissionMode: selection.permissionMode } : {};
 				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, ...settings });
 				state.newDraft = { name: '', message: '', kind: '' };
 				saveDrafts(true);
@@ -6656,7 +6665,7 @@
 
 			const known = (data.usages || []).filter(usage => usage.remaining !== undefined && usage.remaining !== null);
 			const amounts = known.map(usage => usage.label + ' ' + usage.remaining + '%').join(' · ');
-			const now = !routing.enabled && !data.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+			const now = !routing.enabled && !data.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 기본 AI에 맡깁니다.'
 				: !routing.enabled ? '사용량 따라 고르기는 꺼져 있습니다. 지금: ' + data.note
 				: data.note ? '지금: ' + data.note
 					: '지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다' + (amounts ? ' (' + amounts + ')' : '') + '.';
