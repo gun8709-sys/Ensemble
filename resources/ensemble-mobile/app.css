@@ -1359,6 +1359,55 @@ body.rejoined .confetti {
 
 /* ---- 세션 목록 ---- */
 
+.session-tools {
+	flex: none;
+	padding: 8px 12px 6px;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg);
+}
+
+.session-options {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px;
+	align-items: center;
+	gap: 6px;
+	margin-top: 5px;
+}
+
+.session-options .notify-select {
+	min-width: 0;
+	min-height: 40px;
+	border-radius: 10px;
+	font-size: 13px;
+}
+
+.session-options .icon {
+	width: 40px;
+	height: 40px;
+	color: var(--accent);
+}
+
+.session-section {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-height: 40px;
+	gap: 7px;
+	padding: 6px 14px;
+	background: var(--side);
+	color: var(--text);
+	font-size: 13px;
+	font-weight: 650;
+	text-align: left;
+	border: 0;
+	border-bottom: 1px solid var(--border);
+}
+
+.session-section span { overflow-wrap: anywhere; }
+.session-section strong { margin-left: auto; color: var(--accent); }
+.session-section svg { flex: none; width: 15px; height: 15px; }
+.session-section[aria-expanded="true"] svg { transform: rotate(90deg); }
+
 .list {
 	flex: 1;
 	overflow-y: auto;

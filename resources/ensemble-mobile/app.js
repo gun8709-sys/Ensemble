@@ -1205,38 +1205,132 @@
 			return;
 		}
 		const list = el('main', 'list');
-		root.appendChild(list);
+		root.append(sessionTools(list), list);
 		fillSessions(list);
 	}
 
-	/** 그룹별 세션 목록을 채운다. 휴대폰의 세션 탭과 넓은 화면의 왼쪽 목록이 같이 쓴다. */
+	// 정렬과 구분은 휴대폰의 보기 설정이다. PC의 수동 배치는 그대로 둔다.
+	const sessionSorts = { order: 'PC 순서', recent: '최근 활동순', oldest: '오래된 순', name: '이름순', reverse: '이름 역순', priority: '답 필요 우선' };
+	const sessionGroups = { auto: '자동 구분', none: '구분 없음', group: '그룹별', phase: '상태별', kind: 'AI별', role: '역할별', task: '일감별' };
+	const phaseLabels = { waiting: '답 필요', busy: '작업 중', error: '오류', ready: '대기', idle: '쉬는 중' };
+	const sessionViewKey = 'ensemble.sessionView';
+	const sessionView = { sort: 'order', group: 'auto', query: '', folded: new Set() };
+	try {
+		const saved = JSON.parse(localStorage.getItem(sessionViewKey));
+		if (saved && Object.keys(sessionSorts).includes(saved.sort)) sessionView.sort = saved.sort;
+		if (saved && Object.keys(sessionGroups).includes(saved.group)) sessionView.group = saved.group;
+	} catch { /* 저장소가 없으면 기본 보기 사용 */ }
+
+	function sessionTools(list) {
+		const tools = el('div', 'session-tools');
+		const input = el('input', 'report-search-input');
+		input.type = 'search';
+		input.placeholder = '세션 · 작업 · 그룹 검색';
+		input.setAttribute('aria-label', input.placeholder);
+		input.value = sessionView.query;
+		input.oninput = () => {
+			sessionView.query = input.value;
+			fillSessions(list);
+			list.scrollTop = 0;
+		};
+		const controls = el('div', 'session-options');
+		for (const [key, title, options] of [['sort', '정렬', sessionSorts], ['group', '구분', sessionGroups]]) {
+			const select = el('select', 'notify-select');
+			select.setAttribute('aria-label', '세션 ' + title);
+			for (const [id, name] of Object.entries(options)) select.add(new Option(name, id));
+			select.value = sessionView[key];
+			select.onchange = () => {
+				sessionView[key] = select.value;
+				sessionView.folded.clear();
+				const { sort, group } = sessionView;
+				try { localStorage.setItem(sessionViewKey, JSON.stringify({ sort, group })); } catch { /* 이번 실행에만 적용 */ }
+				fillSessions(list);
+				list.scrollTop = 0;
+			};
+			controls.appendChild(select);
+		}
+		controls.appendChild(iconButton('folder', '그룹 관리와 세션 순서 변경', openSessionAdmin));
+		tools.append(input, controls);
+		return tools;
+	}
+
+	function sessionSections(snapshot) {
+		const { sort, query } = sessionView;
+		const group = sessionView.group === 'auto' ? (snapshot.groups.length ? 'group' : 'phase') : sessionView.group;
+		const names = new Map(snapshot.groups.slice().sort((a, b) => a.order - b.order).map(g => [g.id, g.name]));
+		const phases = Object.keys(phaseLabels);
+		const priority = s => phases.indexOf(phaseOf(s));
+		const byName = (a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' });
+		const recent = (a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0);
+		const byOrder = (a, b) => a.order - b.order;
+		const compare = {
+			order: byOrder, recent, oldest: (a, b) => recent(b, a), name: byName, reverse: (a, b) => byName(b, a),
+			priority: (a, b) => priority(a) - priority(b) || recent(a, b),
+		}[sort];
+		const sections = new Map();
+		function section(id, label) {
+			if (!sections.has(id)) sections.set(id, { key: group + ':' + id, label, items: [] });
+			return sections.get(id);
+		}
+		if (group === 'group') {
+			section('', '그룹 없음');
+			for (const [id, label] of names) section(id, label);
+		}
+		if (group === 'phase') for (const id of phases) section(id, phaseLabels[id]);
+		const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+		for (const s of snapshot.sessions) {
+			const phase = phaseOf(s);
+			const role = s.reviewer ? '리뷰어' : isHelperSession(s) ? '도우미' : '일반';
+			const kind = KIND_LABEL[s.kind] || s.kind;
+			if (words.length) {
+				const fields = [s.name, s.work?.title, s.lastActivity, s.issueKey, names.get(s.groupId), kind, phaseLabels[phase], role].join(' ').toLowerCase();
+				if (!words.every(word => fields.includes(word))) continue;
+			}
+			let target;
+			switch (group) {
+				case 'group': target = sections.get(s.groupId) || sections.get(''); break;
+				case 'phase': target = sections.get(phase); break;
+				case 'kind': target = section(s.kind, kind); break;
+				case 'role': target = section(role, role); break;
+				case 'task': target = section(s.issueKey || '', s.issueKey || '일감 없음'); break;
+				default: target = section('', '');
+			}
+			target.items.push(s);
+		}
+		const result = [...sections.values()].filter(part => part.items.length);
+		for (const part of result) part.items.sort((a, b) => compare(a, b) || byOrder(a, b));
+		return result;
+	}
+
+	/** 휴대폰 탭과 넓은 화면의 왼쪽 목록에서 함께 사용한다. */
 	function fillSessions(list) {
+		list.replaceChildren();
 		const snapshot = state.snapshot;
 		if (!snapshot) {
 			list.appendChild(el('p', 'boot', '세션을 불러오는 중…'));
 			return;
 		}
-		if (!snapshot.sessions.length) {
-			const empty = el('div', 'empty');
-			empty.appendChild(el('h2', null, '세션이 없습니다'));
-			empty.appendChild(el('p', null, '＋ 로 새 세션을 만들거나, PC에서 세션을 만들면 여기에 나타납니다.'));
-			list.appendChild(empty);
+		const sections = sessionSections(snapshot);
+		if (!sections.length) {
+			list.appendChild(el('p', 'boot', snapshot.sessions.length ? '검색 결과가 없습니다.' : '세션이 없습니다. ＋로 새 세션을 만드세요.'));
 			return;
 		}
-		const byOrder = (a, b) => a.order - b.order;
-		const groups = snapshot.groups.slice().sort(byOrder);
-		const sections = [{ name: '', sessions: snapshot.sessions.filter(session => !session.groupId || !groups.some(group => group.id === session.groupId)) }]
-			.concat(groups.map(group => ({ name: group.name, sessions: snapshot.sessions.filter(session => session.groupId === group.id) })));
-		for (const section of sections) {
-			if (!section.sessions.length) {
-				continue;
+		for (const { key, label, items } of sections) {
+			const rows = el('div', 'session-rows');
+			if (label) {
+				const toggle = button('session-section', '', () => {
+					rows.hidden = !rows.hidden;
+					if (rows.hidden) sessionView.folded.add(key);
+					else sessionView.folded.delete(key);
+					toggle.setAttribute('aria-expanded', String(!rows.hidden));
+				});
+				rows.hidden = !sessionView.query.trim() && sessionView.folded.has(key);
+				toggle.setAttribute('aria-expanded', String(!rows.hidden));
+				toggle.append(svgIcon('chevron'), el('span', null, label), el('strong', null, String(items.length)));
+				list.appendChild(toggle);
 			}
-			if (section.name) {
-				list.appendChild(el('h3', 'group', section.name));
-			}
-			for (const session of section.sessions.slice().sort(byOrder)) {
-				list.appendChild(sessionRow(session));
-			}
+			for (const session of items) rows.appendChild(sessionRow(session));
+			list.appendChild(rows);
 		}
 	}
 
@@ -6047,6 +6141,13 @@
 			return;
 		}
 		const old = side.querySelector('.side-list');
+		if (mode === 'sessions' && side.dataset.mode === mode && old) {
+			side.querySelector('.side-title').textContent = '세션 ' + (state.snapshot?.sessions.length || 0);
+			const top = old.scrollTop;
+			fillSessions(old);
+			old.scrollTop = top;
+			return;
+		}
 		const scroll = old && side.dataset.mode === mode ? old.scrollTop : 0;
 		// 보고 목록을 이미 그려 두었으면 검색 칸은 두고 거르기 칩과 목록만 다시 그린다 (입력 중 포커스·커서가 남는다).
 		if (mode === 'reports' && side.dataset.mode === 'reports' && old && side.querySelector('.report-search')) {
@@ -6061,7 +6162,7 @@
 		if (mode === 'sessions') {
 			const count = state.snapshot ? state.snapshot.sessions.length : 0;
 			head.appendChild(el('div', 'side-title', '세션 ' + count));
-			side.appendChild(head);
+			side.append(head, sessionTools(list));
 			fillSessions(list);
 		} else {
 			head.appendChild(el('div', 'side-title', '보고'));
@@ -6844,7 +6945,12 @@
 	function sessionAdminPanel() {
 		const panel = el('section', 'panel');
 		panel.appendChild(el('h3', null, '세션 관리'));
-		panel.appendChild(button('secondary', '세션과 그룹 관리', () => sheet('세션과 그룹 관리', body => {
+		panel.appendChild(button('secondary', '세션과 그룹 관리', openSessionAdmin));
+		return panel;
+	}
+
+	function openSessionAdmin() {
+		sheet('세션과 그룹 관리', body => {
 			let current = '';
 			let group = '';
 			let pending = false;
@@ -6985,8 +7091,7 @@
 			}
 			body.textContent = '목록을 불러오는 중…';
 			refresh();
-		})));
-		return panel;
+		});
 	}
 
 	function pcSettingsPanel() {
@@ -8238,13 +8343,14 @@
 		} else if (taskPage) {
 			refreshTask();
 		} else if (hash === '#/sessions' && !isWide()) {
+			const title = root.querySelector('.bar-title');
+			if (title && state.snapshot?.computer) title.textContent = state.snapshot.computer;
 			const list = root.querySelector('.list');
-			const scroll = list ? list.scrollTop : 0;
-			renderList();
-			const next = root.querySelector('.list');
-			if (next) {
-				next.scrollTop = scroll;
-			}
+			if (list) {
+				const top = list.scrollTop;
+				fillSessions(list);
+				list.scrollTop = top;
+			} else renderList();
 		}
 		// 넓은 화면: 그림 막대의 질문 수와 왼쪽 목록도 고친다. 보고 목록은 보고가 바뀌면 refreshReports 가 고친다.
 		drawRail();
