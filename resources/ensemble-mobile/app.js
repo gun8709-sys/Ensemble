@@ -2769,14 +2769,12 @@
 
 	function resizeComposerInput(input, maxHeight) {
 		input.style.height = '';
-		input.style.overflowY = '';
 		// 빈 입력창은 WebView 가 반환한 스크롤 높이 대신 기본 한 줄 높이를 쓴다.
 		if (!input.value.trim()) {
 			return;
 		}
 		const height = input.scrollHeight + input.offsetHeight - input.clientHeight;
 		input.style.height = Math.min(height, maxHeight) + 'px';
-		input.style.overflowY = height > maxHeight ? 'auto' : 'hidden';
 	}
 
 	function buildComposer() {
@@ -4387,9 +4385,9 @@
 		line.appendChild(input);
 		line.appendChild(quick);
 		line.appendChild(send);
-		box.appendChild(target);
-		box.appendChild(plan);
-		box.appendChild(previews);
+		const details = el('div', 'command-details');
+		details.append(target, plan, previews);
+		box.appendChild(details);
 		box.appendChild(line);
 		setTimeout(grow, 0);
 		if (state.commandDraft.trim()) {
