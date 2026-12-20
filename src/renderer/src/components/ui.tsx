@@ -74,7 +74,7 @@ export function Dialog({ open, onClose, title, children, width = 'max-w-lg', ico
 	return createPortal(
 		<AnimatePresence>
 			{open && (
-				<motion.div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[9vh]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: EASE }}>
+				<motion.div className="fixed inset-x-0 bottom-0 top-[var(--status-bar-height)] z-50 flex items-start justify-center overflow-y-auto p-4 pt-[9vh]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: EASE }}>
 					<div className="absolute inset-0 bg-black/30 backdrop-blur-[2px] dark:bg-black/55" onClick={onClose} />
 					<motion.div
 						role="dialog"

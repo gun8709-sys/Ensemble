@@ -181,6 +181,8 @@
 	background: color-mix(in srgb, var(--g2) 30%, transparent);
 }
 
+:root { --status-bar-height: 2.25rem; }
+
 html,
 body,
 #root {

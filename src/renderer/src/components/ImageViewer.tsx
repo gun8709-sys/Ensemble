@@ -218,7 +218,7 @@ function Viewer({ images, index }: IViewerState) {
 			aria-modal="true"
 			aria-label={`그림 보기 · ${name}`}
 			/* 뒤에 깔린 창 끌기 띠(왼쪽 메뉴·윗줄)가 누르기를 가로채지 않게 끌기를 끈다. */
-			className="no-drag fixed inset-0 z-[80] flex flex-col bg-black/85 text-white backdrop-blur-sm"
+			className="no-drag fixed inset-x-0 bottom-0 top-[var(--status-bar-height)] z-[80] flex flex-col bg-black/85 text-white backdrop-blur-sm"
 			initial={{ opacity: 0 }}
 			animate={{ opacity: 1 }}
 			exit={{ opacity: 0 }}

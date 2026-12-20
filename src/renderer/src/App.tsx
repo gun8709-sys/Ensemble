@@ -228,12 +228,12 @@ export function App() {
 	return (
 		<MotionConfig reducedMotion="user" transition={{ duration: 0.2, ease: EASE }}>
 			<div className="app-backdrop" aria-hidden />
-			<div className="relative z-[1] flex h-full">
+			<div className="fixed inset-0 z-[1] flex overflow-clip">
 				<Rail route={route} />
 				<div className="flex min-w-0 flex-1 flex-col">
 					{/* 상태 띠는 화면을 바꿔도 그대로 위에 고정된다 */}
 					<StatusBar />
-					<main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+					<main className="relative min-h-0 min-w-0 flex-1 overflow-clip">
 						<AnimatePresence mode="wait" initial={false}>
 							<motion.div
 								key={route.name}
