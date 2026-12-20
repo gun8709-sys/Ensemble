@@ -2507,6 +2507,68 @@ textarea {
 	margin: 0 0 8px;
 }
 
+.board-selectors {
+	display: grid;
+	grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+	gap: 8px;
+	margin: 0 0 10px;
+}
+
+.board-header .bar-titles {
+	flex: 0 1 auto;
+	max-width: 25%;
+}
+
+.board-header .board-selectors {
+	flex: 0 0 min(410px, 70%);
+	margin: 0 0 0 16px;
+	gap: 16px;
+}
+
+.board-header .board-selectors label {
+	gap: 8px;
+	color: var(--text);
+}
+
+.manage > .board-selectors {
+	margin: 10px 0 0;
+}
+
+.board-selectors label {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--muted);
+}
+
+.board-selectors select {
+	min-width: 0;
+	width: 100%;
+	min-height: 42px;
+	font-size: 13px;
+	border-radius: 10px;
+	background: var(--surface);
+}
+
+@media (max-width: 359px) {
+	.board-selectors select { padding-inline: 4px; font-size: 12px; }
+}
+
+.agent-logo {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	color: var(--text);
+}
+
+.agent-logo svg { width: 18px; height: 18px; }
+.agent-logo.claude { color: #c65329; }
+:root[data-mode="dark"] .agent-logo.claude { color: #ff9974; }
+
 .agents-group {
 	margin: 6px 2px 0;
 	color: var(--muted);

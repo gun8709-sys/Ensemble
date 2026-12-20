@@ -257,7 +257,7 @@ export function CommandCenter() {
 	const panel = usePanelWidth('reports');
 	const sessions = useSessions();
 	const tasks = useStore(state => state.tasks);
-	const [sort, sortSelect] = useListChoice('board.sessionSort', boardSortLabels, 'priority', '관리창 세션 정렬');
+	const [sort, sortSelect] = useListChoice('board.sessionSort', boardSortLabels, 'recent', '관리창 세션 정렬');
 	const [grouping, groupSelect] = useListChoice('board.sessionGrouping', groupLabels, 'custom', '관리창 세션 묶기');
 	const groups = useStore(state => state.snapshot?.groups);
 	const ready = useStore(state => state.ready);

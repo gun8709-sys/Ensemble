@@ -819,6 +819,22 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal((await api(mobile, phone.token, '/api/overview')).json.sessions.length, before, '거절하면 세션을 만들지 않는다');
 	});
 
+	test('휴대폰 관리창에 세션 생성 시각과 마지막 참여 일감 종료 시각을 보낸다', async () => {
+		const owner = await hub.core.createSession({ kind: 'codex', name: '정렬 시험' });
+		const read = async () => (await api(mobile, phone.token, '/api/overview')).json.sessions.find(s => s.id === owner.id);
+		const first = await read();
+		assert.ok(first.createdAt > 0);
+		assert.equal(first.lastClosedAt, undefined);
+		for (const issueKey of ['MOB-800', 'MOB-801']) {
+			await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '종료 시각 시험', status: 'doing', sessionId: owner.id });
+			await hub.core.setTaskStatus(issueKey, 'review');
+			await hub.core.setTaskStatus(issueKey, 'done');
+			const task = (await hub.core.getTasks()).find(t => t.issueKey === issueKey);
+			assert.ok(task.closedAt > 0);
+			assert.equal((await read()).lastClosedAt, task.closedAt);
+		}
+	});
+
 	test('검토 피드백은 일감 상세에서 담당 세션에만 원문과 일감 번호를 전달한다', async t => {
 		const issueKey = 'MOB-171';
 		const owner = await hub.core.createSession({ kind: 'codex', issueKey });
