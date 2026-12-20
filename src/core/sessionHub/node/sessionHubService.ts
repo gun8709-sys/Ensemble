@@ -1,3 +1,4 @@
+import { folderVote, mainFolder, recentFolder, validFolder, type FolderVote } from './mainFolder.js';
 import * as fs from 'fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'path';
 import { fileURLToPath } from 'url';
@@ -39,6 +40,7 @@ const isWindows = process.platform === 'win32';
 // 에이전트 프로세스, 세션 버스, 작업 기록을 한곳에서 관리한다.
 
 interface IStoredSession {
+	mainFolder?: string;
 	id: string;
 	kind: SessionKind;
 	name: string;
@@ -176,6 +178,8 @@ interface IRuntime {
 	/** 글을 쓰기 시작하기 전의 활동 표시. 진행 표시(점)만 쓰고 끝나면 이것으로 되돌린다. */
 	activityBeforeText?: string;
 	/** 이번 차례에 에이전트가 Write 도구로 만든 파일. 보고서·이미지·영상이면 보고에 붙인다. */
+	folderVotes?: FolderVote[];
+	readonly pendingFolders: Map<string, FolderVote>;
 	readonly turnFiles: Set<string>;
 	restartWhenIdle: boolean;
 	turnContext?: IContextOptimization;
@@ -537,7 +541,17 @@ export class SessionHubCore implements ISessionHubService {
 						this.options.log('작업 폴더로 Claude 대화를 옮기지 못했습니다. 다음 시작 때 다시 시도합니다.');
 					}
 				}
-				this.runtimes.set(record.id, this.createRuntime(record));
+				const runtime = this.createRuntime(record);
+				this.runtimes.set(record.id, runtime);
+				if (!record.hidden && !record.mainFolder) {
+					const cwd = record.cwd;
+					void recentFolder(this.historyPath(record.id), cwd).then(folder => {
+						if (folder && !runtime.folderVotes && record.cwd === cwd && this.runtimes.get(record.id) === runtime) {
+							record.mainFolder = folder;
+							this.changed(true);
+						}
+					}).catch(() => undefined);
+				}
 			}
 		}
 		const storedReports = await this.readStored<{ reports?: IStoredReport[] }>(this.reportsPath);
@@ -688,7 +702,7 @@ export class SessionHubCore implements ISessionHubService {
 	private createRuntime(record: IStoredSession): IRuntime {
 		return {
 			record, process: undefined, listener: undefined, state: 'idle', errorMessage: undefined, turnStartedAt: undefined,
-			entries: undefined, loading: undefined, blockEntries: new Map(), toolEntries: new Map(), pendingPermissions: new Map(),
+			entries: undefined, loading: undefined, blockEntries: new Map(), toolEntries: new Map(), pendingFolders: new Map(), pendingPermissions: new Map(),
 			pendingQuestions: new Set(record.openQuestions ?? []), queued: [...(record.queued ?? [])], waiting: new Map(), idleTimer: undefined, lastAssistantText: '',
 			restartWhenIdle: false, pendingSettings: new Set(), interrupted: false, turnFiles: new Set(), taskQueue: Promise.resolve(), toolCommands: new Map(),
 		};
@@ -845,7 +859,7 @@ export class SessionHubCore implements ISessionHubService {
 	private toSession(runtime: IRuntime): ISessionHubSession {
 		const record = runtime.record;
 		return {
-			id: record.id, kind: record.kind, name: record.name, cwd: record.cwd, groupId: record.groupId, order: record.order,
+			id: record.id, kind: record.kind, name: record.name, cwd: record.cwd, mainFolder: record.mainFolder, groupId: record.groupId, order: record.order,
 			model: record.model, modelInUse: modelDisplayName(record.liveModel), effort: record.effort, permissionMode: record.permissionMode, autoCompact: record.autoCompact, issueKey: record.issueKey,
 			providerSessionId: record.providerSessionId, state: runtime.state, keepAwake: record.keepAwake, hidden: record.hidden,
 			createdAt: record.createdAt, lastActivityAt: record.lastActivityAt, lastActivity: record.lastActivity, usage: record.usage,
@@ -1449,6 +1463,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.clearIdleTimer(runtime);
 			if (!record.openTurn) {
 				// 차례가 열렸다. 꺼져도 다시 켤 때 이어 가도록 바로 적어 둔다.
+				runtime.pendingFolders.clear(); runtime.folderVotes = [];
 				record.openTurn = { startedAt: Date.now(), resumes: 0 };
 				turnChanged = true;
 			}
@@ -2055,6 +2070,8 @@ export class SessionHubCore implements ISessionHubService {
 				this.touch(runtime, event.title);
 				this.trackWork(runtime, event.name, event.rawInput);
 				this.trackWrittenFile(runtime, event.name, event.rawInput);
+				const vote = folderVote(runtime.record.cwd, event, event.rawInput);
+				if (vote) { runtime.pendingFolders.set(event.id, vote); }
 				const command = toolCommandText(event.rawInput);
 				if (command && /\b(?:git|p4)\b/.test(command)) {
 					runtime.toolCommands.set(event.id, command);
@@ -2080,6 +2097,20 @@ export class SessionHubCore implements ISessionHubService {
 				runtime.toolCommands.delete(event.id);
 				if (command && event.output && !event.error) {
 					this.noteDeliveries(runtime, command, event.output);
+				}
+				const vote = runtime.pendingFolders.get(event.id);
+				runtime.pendingFolders.delete(event.id);
+				if (vote && !event.error) {
+					const votes = runtime.folderVotes ??= [];
+					void validFolder(vote).then(valid => {
+						if (valid && runtime.folderVotes === votes) {
+							const folder = mainFolder(votes, vote);
+							if (runtime.record.mainFolder !== folder) {
+								runtime.record.mainFolder = folder;
+								this.changed(true);
+							}
+						}
+					});
 				}
 				if (entryId) {
 					this.updateEntry(runtime, entryId, entry => ({ ...(entry as IToolEntry), output: event.output, status: event.error ? 'error' : 'done' }), 'update');
@@ -3682,6 +3713,8 @@ export class SessionHubCore implements ISessionHubService {
 			fresh = true;
 		}
 		record.cwd = folder;
+		record.mainFolder = undefined;
+		runtime.pendingFolders.clear(); runtime.folderVotes = [];
 		if (runtime.process) {
 			this.replaceProcess(runtime);
 		}

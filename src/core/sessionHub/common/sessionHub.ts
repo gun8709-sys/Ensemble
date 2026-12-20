@@ -79,6 +79,7 @@ export interface IProviderStatus {
 }
 
 export interface ISessionHubSession {
+	readonly mainFolder?: string;
 	readonly id: string;
 	readonly kind: SessionKind;
 	readonly name: string;

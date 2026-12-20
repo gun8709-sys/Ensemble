@@ -85,7 +85,7 @@ export function sessionMenu(session: ISessionHubSession) {
 		session.hidden
 			? { icon: Eye, label: '관리창에 보이기', onSelect: () => void attempt(hub.updateSession(session.id, { hidden: false })) }
 			: { icon: EyeOff, label: '관리창에서 숨기기', onSelect: () => void attempt(hub.updateSession(session.id, { hidden: true })) },
-		{ icon: FolderOpen, label: '작업 폴더 열기', onSelect: () => void native?.openPath(session.cwd) },
+		{ icon: FolderOpen, label: '작업 폴더 열기', onSelect: () => void native?.openPath((session.mainFolder ?? session.cwd)) },
 		'divider' as const,
 		{ icon: Trash2, label: '세션 지우기', danger: true, onSelect: () => void removeSession(session) },
 	];
@@ -281,8 +281,8 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 						<span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums"><Clock size={11} />{busy ? formatDuration(elapsed) : formatAgo(session.lastActivityAt)}</span>
 					</Tip>
 				)}
-				<Tip label={session.cwd}>
-					<span className="ml-1.5 inline-flex min-w-0 items-center gap-1 truncate"><FolderOpen size={11} className="shrink-0" /><span className="truncate">{folderLabel(session.cwd, session.id)}</span></span>
+				<Tip label={(session.mainFolder ?? session.cwd)}>
+					<span className="ml-1.5 inline-flex min-w-0 items-center gap-1 truncate"><FolderOpen size={11} className="shrink-0" /><span className="truncate">{folderLabel((session.mainFolder ?? session.cwd), session.id)}</span></span>
 				</Tip>
 				<span className="flex-1" />
 				<div className="flex items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100 focus-within:opacity-100">

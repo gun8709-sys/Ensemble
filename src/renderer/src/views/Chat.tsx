@@ -50,7 +50,7 @@ function SessionRow({ session, active }: { session: ISessionHubSession; active: 
 					{isHelperSession(session) && <Chip tone="accent">도우미</Chip>}
 					<ReviewerMark session={session} size={12} />
 				</span>
-				<span className="block truncate text-[11px] text-faint">{session.work?.task ?? session.lastActivity ?? folderLabel(session.cwd, session.id)}</span>
+				<span className="block truncate text-[11px] text-faint">{session.work?.task ?? session.lastActivity ?? folderLabel((session.mainFolder ?? session.cwd), session.id)}</span>
 			</span>
 			{session.pendingQuestions > 0 && <span className="relative rounded-full bg-warn px-1.5 text-[10px] font-semibold text-white">{session.pendingQuestions}</span>}
 		</button>
@@ -414,7 +414,7 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 			<div className="flex-1" />
 			<ContextMeter session={session} size="md" />
 			{provider && <ProviderBadge provider={provider} compact />}
-			<IconButton icon={FolderOpen} label={`작업 폴더 열기 · ${session.cwd}`} onClick={() => void native?.openPath(session.cwd)} />
+			<IconButton icon={FolderOpen} label={`작업 폴더 열기 · ${(session.mainFolder ?? session.cwd)}`} onClick={() => void native?.openPath((session.mainFolder ?? session.cwd))} />
 			<Menu items={sessionMenu(session)}>
 				<IconButton icon={MoreHorizontal} label="더 보기" />
 			</Menu>
