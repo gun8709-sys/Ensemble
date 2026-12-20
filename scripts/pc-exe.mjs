@@ -63,7 +63,7 @@ run(process.execPath, [cli, 'build', '--outDir', path.join(codeDir, 'out')], { e
 fs.writeFileSync(path.join(codeDir, 'package.json'), JSON.stringify({
 	name: pkg.name,
 	productName: pkg.productName,
-	version: pkg.version,
+	version: pkg.version, versionScheme: pkg.versionScheme,
 	description: pkg.description,
 	main: './out/main/index.js',
 }, null, '\t') + '\n');

@@ -1,7 +1,8 @@
 {
 	"name": "ensemble",
 	"productName": "Ensemble",
-	"version": "3.0.0",
+	"version": "0.0.1",
+	"versionScheme": 2,
 	"description": "여러 AI 에이전트 세션을 한 화면에서 맡기고 지켜보는 앙상블",
 	"private": true,
 	"main": "./out/main/index.js",

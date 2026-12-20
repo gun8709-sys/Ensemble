@@ -78,7 +78,9 @@ const updater: PcPatchService = new PcPatchService({
 		build: Number(process.env['ENSEMBLE_CODE_BUILD']) || 0,
 		patched: process.env['ENSEMBLE_CODE_PATCHED'] === '1',
 	},
-	baseVersion: process.env['ENSEMBLE_BASE_VERSION'] || version,
+	baseVersion: process.env['ENSEMBLE_BASE_SCHEME'] === '2'
+		? { version: process.env['ENSEMBLE_BASE_VERSION'] || version, versionScheme: 2 }
+		: process.env['ENSEMBLE_BASE_VERSION'] || version,
 	getRelay: () => mobile.getRelaySettings(),
 	relayBlocked: () => {
 		const relay = mobile.getRelayState();

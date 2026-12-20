@@ -72,7 +72,7 @@ function build() {
 		throw new Error('시험 앙상블 빌드가 실패했습니다.');
 	}
 	const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-	fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: pkg.name, productName: pkg.productName, version: pkg.version, main: './out/main/index.js' }, null, '\t') + '\n');
+	fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: pkg.name, productName: pkg.productName, version: pkg.version, versionScheme: pkg.versionScheme, main: './out/main/index.js' }, null, '\t') + '\n');
 	for (const dir of ['ensemble-mobile', 'icons']) {
 		fs.rmSync(path.join(appDir, 'resources', dir), { recursive: true, force: true });
 		fs.cpSync(path.join(repoRoot, 'resources', dir), path.join(appDir, 'resources', dir), { recursive: true });

@@ -1,9 +1,9 @@
 // PC 앱 패치를 만들어 NAS 에 올린다. PC 앱은 다시 설치하지 않고 이 패치를 받아 다음 시작 때 새 코드를 쓴다.
 //
 //   node scripts/pc-patch.mjs keygen                  패치 서명 키를 만든다(없을 때만). 공개키는 src/core/.../node/pcPatch.ts 에 넣는다.
-//   node scripts/pc-patch.mjs build [--min-base X]    앱을 빌드해 .build/pc 에 패치를 만든다.
+//   node scripts/pc-patch.mjs build [--bump patch|feature|reinstall] [--min-base X]    앱을 빌드해 .build/pc 에 패치를 만든다.
 //       이 개발 폴더에서 돌고 있는 앙상블이 그 패치를 바로 받아, 일하는 세션이 없을 때 끄지 않고 적용한다.
-//   node scripts/pc-patch.mjs publish [--min-base X]  앱을 빌드해 NAS updates/pc 에 올린다.
+//   node scripts/pc-patch.mjs publish                  로컬에서 만든 패치를 같은 버전으로 NAS updates/pc 에 올린다.
 //
 // 패치용 빌드는 .build/pc-out 에 한다. 저장소의 out/ 은 건드리지 않는다 (시험 실행이 쓰고, 돌고 있는 앙상블과 섞이지 않게).
 //
@@ -19,6 +19,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
+import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { home, nasConfig, quote, ssh, upload } from '../mobile/scripts/nas.mjs';
@@ -83,12 +85,13 @@ export function treeHash(files) {
 }
 
 /** 패치 묶음을 만들고 서명한다. 돌려주는 files 는 NAS 의 updates/pc 에 올릴 파일 (pc.json 은 마지막에 올린다). */
-export function bundlePc({ root, outDir, seq, version, minBase, privateKeyPem, notes, uncommitted, dirty }) {
+export function bundlePc({ root, outDir, seq, version, minBase, versionScheme, privateKeyPem, notes, uncommitted, dirty }) {
 	const files = patchFiles(root, outDir);
 	const bytes = zip(files);
 	const name = `patch-${seq}.zip`;
 	const manifest = {
-		kind: 'pc-patch',
+		kind: versionScheme === 2 && !version.startsWith('0.') ? 'pc-patch-v2' : 'pc-patch',
+		...(versionScheme ? { versionScheme } : {}),
 		seq,
 		published: new Date(seq).toISOString(),
 		version,
@@ -164,32 +167,111 @@ function warnUncommitted(manifest) {
 	}
 }
 
-function make() {
-	const privateKeyPem = patchKey();
-	const seq = Date.now();
-	buildApp(seq);
-	const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-	const version = pkg.version;
-	const minBase = option('--min-base') ?? `${version.split('.')[0]}.0.0`;
-	return bundlePc({ root: repoRoot, outDir: buildDir, seq, version, minBase, privateKeyPem, ...gitNotes(repoRoot) });
+const packageFile = path.join(repoRoot, 'package.json');
+const localPatchDir = path.join(repoRoot, '.build', 'pc');
+
+function versionParts(version) {
+	if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) throw new Error(`세 자리 버전을 확인하세요: ${version}`);
+	const parts = version.split('.').map(Number);
+	if (!parts.every(Number.isSafeInteger)) throw new Error('버전 숫자가 너무 큽니다.');
+	return parts;
 }
 
-function publish() {
+export function nextPcVersion(current, bump = 'patch') {
+	const parts = versionParts(current);
+	const index = ['reinstall', 'feature', 'patch'].indexOf(bump);
+	if (index === -1) throw new Error('--bump 값은 patch, feature, reinstall 중 하나입니다.');
+	parts[index]++;
+	parts.fill(0, index + 1);
+	const version = parts.join('.');
+	versionParts(version);
+	return version;
+}
+
+function comparePcVersions(left, right) {
+	const a = versionParts(left);
+	const b = versionParts(right);
+	return a.map((value, i) => value - b[i]).find(delta => delta !== 0) ?? 0;
+}
+
+function readLocalPatch() {
+	const file = path.join(localPatchDir, 'pc.json');
+	if (!fs.existsSync(file)) return undefined;
+	const json = fs.readFileSync(file, 'utf8');
+	const envelope = JSON.parse(json);
+	const key = crypto.createPublicKey(patchKey());
+	if (!crypto.verify('sha256', Buffer.from(envelope.manifest), key, Buffer.from(envelope.signature, 'hex'))) {
+		throw new Error('기존 로컬 패치의 서명을 확인할 수 없습니다.');
+	}
+	return { json, manifest: JSON.parse(envelope.manifest) };
+}
+
+function buildLocal(previous) {
+	const pkg = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+	const current = previous?.manifest.versionScheme === 2 && comparePcVersions(previous.manifest.version, pkg.version) > 0
+		? previous.manifest.version : pkg.version;
+	const bump = option('--bump') ?? 'patch';
+	const version = nextPcVersion(current, bump);
+	const minBase = option('--min-base') ?? `${version.split('.')[0]}.0.0`;
+	if (comparePcVersions(minBase, version) > 0 || minBase.split('.')[0] !== version.split('.')[0]) {
+		throw new Error('최소 설치 버전은 같은 설치 세대이며 패치 버전 이하여야 합니다.');
+	}
+	const privateKeyPem = patchKey();
+	const seq = Math.max(Date.now(), (previous?.manifest.seq ?? 0) + 1);
+	buildApp(seq);
+	const release = bundlePc({ root: repoRoot, outDir: buildDir, seq, version, minBase, versionScheme: 2, privateKeyPem, ...gitNotes(repoRoot) });
+	const { manifest, json, files, count } = release;
+	warnUncommitted(manifest);
+	const out = localPatchDir;
+	fs.mkdirSync(out, { recursive: true });
+	// 돌고 있는 앙상블이 이 폴더를 지켜본다. 묶음을 먼저 다 쓰고 정보 파일은 마지막에 한 번에 바꾼다.
+	for (const file of files) {
+		fs.writeFileSync(path.join(out, `${file.name}.part`), file.bytes);
+		fs.renameSync(path.join(out, `${file.name}.part`), path.join(out, file.name));
+	}
+	fs.writeFileSync(path.join(out, 'pc.json.part'), json);
+	fs.renameSync(path.join(out, 'pc.json.part'), path.join(out, 'pc.json'));
+	const keep = new Set([...files.map(file => file.name), 'pc.json']);
+	for (const name of fs.readdirSync(out)) {
+		if (!keep.has(name)) {
+			fs.rmSync(path.join(out, name), { recursive: true, force: true });
+		}
+	}
+	console.log(`만들었습니다: ${out} (${manifest.version} · 빌드 ${manifest.seq} · 파일 ${count}개). 이 폴더에서 돌고 있는 앙상블이 받아 일하는 세션이 없을 때 적용합니다.`);
+	// 성공한 로컬 패치가 버전의 기준이다. 다른 세션의 패키지 설정 변경도 보존한다.
+	const latest = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+	latest.version = version;
+	fs.writeFileSync(packageFile + '.part', JSON.stringify(latest, null, '\t') + '\n');
+	fs.renameSync(packageFile + '.part', packageFile);
+	return release;
+}
+
+function publish(local) {
 	const config = nasConfig();
 	const dir = `${config.updates}/pc`;
-	const { manifest, json, files, count } = make();
+	let release;
+	if (!local || local.manifest.versionScheme !== 2 || option('--bump') || option('--min-base')) {
+		release = buildLocal(local);
+	} else {
+		const { manifest, json } = local;
+		const { name, size, sha256: expected } = manifest.files.patch;
+		const bytes = fs.readFileSync(path.join(localPatchDir, name));
+		if (bytes.length !== size || sha256(bytes) !== expected) throw new Error('배포할 패치 파일이 손상됐습니다.');
+		release = { manifest, json, files: [{ name, bytes }] };
+	}
+	const { manifest, json, files } = release;
 	warnUncommitted(manifest);
 	const previous = ssh(config, `cat ${quote(`${dir}/pc.json`)} 2>/dev/null || true`).trim();
-	let previousName;
-	try {
-		previousName = previous ? JSON.parse(JSON.parse(previous).manifest).files.patch.name : undefined;
-	} catch {
-		previousName = undefined;
+	const published = previous ? JSON.parse(JSON.parse(previous).manifest) : undefined;
+	if (published && (published.seq > manifest.seq || (published.seq === manifest.seq && published.tree !== manifest.tree)
+		|| (published.seq !== manifest.seq && published.versionScheme === 2 && comparePcVersions(published.version, manifest.version) >= 0))) {
+		throw new Error('배포된 버전이 같거나 더 높습니다. 최신 버전을 기준으로 패치를 다시 만드세요.');
 	}
+	const previousName = published?.files.patch.name;
 	ssh(config, `mkdir -p ${quote(dir)} && [ ! -L ${quote(dir)} ] && chmod 700 ${quote(dir)}`);
 	for (const file of files) {
 		upload(config, `${dir}/${file.name}`, file.bytes);
-		console.log(`올림: ${file.name} (${(file.bytes.length / 1024).toFixed(0)} KB, 파일 ${count}개)`);
+		console.log(`올림: ${file.name} (${(file.bytes.length / 1024).toFixed(0)} KB)`);
 	}
 	upload(config, `${dir}/pc.json`, Buffer.from(json));
 	// 파일을 먼저 제자리에 두고, 정보 파일은 마지막에 바꾼다. 바로 전 패치 파일은 받던 PC 를 위해 남긴다.
@@ -204,27 +286,21 @@ const command = process.argv[2];
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	if (command === 'keygen') {
 		console.log(`앱에 넣을 공개키: ${publicKeyText(patchKey(true))}`);
-	} else if (command === 'build') {
-		const { manifest, json, files, count } = make();
-		warnUncommitted(manifest);
-		const out = path.join(repoRoot, '.build', 'pc');
-		fs.mkdirSync(out, { recursive: true });
-		// 돌고 있는 앙상블이 이 폴더를 지켜본다. 묶음을 먼저 다 쓰고 정보 파일은 마지막에 한 번에 바꾼다.
-		for (const file of files) {
-			fs.writeFileSync(path.join(out, `${file.name}.part`), file.bytes);
-			fs.renameSync(path.join(out, `${file.name}.part`), path.join(out, file.name));
+	} else if (command === 'build' || command === 'publish') {
+		if (process.argv.includes('--bump') && !option('--bump')) throw new Error('--bump 값을 지정하세요.');
+		fs.mkdirSync(localPatchDir, { recursive: true });
+		// Windows 이름 있는 파이프는 빌드 프로세스가 비정상 종료되어도 OS가 해제한다.
+		const name = 'ensemble-pc-release-' + sha256(Buffer.from(fs.realpathSync(repoRoot))).slice(0, 20);
+		const endpoint = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : path.join(os.tmpdir(), name + '.sock');
+		const lock = net.createServer(socket => socket.end());
+		await new Promise((resolve, reject) => lock.once('error', reject).listen(endpoint, resolve));
+		try {
+			const local = readLocalPatch();
+			if (command === 'publish') publish(local);
+			else buildLocal(local);
+		} finally {
+			lock.close();
 		}
-		fs.writeFileSync(path.join(out, 'pc.json.part'), json);
-		fs.renameSync(path.join(out, 'pc.json.part'), path.join(out, 'pc.json'));
-		const keep = new Set([...files.map(file => file.name), 'pc.json']);
-		for (const name of fs.readdirSync(out)) {
-			if (!keep.has(name)) {
-				fs.rmSync(path.join(out, name), { recursive: true, force: true });
-			}
-		}
-		console.log(`만들었습니다: ${out} (${manifest.version} · 빌드 ${manifest.seq} · 파일 ${count}개). 이 폴더에서 돌고 있는 앙상블이 받아 일하는 세션이 없을 때 적용합니다.`);
-	} else if (command === 'publish') {
-		publish();
 	} else {
 		console.log('사용: node scripts/pc-patch.mjs keygen | build | publish [--min-base <설치 버전>]');
 		process.exitCode = 1;

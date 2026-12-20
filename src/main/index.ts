@@ -20,6 +20,10 @@ import type { EngineRequest } from '../shared/protocol';
 import { appIcon, trayIcon } from './appIcon';
 import { AUTOSTART_ARG, launchedAtLogin, readPrefs, setAutoStart, startupSettings, writePrefs } from './startup';
 
+const installVersion = app.getVersion();
+const installedBase = createRequire(__filename)(join(app.getAppPath(), 'package.json')).versionScheme === 2
+	? { version: installVersion, versionScheme: 2 as const } : installVersion;
+
 const isDev = !app.isPackaged && !!process.env['ELECTRON_RENDERER_URL'];
 
 /** 화면에 내주는 파일 (ensemble-file:): 그림·영상·소리·문서. 엔진의 보고 파일 종류(reportFiles.ts)에서 HTML 은 뺐다. */
@@ -54,7 +58,7 @@ function bootFromPatch(): boolean {
 	const patchesDir = join(app.getPath('userData'), 'patches');
 	let chosen: ReturnType<typeof choosePatch>;
 	try {
-		chosen = choosePatch({ patchesDir, builtinSeq: __ENSEMBLE_BUILD__, baseVersion: app.getVersion(), preferPatch: !app.isPackaged });
+		chosen = choosePatch({ patchesDir, builtinSeq: __ENSEMBLE_BUILD__, baseVersion: installedBase, preferPatch: !app.isPackaged });
 	} catch (error) {
 		console.log(`[메인] 패치를 고르지 못했습니다: ${error}`);
 		return false;
@@ -168,7 +172,8 @@ function start(): void {
 				ENSEMBLE_APP_ROOT: code.root,
 				ENSEMBLE_HUB_ROOT: process.env['ENSEMBLE_HUB_ROOT'] || dirname(app.getAppPath()),
 				ENSEMBLE_VERSION: code.version,
-				ENSEMBLE_BASE_VERSION: app.getVersion(),
+				ENSEMBLE_BASE_VERSION: installVersion,
+				ENSEMBLE_BASE_SCHEME: typeof installedBase === 'string' ? '' : '2',
 				ENSEMBLE_CODE_BUILD: isDev ? '0' : String(code.build),
 				ENSEMBLE_CODE_PATCHED: code.patched ? '1' : '0',
 				ENSEMBLE_PATCHES_DIR: boot.patchesDir,
@@ -294,7 +299,7 @@ function start(): void {
 			return;
 		}
 		const root = join(boot.patchesDir, String(seq));
-		const manifest = readPatchDir(root, app.getVersion());
+		const manifest = readPatchDir(root, installedBase);
 		if (!manifest || readPatchState(boot.patchesDir).bad.includes(seq)) {
 			log(`패치 ${seq} 을(를) 적용하지 않습니다: 서명·지문이 맞지 않거나 망가진 패치입니다.`);
 			return;

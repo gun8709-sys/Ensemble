@@ -30,7 +30,8 @@ const MAX_FILES = 5000;
 const MAX_UNPACKED = 512 * 1024 * 1024;
 
 export interface IPcPatchManifest {
-	readonly kind: 'pc-patch';
+	readonly kind: 'pc-patch' | 'pc-patch-v2';
+	readonly versionScheme?: 2;
 	readonly seq: number;
 	readonly published: string;
 	readonly version: string;
@@ -74,7 +75,14 @@ export function verifyPcManifest(json: string, publicKey = PC_PATCH_PUBLIC_KEY):
 	}
 	const value = JSON.parse(manifest) as IPcPatchManifest;
 	const patch = value?.files?.patch;
-	if (value?.kind !== 'pc-patch' || !Number.isSafeInteger(value.seq) || value.seq <= 0 || typeof value.version !== 'string'
+	const v2 = value?.versionScheme === 2;
+	const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+	const validScheme = v2
+		? versionPattern.test(value.version) && versionPattern.test(value.minBase)
+			&& value.version.split('.')[0] === value.minBase.split('.')[0]
+			&& value.kind === (value.version.startsWith('0.') ? 'pc-patch' : 'pc-patch-v2')
+		: value?.versionScheme === undefined && value?.kind === 'pc-patch';
+	if (!validScheme || !Number.isSafeInteger(value.seq) || value.seq <= 0 || typeof value.version !== 'string'
 		|| typeof value.minBase !== 'string' || !/^[0-9a-f]{64}$/.test(value.tree ?? '')
 		|| !patch || !/^[A-Za-z0-9._-]{1,80}$/.test(patch.name ?? '') || !Number.isSafeInteger(patch.size) || !/^[0-9a-f]{64}$/.test(patch.sha256 ?? '')) {
 		throw new Error('PC 패치 정보가 아닙니다.');
@@ -93,6 +101,17 @@ export function compareVersions(a: string, b: string): number {
 		}
 	}
 	return 0;
+}
+
+export type InstalledBase = string | { readonly version: string; readonly versionScheme: 2 };
+
+export function supportsPatch(base: InstalledBase, manifest: IPcPatchManifest): boolean {
+	if (manifest.versionScheme !== 2) {
+		return typeof base === 'string' && compareVersions(base, manifest.minBase) >= 0;
+	}
+	const version = typeof base === 'string' ? (base === '3.0.0' ? '0.0.0' : undefined) : base.version;
+	return version !== undefined && version.split('.')[0] === manifest.version.split('.')[0]
+		&& compareVersions(version, manifest.minBase) >= 0;
 }
 
 /** 폴더 안의 파일 (상대 경로, '/' 로 잇는다). 맨 위의 pc.json 은 뺀다. */
@@ -266,13 +285,13 @@ export function markBad(patchesDir: string, seq: number): void {
 }
 
 /** 풀어 둔 패치 폴더가 쓸 수 있는지 (서명·지문·설치 버전). 쓸 수 있으면 manifest. seq 를 안 주면 폴더 이름이 seq 여야 한다. */
-export function readPatchDir(dir: string, baseVersion: string, publicKey = PC_PATCH_PUBLIC_KEY, seq?: number): IPcPatchManifest | undefined {
+export function readPatchDir(dir: string, baseVersion: InstalledBase, publicKey = PC_PATCH_PUBLIC_KEY, seq?: number): IPcPatchManifest | undefined {
 	try {
 		const manifest = verifyPcManifest(fs.readFileSync(join(dir, PATCH_MANIFEST), 'utf8'), publicKey);
 		if (seq !== undefined ? manifest.seq !== seq : String(manifest.seq) !== dir.split(/[\\/]/).pop()) {
 			return undefined;
 		}
-		if (compareVersions(baseVersion, manifest.minBase) < 0) {
+		if (!supportsPatch(baseVersion, manifest)) {
 			return undefined;
 		}
 		if (!fs.existsSync(join(dir, 'out', 'main', 'index.js')) || treeHash(dir) !== manifest.tree) {
@@ -302,7 +321,7 @@ export function patchSeqs(patchesDir: string): number[] {
  * 빌드할 때마다 바뀌므로, 패치 폴더의 바뀌지 않는 사본으로 돈다 (새 코드는 패치로만 들어온다).
  * 지난번에 시도하다 창이 뜨지 못한 패치(trying)는 여기서 망가진 것으로 적는다.
  */
-export function choosePatch(options: { patchesDir: string; builtinSeq: number; baseVersion: string; publicKey?: string; preferPatch?: boolean }): { root: string; manifest: IPcPatchManifest } | undefined {
+export function choosePatch(options: { patchesDir: string; builtinSeq: number; baseVersion: InstalledBase; publicKey?: string; preferPatch?: boolean }): { root: string; manifest: IPcPatchManifest } | undefined {
 	const { patchesDir, builtinSeq, baseVersion } = options;
 	let state = readPatchState(patchesDir);
 	if (state.trying !== undefined) {

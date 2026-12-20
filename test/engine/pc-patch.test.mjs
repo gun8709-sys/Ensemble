@@ -50,6 +50,17 @@ function unpack(patchesDir, made) {
 	return dir;
 }
 
+test('이전 설치 3.0.0은 새 0세대만, 재설치본은 같은 세대만 받는다', () => {
+	const current = version => ({ version, versionScheme: 2 });
+	const release = version => ({ version, minBase: version, versionScheme: 2 });
+	assert.equal(patch.supportsPatch('3.0.0', release('0.0.0')), true);
+	assert.equal(patch.supportsPatch('3.0.0', release('1.0.0')), false);
+	assert.equal(patch.supportsPatch('3.0.0', release('3.0.0')), false);
+	assert.equal(patch.supportsPatch(current('1.0.0'), release('1.0.0')), true);
+	assert.equal(patch.supportsPatch(current('1.0.0'), release('0.0.0')), false);
+	assert.equal(patch.supportsPatch(current('3.0.0'), release('3.0.0')), true);
+});
+
 describe('PC 패치 묶음', () => {
 	let root;
 
@@ -59,6 +70,22 @@ describe('PC 패치 묶음', () => {
 
 	after(async () => {
 		await removeDir(root);
+	});
+
+	test('서명된 새 패치는 설치 세대로 고르고 1세대부터 구 수신기가 거부하는 kind를 쓴다', async () => {
+		const patchesDir = await mkdtemp(join(tmpdir(), 'ensemble-generation-'));
+		try {
+			for (const [seq, version, minBase, kind] of [[100, '0.2.3', '0.0.0', 'pc-patch'], [200, '1.2.3', '1.0.0', 'pc-patch-v2']]) {
+				const made = script.bundlePc({ root, seq, version, minBase, versionScheme: 2, privateKeyPem });
+				assert.equal(patch.verifyPcManifest(made.json, publicKey).kind, kind);
+				unpack(patchesDir, made);
+			}
+			const select = baseVersion => patch.choosePatch({ patchesDir, builtinSeq: 0, baseVersion, publicKey })?.manifest.version;
+			assert.equal(select('3.0.0'), '0.2.3');
+			assert.equal(select({ version: '1.0.0', versionScheme: 2 }), '1.2.3');
+		} finally {
+			await removeDir(patchesDir);
+		}
 	});
 
 	test('out·휴대폰 화면·일감 스크립트만 묶고, 서명은 앱의 확인과 맞으며 풀면 같은 지문이 된다', async () => {

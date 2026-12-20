@@ -17,7 +17,7 @@ import { RELAY_DEFAULT_PORT } from '../common/mobileConnect.js';
 import { IPcPatchNotes, IPcUpdateService, IPcUpdateStatus, PcUpdateState } from '../common/pcUpdate.js';
 import { IRelaySettings, relayHmac, relayId, relayUsable } from './mobileRelayClient.js';
 import { IPcApplyStatus } from '../common/pcUpdate.js';
-import { compareVersions, IPcPatchManifest, PATCH_MANIFEST, patchSeqs, PC_PATCH_PUBLIC_KEY, patchNotes, readPatchDir, readPatchState, sha256, shellHash, unzipFiles, verifyPcManifest } from './pcPatch.js';
+import { supportsPatch, InstalledBase, IPcPatchManifest, PATCH_MANIFEST, patchSeqs, PC_PATCH_PUBLIC_KEY, patchNotes, readPatchDir, readPatchState, sha256, shellHash, unzipFiles, verifyPcManifest } from './pcPatch.js';
 
 const FIRST_CHECK_MS = 60 * 1000;
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -36,7 +36,7 @@ interface IPcPatchServiceOptions {
 	/** 지금 돌고 있는 코드. */
 	readonly current: { readonly version: string; readonly build: number; readonly patched: boolean };
 	/** 설치 버전 (package.json). 패치의 minBase 와 견준다. */
-	readonly baseVersion: string;
+	readonly baseVersion: InstalledBase;
 	readonly getRelay: () => IRelaySettings;
 	/**
 	 * 중계에 붙으면 안 되는 까닭 (없으면 붙어도 된다). 휴대폰 연결의 중계가 연결됨이어야 중계가 이 PC 를 안다.
@@ -302,7 +302,7 @@ export class PcPatchService implements IPcUpdateService {
 		try {
 			const manifest = verifyPcManifest(json, this.publicKey);
 			const have = Math.max(this.options.current.build, this.ready?.seq ?? 0);
-			if (manifest.seq <= have || readPatchState(this.options.patchesDir).bad.includes(manifest.seq) || compareVersions(this.options.baseVersion, manifest.minBase) < 0) {
+			if (manifest.seq <= have || readPatchState(this.options.patchesDir).bad.includes(manifest.seq) || !supportsPatch(this.options.baseVersion, manifest)) {
 				this.localSeen = json;
 				return;
 			}
@@ -487,9 +487,9 @@ export class PcPatchService implements IPcUpdateService {
 			const manifest = verifyPcManifest(json, this.publicKey);
 			const have = Math.max(this.options.current.build, this.ready?.seq ?? 0);
 			const bad = readPatchState(this.options.patchesDir).bad;
-			if (manifest.seq <= have || bad.includes(manifest.seq) || compareVersions(this.options.baseVersion, manifest.minBase) < 0) {
+			if (manifest.seq <= have || bad.includes(manifest.seq) || !supportsPatch(this.options.baseVersion, manifest)) {
 				socket.end();
-				this.set(this.ready ? 'ready' : 'idle', compareVersions(this.options.baseVersion, manifest.minBase) < 0
+				this.set(this.ready ? 'ready' : 'idle', !supportsPatch(this.options.baseVersion, manifest)
 					? `새 버전(${manifest.version})은 앱을 다시 설치해야 쓸 수 있습니다 (설치 ${manifest.minBase} 이상).`
 					: undefined);
 				return this.status();

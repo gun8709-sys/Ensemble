@@ -99,9 +99,10 @@ PC 앱도 다시 설치하지 않고 NAS 에서 새 코드를 받습니다. 받�
 
 ```powershell
 pnpm pc:exe                          # 설치 없이 쓰는 PC 앱을 만든다 (.build/pc-app/Ensemble/Ensemble.exe, 버전은 exe 속성·앱 설정에 보인다)
-pnpm pc:patch build                  # 앱을 빌드해 .build/pc 에 패치를 만들어만 본다
-pnpm pc:patch publish                # 앱을 빌드해 NAS updates/pc 에 올린다
-pnpm pc:patch publish --min-base 3.1.0   # Electron·node_modules 가 바뀌어 설치 3.1.0 이상에서만 쓸 패치
+pnpm pc:patch build                   # 일반 패치. 0.0.1 → 0.0.2
+pnpm pc:patch build --bump feature    # 큰 업데이트. 0.0.2 → 0.1.0
+pnpm pc:patch build --bump reinstall  # 재설치 세대 변경. 0.1.0 → 1.0.0
+pnpm pc:patch publish                 # 만들어 둔 로컬 패치를 같은 버전으로 NAS에 게시
 ```
 
 - 패치에는 `out/`, `resources/ensemble-mobile`, `scripts/task-event.mjs` 가 들고, `~/.ensemble/keys/pc-patch.pem` 로 서명합니다. 공개키는 `src/core/sessionHub/node/pcPatch.ts` 에 있습니다.
