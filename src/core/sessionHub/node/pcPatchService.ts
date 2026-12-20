@@ -20,7 +20,7 @@ import { IPcApplyStatus } from '../common/pcUpdate.js';
 import { supportsPatch, InstalledBase, IPcPatchManifest, PATCH_MANIFEST, patchSeqs, PC_PATCH_PUBLIC_KEY, patchNotes, readPatchDir, readPatchState, sha256, shellHash, unzipFiles, verifyPcManifest } from './pcPatch.js';
 
 const FIRST_CHECK_MS = 60 * 1000;
-const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const CHECK_EVERY_MS = 60 * 1000;
 /** 사용자가 단추를 거듭 눌러도 중계에 너무 자주 붙지 않게 (잦은 실패는 중계가 주소를 막는다). */
 const MANUAL_GAP_MS = 20 * 1000;
 const RELAY_RECHECK_MS = 5 * 60 * 1000;

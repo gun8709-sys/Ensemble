@@ -106,6 +106,6 @@ pnpm pc:patch publish                 # 만들어 둔 로컬 패치를 같은 �
 ```
 
 - 패치에는 `out/`, `resources/ensemble-mobile`, `scripts/task-event.mjs` 가 들고, `~/.ensemble/keys/pc-patch.pem` 로 서명합니다. 공개키는 `src/core/sessionHub/node/pcPatch.ts` 에 있습니다.
-- 엔진이 NAS 중계가 켜져 있을 때 1분 뒤, 그 뒤로 6시간마다 확인합니다(설정 → 앙상블 업데이트에서 바로 확인도 됩니다). 받은 패치는 `<자료 폴더>/patches/<빌드 번호>/` 에 풀어 둡니다.
+- 엔진이 NAS 중계가 켜져 있을 때 1분 뒤, 그 뒤로 1분마다 확인합니다(설정 → 앙상블 업데이트에서 바로 확인도 됩니다). 받은 패치는 `<자료 폴더>/patches/<빌드 번호>/` 에 풀어 둡니다.
 - 다시 시작하면 메인 프로세스가 설치된 코드보다 새, 서명·지문이 맞는 패치를 골라 그 코드로 뜹니다. 새 패치로 창이 뜨지 못하면 다음 시작 때 그 패치를 빼고 이전 코드로 뜹니다.
 - 빌드 번호는 빌드한 시각입니다(`electron.vite.config.ts` 의 `__ENSEMBLE_BUILD__`). 개발 실행(`pnpm dev`)과 `ENSEMBLE_NO_PATCH=1` 은 패치를 쓰지 않고, `ENSEMBLE_NO_UPDATE=1` 은 저절로 확인하지 않습니다.

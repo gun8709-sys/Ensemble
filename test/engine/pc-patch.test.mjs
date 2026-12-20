@@ -389,6 +389,31 @@ describe('NAS 중계에서 PC 패치 받기 (CPAT)', () => {
 		await removeDir(root);
 	});
 
+	test('실행 중 NAS에 올라온 패치를 다음 1분 주기에 받는다', { timeout: 10000 }, async t => {
+		clock += 10_000;
+		const patches = await mkdtemp(join(tmpdir(), 'ensemble-patches-'));
+		const manifest = join(dir, 'updates', 'pc', 'pc.json');
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const updater = service(patches, 1000, {}, { autoCheck: true });
+		try {
+			fs.unlinkSync(manifest);
+			const idle = new Promise(resolve => updater.onStatus(status => status.state === 'idle' && resolve()));
+			updater.relayConnected();
+			await idle;
+			await new Promise(resolve => setImmediate(resolve));
+			await writeFile(manifest, published.json);
+			clock += 60_000;
+			const ready = new Promise(resolve => updater.onStatus(status => status.state === 'ready' && resolve(status.ready)));
+			t.mock.timers.tick(60_000);
+			assert.equal((await ready).build, 2000);
+		} finally {
+			updater.dispose();
+			t.mock.timers.reset();
+			await writeFile(manifest, published.json);
+			await removeDir(patches);
+		}
+	});
+
 	test('새 패치를 받아 풀어 두고, 다음 시작 때 고를 수 있다', async () => {
 		clock += 10_000;
 		const patches = await mkdtemp(join(tmpdir(), 'ensemble-patches-'));
