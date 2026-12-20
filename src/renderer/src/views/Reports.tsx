@@ -11,6 +11,7 @@ import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration } from '../lib/format';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
 import { type IViewerImage, openImageViewer } from '../components/ImageViewer';
+import { openVideoViewer } from '../components/VideoViewer';
 import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
 
@@ -50,7 +51,9 @@ function FileStrip({ report }: { report: ISessionReport }) {
 								const images = imageFiles(report.files);
 								const at = images.findIndex(image => image.path === file.path);
 								if (at >= 0) {
-									openImageViewer(images, at);
+									openImageViewer(images, at, report.sessionId);
+								} else if (file.kind === 'video') {
+									openVideoViewer(file.path, report.sessionId);
 								} else {
 									openLocalFile(file.path);
 								}
@@ -133,7 +136,7 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 				onPointerDown={foldable && !open ? onPress : undefined}
 				onClick={foldable && !open ? onFoldClick : undefined}
 			>
-				<Markdown text={open && body !== undefined ? body : report.text} />
+				<Markdown sessionId={report.sessionId} text={open && body !== undefined ? body : report.text} />
 			</div>
 			{foldable && (
 				<button type="button" onClick={() => void toggle()} className="mt-1 inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-faint hover:bg-sunken hover:text-fg">

@@ -1,0 +1,82 @@
+import { useState, useSyncExternalStore } from 'react';
+import { hub } from '../lib/engine';
+import { useSessions } from '../lib/hooks';
+import { navigate } from '../lib/nav';
+import { closeImageViewer } from './ImageViewer';
+import { setVideo } from './VideoViewer';
+import { toast, useStore } from '../lib/store';
+import { readImage } from './Attachments';
+import { FeedbackEditor } from './FeedbackEditor';
+
+interface Frame {
+	source: HTMLCanvasElement;
+	name: string;
+	sessionId?: string;
+	time?: number;
+}
+let frame: Frame | undefined;
+const listeners = new Set<() => void>();
+function update(next?: Frame) {
+	frame = next;
+	for (const listener of listeners) listener();
+}
+export function isMediaFeedbackOpen() {
+	return !!frame;
+}
+export function openMediaFeedback(source: HTMLCanvasElement, name: string, sessionId?: string, time?: number) {
+	if (!frame) update({ source, name, sessionId, time });
+}
+
+type Draft = { message: string; file: Awaited<ReturnType<typeof readImage>> };
+const drafts = new Map<string, Draft>();
+export function clearMediaDraft(key: string) {
+	drafts.delete(key);
+	for (const listener of listeners) listener();
+}
+export function useMediaDraft(key: string) {
+	return useSyncExternalStore(listener => {
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	}, () => drafts.get(key));
+}
+
+function Editor({ item }: { item: Frame }) {
+	const sessions = useSessions();
+	const [target, select] = useState(item.sessionId ?? '');
+	const session = sessions.find(s => s.id === target);
+	const reviewing = useStore(state => state.tasks.some(task => task.issueKey === session?.issueKey && task.status === 'review'));
+	return <FeedbackEditor source={item.source} onCancel={() => update()} recipient={<>
+		{reviewing && <small>일감 상세에서 전송 확인 · </small>}<select aria-label="피드백 받을 세션" className="no-drag max-w-52 truncate rounded-lg border border-line bg-sunken px-2 py-1 text-sm text-fg"
+			value={session?.id ?? ''} onChange={event => select(event.target.value)}>
+			<option value="">받을 세션 선택</option>
+			{sessions.map(s => <option key={s.id} value={s.id}>{s.name} · {s.issueKey ?? s.id.slice(0, 6)}</option>)}
+		</select></>
+	} onSend={async (file, text) => {
+		if (!session) throw new Error('피드백을 받을 세션을 선택하세요.');
+		const media = item.time === undefined ? '이미지' : '영상 ' + item.time.toFixed(3) + '초 장면';
+		const message = '[' + media + ' 피드백] ' + item.name + '\n' + text.trim();
+		const attachment = await readImage(file);
+		if (reviewing && session.issueKey) {
+			const key = session.issueKey + ':' + session.id;
+			if (drafts.has(key)) throw new Error('일감 상세에 보내지 않은 화면 피드백이 있습니다.');
+			drafts.set(key, { file: attachment, message });
+			update();
+			closeImageViewer();
+			setVideo();
+			navigate({ name: 'tasks', issueKey: session.issueKey });
+			toast('일감 상세에서 첨부와 지시를 확인하고 보내세요.', 'info');
+			return;
+		}
+		await hub.sendMessage(session.id, message, [attachment]);
+		update();
+		toast(session.name + '에 피드백을 보냈습니다', 'ok');
+	}} />;
+}
+
+export function MediaFeedbackHost() {
+	const item = useSyncExternalStore(listener => {
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	}, () => frame);
+	return item ? <Editor item={item} /> : null;
+}

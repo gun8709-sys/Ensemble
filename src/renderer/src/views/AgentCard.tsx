@@ -252,7 +252,7 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 						<span className={work.reportOk === false ? 'text-bad' : 'text-ok'}>{work.reportOk === false ? '멈춤' : '보고'}</span>
 						<span className="text-faint">· {formatAgo(work.reportAt)}</span>
 					</div>
-					<div className="line-clamp-4"><Markdown text={work.report} /></div>
+					<div className="line-clamp-4"><Markdown sessionId={session.id} text={work.report} /></div>
 				</div>
 			)}
 

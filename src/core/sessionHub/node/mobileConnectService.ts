@@ -1703,7 +1703,9 @@ export class MobileConnectCore implements IMobileConnectService {
 						throw new RequestError(409, '담당 세션을 다시 확인하세요.');
 					}
 					if (review) {
-						await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey);
+						const files = phoneAttachments(data['attachments']);
+						if (files.length) await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey, files);
+						else await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey);
 					} else {
 						await tasksHub.sendBetweenSessions(undefined, owner.id, '[' + issueKey + '] 피드백: ' + message);
 					}

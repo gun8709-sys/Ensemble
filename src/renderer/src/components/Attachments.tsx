@@ -17,7 +17,7 @@ function attachmentFromPath(path: string): ISessionAttachment {
 	return { name: basename(path), mimeType: trustedMimeType({ path }), path };
 }
 
-function readImage(file: File): Promise<ISessionAttachment> {
+export function readImage(file: File): Promise<ISessionAttachment> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
 		reader.onload = () => {
@@ -107,7 +107,7 @@ export function useAttachments() {
 }
 
 /** 붙인 첨부 목록. 이미지는 작은 그림, 파일은 이름으로 보이고 X 로 뺀다. */
-export function AttachmentStrip({ attachments, onRemove }: { attachments: readonly ISessionAttachment[]; onRemove: (index: number) => void }) {
+export function AttachmentStrip({ attachments, onRemove, sessionId }: { sessionId?: string; attachments: readonly ISessionAttachment[]; onRemove: (index: number) => void }) {
 	if (!attachments.length) {
 		return null;
 	}
@@ -116,7 +116,7 @@ export function AttachmentStrip({ attachments, onRemove }: { attachments: readon
 			{attachments.map((attachment, index) => (
 				<span key={index} className="group/att relative inline-flex items-center gap-1 rounded-lg bg-sunken py-1 pl-1.5 pr-6 text-[11.5px] text-muted">
 					{attachmentImage(attachment)
-						? <ZoomableImage image={attachmentImage(attachment)!} gallery={attachments.map(attachmentImage).filter((item): item is IViewerImage => !!item)} alt="" className="h-8 w-8 rounded object-cover" />
+						? <ZoomableImage sessionId={sessionId} image={attachmentImage(attachment)!} gallery={attachments.map(attachmentImage).filter((item): item is IViewerImage => !!item)} alt="" className="h-8 w-8 rounded object-cover" />
 						: attachment.mimeType.startsWith('image/') ? <ImageIcon size={12} /> : <Paperclip size={12} />}
 					<span className="max-w-40 truncate">{attachment.name}</span>
 					<button type="button" onClick={() => onRemove(index)} className="absolute right-1 text-faint hover:text-fg" aria-label="빼기"><X size={12} /></button>

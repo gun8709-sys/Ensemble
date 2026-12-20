@@ -48,7 +48,7 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 				<span className="text-muted">{permission ? '권한 요청' : '질문'}</span>
 				{answered && <span className="ml-auto inline-flex items-center gap-1 text-ok"><CheckCircle2 size={12} /> 답함</span>}
 			</div>
-			<div className="mt-1.5 text-[13px] font-medium"><Markdown text={entry.title} /></div>
+			<div className="mt-1.5 text-[13px] font-medium"><Markdown sessionId={sessionId} text={entry.title} /></div>
 			{entry.detail && !compact && <div className="mt-1 max-h-40 overflow-y-auto rounded-lg bg-panel/60 px-2 py-1.5 font-mono text-[11.5px] text-muted selectable whitespace-pre-wrap">{entry.detail}</div>}
 			{answered ? (
 				<div className="mt-2 rounded-lg bg-sunken px-2 py-1 text-[12px] text-muted">→ {entry.options.find(option => option.value === entry.answer)?.label ?? entry.answer}</div>
@@ -85,7 +85,7 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 														const src = optionImageUrl(item.image);
 														return src ? [{ src, name: item.label }] : [];
 													});
-													openImageViewer(images, Math.max(0, images.findIndex(item => item.src === imageUrl)));
+													openImageViewer(images, Math.max(0, images.findIndex(item => item.src === imageUrl)), sessionId);
 												}}
 												// 선택지 단추의 테두리(1px)·안쪽 여백(12px·6px) 안, 그림 오른쪽 위 모서리에서 6px 들어간 자리.
 												className="absolute right-[19px] top-[13px] flex h-7 w-7 cursor-zoom-in items-center justify-center rounded-md bg-black/45 text-white opacity-80 hover:bg-black/65 hover:opacity-100"

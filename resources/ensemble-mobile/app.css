@@ -6051,3 +6051,66 @@ input, textarea { caret-color: var(--accent); }
 	background: var(--error);
 	color: var(--accent-text);
 }
+
+.feedback-panel {
+	background: var(--depth);
+	overflow: auto;
+	z-index: 5;
+}
+
+.feedback-area {
+	display: flex;
+	flex: 1;
+	min-height: 80px;
+	align-items: center;
+	justify-content: center;
+}
+
+.feedback-area canvas {
+	max-width: 100%;
+	max-height: 100%;
+	touch-action: none;
+	user-select: none;
+}
+
+.feedback-tools,
+.feedback-input {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 8px;
+}
+
+.feedback-tools {
+	flex-wrap: wrap;
+}
+
+.feedback-tools select {
+	width: auto;
+	min-height: 40px;
+}
+
+.feedback-color {
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border-radius: 50%;
+	border: 2px solid var(--depth);
+}
+
+.feedback-color[aria-pressed=true] {
+	outline: 2px solid white;
+}
+
+.feedback-status {
+	padding: 0 12px;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.feedback-input textarea {
+	flex: 1;
+	min-width: 0;
+	font-size: 16px;
+}

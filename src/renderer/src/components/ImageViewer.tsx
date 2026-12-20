@@ -7,6 +7,9 @@ import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, Minus, P
 import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { ISessionAttachment } from '@core/sessionHub';
+import { Pencil } from 'lucide-react';
+import { isMediaFeedbackOpen, openMediaFeedback } from './MediaFeedback';
+import { toast } from '../lib/store';
 import { native } from '../lib/engine';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
 import { EASE, IconButton } from './ui';
@@ -22,6 +25,7 @@ export interface IViewerImage {
 interface IViewerState {
 	readonly images: readonly IViewerImage[];
 	readonly index: number;
+	readonly sessionId?: string;
 }
 
 let state: IViewerState | undefined;
@@ -35,14 +39,14 @@ function set(next: IViewerState | undefined): void {
 }
 
 /** 그림 보기 창을 연다. 여러 장을 주면 index 번째부터 보이고 ←/→ 로 넘긴다. */
-export function openImageViewer(images: readonly IViewerImage[], index = 0): void {
+export function openImageViewer(images: readonly IViewerImage[], index = 0, sessionId?: string): void {
 	const list = images.filter(image => !!image.src);
 	if (list.length) {
-		set({ images: list, index: Math.min(Math.max(index, 0), list.length - 1) });
+		set({ sessionId, images: list, index: Math.min(Math.max(index, 0), list.length - 1) });
 	}
 }
 
-function closeImageViewer(): void {
+export function closeImageViewer(): void {
 	set(undefined);
 }
 
@@ -62,12 +66,13 @@ function clampZoom(zoom: number): number {
 	return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }
 
-function Viewer({ images, index }: IViewerState) {
+function Viewer({ images, index, sessionId }: IViewerState) {
 	const image = images[index];
 	const stage = useRef<HTMLDivElement>(null);
 	// 읽은 크기·실패는 어느 그림 것인지 함께 둔다. 넘길 때 지우는 effect 를 두면, 캐시된 그림의 load 가
 	// 먼저 와서 새 크기를 넣은 뒤 effect 가 지워 버려 그림이 숨은 채 남을 수 있다.
 	const [loaded, setLoaded] = useState<{ src: string; w: number; h: number } | undefined>();
+	const [plainSrc, setPlainSrc] = useState<string>();
 	const [failedSrc, setFailedSrc] = useState<string | undefined>();
 	const natural = loaded && loaded.src === image.src ? loaded : undefined;
 	const failed = failedSrc === image.src;
@@ -108,13 +113,13 @@ function Viewer({ images, index }: IViewerState) {
 
 	const go = useCallback((step: number) => {
 		if (images.length > 1) {
-			set({ images, index: (index + step + images.length) % images.length });
+			set({ images, sessionId, index: (index + step + images.length) % images.length });
 		}
-	}, [images, index]);
+	}, [images, index, sessionId]);
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
-			if (event.isComposing) {
+			if (isMediaFeedbackOpen() || event.isComposing) {
 				return;
 			}
 			const handled = (() => {
@@ -231,6 +236,22 @@ function Viewer({ images, index }: IViewerState) {
 					{images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} / {images.length}</span>}
 					{natural && <span className="ml-2 tabular-nums text-white/50">{natural.w}×{natural.h}</span>}
 				</div>
+				{natural && <IconButton icon={Pencil} label="이미지 피드백" placement="bottom" onClick={() => {
+					const img = stage.current?.querySelector('img');
+					if (!img?.naturalWidth) return;
+					try {
+						const canvas = document.createElement('canvas');
+						canvas.width = img.naturalWidth;
+						canvas.height = img.naturalHeight;
+						const ctx = canvas.getContext('2d');
+						if (!ctx) throw new Error();
+						ctx.drawImage(img, 0, 0);
+						ctx.getImageData(0, 0, 1, 1);
+						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId);
+					} catch {
+						toast('이 그림은 복사할 수 없습니다. 로컬 파일로 열거나 앱을 업데이트하세요.', 'error');
+					}
+				}} />}
 				<IconButton icon={Minus} label="축소 (-, 휠)" placement="bottom" onClick={() => zoomAt(view.zoom / 1.25)} />
 				<button type="button" onClick={() => zoomAt(1)} className="h-7 min-w-14 rounded-lg px-1.5 text-center text-[12px] tabular-nums" title="원본 크기로 (1)">{percent}%</button>
 				<IconButton icon={Plus} label="확대 (+, 휠)" placement="bottom" onClick={() => zoomAt(view.zoom * 1.25)} />
@@ -259,11 +280,13 @@ function Viewer({ images, index }: IViewerState) {
 					<div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[13px] text-white/60">그림을 읽지 못했습니다</div>
 				) : (
 					<img
+						key={String(plainSrc === image.src)}
+						crossOrigin={plainSrc !== image.src && /^(ensemble-file:|https:)/.test(image.src) ? 'anonymous' : undefined}
 						src={image.src}
 						alt={name}
 						draggable={false}
 						onLoad={event => setLoaded({ src: image.src, w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-						onError={() => setFailedSrc(image.src)}
+						onError={event => { if (event.currentTarget.crossOrigin) setPlainSrc(image.src); else setFailedSrc(image.src); }}
 						className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
 						style={{
 							width: natural ? natural.w * view.zoom : undefined,
@@ -306,10 +329,10 @@ export function ImageViewerHost() {
 }
 
 /** 누르면 그림 보기 창을 여는 작은 그림. 여러 장 묶음(gallery)을 주면 그 안에서 넘길 수 있다. */
-export function ZoomableImage({ image, gallery, className, alt }: { image: IViewerImage; gallery?: readonly IViewerImage[]; className?: string; alt?: string }) {
+export function ZoomableImage({ image, gallery, className, alt, sessionId }: { sessionId?: string; image: IViewerImage; gallery?: readonly IViewerImage[]; className?: string; alt?: string }) {
 	const open = () => {
 		const list = gallery ?? [image];
-		openImageViewer(list, Math.max(0, list.findIndex(item => item.src === image.src)));
+		openImageViewer(list, Math.max(0, list.findIndex(item => item.src === image.src)), sessionId);
 	};
 	return (
 		<img

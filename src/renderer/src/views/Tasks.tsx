@@ -11,6 +11,7 @@ import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor, taskWor
 import { taskReports } from '@core/taskReport';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
+import { useMediaDraft, clearMediaDraft } from '../components/MediaFeedback';
 import { Markdown } from '../components/Markdown';
 import { Bar, Chip, EASE, Empty, IconButton, STATE_LABEL } from '../components/ui';
 import { useDraft } from '../lib/drafts';
@@ -310,25 +311,32 @@ function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTask
 	const work = useWorkSession(task);
 	const review = task.status === 'review';
 	const session = review ? (work?.working ? work.session : undefined) : team.owner?.session;
+	const draftKey = task.issueKey + ':' + session?.id;
+	const draft = useMediaDraft(draftKey);
 	if (!session || session.hidden) {
 		return null;
 	}
 	const send = async () => {
-		const value = text.trim();
+		const value = [review && draft?.message, text.trim()].filter(Boolean).join('\n');
 		if (!value) {
 			return;
 		}
-		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, review ? value : `[${task.issueKey}] 피드백: ${value}`, review ? task.issueKey : undefined).then(() => true), '보내지 못했습니다');
+		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, review ? value : `[${task.issueKey}] 피드백: ${value}`, review ? task.issueKey : undefined, review && draft ? [draft.file] : undefined).then(() => true), '보내지 못했습니다');
 		if (ok) {
 			clear();
+			if (review && draft) clearMediaDraft(draftKey);
 			toast(`${session.name}에게 피드백을 보냈습니다`, 'ok');
 		}
 	};
 	return (
 		<div className="flex items-end gap-1 rounded-xl border border-line bg-sunken p-1 focus-within:border-accent">
+			{review && draft && <button type="button" className="max-w-[35%] text-left" title="화면 피드백 첨부 제거" onClick={() => clearMediaDraft(draftKey)}>
+				<img className="h-14 rounded" alt="화면 피드백" src={'data:' + draft.file.mimeType + ';base64,' + draft.file.data} />
+				<span className="block max-h-24 overflow-auto whitespace-pre-wrap break-all text-xs">{draft.message}</span>× 제거
+			</button>}
 			<span className="max-w-[35%] truncate px-1.5 py-1.5 text-[11px] font-medium text-accent" title={session.name}>받는 세션 · {session.name}</span>
 			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={review ? '검토 피드백 입력' : '피드백 입력'} className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
-			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={!text.trim()} onClick={() => void send()} />
+			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={!text.trim() && !(review && draft)} onClick={() => void send()} />
 		</div>
 	);
 }

@@ -2771,7 +2771,7 @@ export class SessionHubCore implements ISessionHubService {
 		runtime.process?.stop();
 	}
 
-	async sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string, reviewIssueKey?: string): Promise<void> {
+	async sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string, reviewIssueKey?: string, feedbackFiles: readonly ISessionAttachment[] = []): Promise<void> {
 		await this.ready;
 		const to = this.runtime(toSessionId);
 		if (reviewIssueKey !== undefined) {
@@ -2781,6 +2781,7 @@ export class SessionHubCore implements ISessionHubService {
 			if (task?.status !== 'review') { throw new Error('검토 중인 일감이 아닙니다.'); }
 			if (to.record.kind === SessionKind.Codex) { await this.codexModels.ensure(); }
 			await this.loadEntries(to);
+			const prepared = await this.prepareAttachments(to, feedbackFiles);
 			// 일반 지시 대기열을 열지 않고, 전달 직전에 현재 담당 세션과 검토 상태를 다시 확인한다.
 			this.journal.syncFromDisk();
 			const sessions = new Map(this.snapshot().sessions.map(session => [session.id, session]));
@@ -2793,14 +2794,17 @@ export class SessionHubCore implements ISessionHubService {
 			}
 			const message = '[' + reviewIssueKey + '] 검토 피드백: ' + text.trim();
 			const agent = this.ensureProcess(to);
-			agent.send(this.turnText(to, message), []);
+			agent.send(this.turnText(to, message), prepared);
 			this.setState(to, 'busy');
 			this.touch(to, '검토 피드백 전달');
 			to.record.limitStop = undefined;
 			to.record.turnFailed = undefined;
 			this.resolveTextQuestions(to, message);
 			this.appendTaskEvent({ issueKey: reviewIssueKey, kind: 'feedback', actor: 'user', summary: oneLine(message), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
-			await this.addEntry(to, { id: this.newEntryId(), ts: Date.now(), type: 'user', text: message });
+			await this.addEntry(to, {
+				id: this.newEntryId(), ts: Date.now(), type: 'user', text: message,
+				attachments: prepared.length ? prepared.map(({ name, mimeType, path }) => ({ name, mimeType, path })) : undefined,
+			});
 			this.changed();
 			return;
 		}

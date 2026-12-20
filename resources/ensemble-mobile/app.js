@@ -1679,7 +1679,7 @@
 		}
 	}
 
-	function attachmentNode(attachment) {
+	function attachmentNode(attachment, sessionId) {
 		const isImage = /^image\//.test(attachment.mimeType || '') && attachment.url;
 		const open = (target = attachment) => {
 			if (!target.url) {
@@ -1690,12 +1690,17 @@
 				window.open(target.url, '_blank', 'noopener');
 			}
 		};
+		if (attachment.url && /^video\//.test(attachment.mimeType || '')) {
+			return button('attach-file', '▶ ' + attachment.name, () => mediaViewer([
+				{ kind: 'video', src: attachment.url, label: attachment.name, sessionId },
+			], 0, { outside: () => open() }));
+		}
 		if (isImage) {
 			const image = el('img', 'attach-image');
 			image.src = attachment.url;
 			image.alt = attachment.name;
 			image.loading = 'lazy';
-			image.ensembleMedia = { kind: 'image', src: attachment.url, label: attachment.name, attachment };
+			image.ensembleMedia = { kind: 'image', src: attachment.url, label: attachment.name, attachment, sessionId };
 			// 대화에 보이는 그림을 한 묶음으로 열어 옆으로 밀어 넘긴다.
 			image.addEventListener('click', () => openMediaGroup(image, 'img.attach-image', document, { outside: item => open(item.attachment) }));
 			return image;
@@ -1741,7 +1746,7 @@
 				}
 				if (entry.attachments && entry.attachments.length) {
 					const attachments = el('div', 'attachments');
-					entry.attachments.forEach(attachment => attachments.appendChild(attachmentNode(attachment)));
+					entry.attachments.forEach(attachment => attachments.appendChild(attachmentNode(attachment, state.sessionId)));
 					node.appendChild(attachments);
 				}
 				if (entry.text) {
@@ -1770,7 +1775,7 @@
 				node.appendChild(markdown(files.length ? plainLinks(entry.text) : entry.text));
 				if (files.length) {
 					const list = el('div', 'chat-files');
-					files.slice(0, 12).forEach((file, index) => list.appendChild(fileView(file, index)));
+					files.slice(0, 12).forEach((file, index) => list.appendChild(fileView(file, index, state.sessionId)));
 					node.appendChild(list);
 				}
 				return node;
@@ -1890,7 +1895,7 @@
 				if (/^\d+$/.test(option.value)) {
 					view.appendChild(el('span', 'gallery-number', option.value));
 				}
-				view.addEventListener('click', () => imageViewer(pictured, index, chosen => answer(pictured[chosen].value)));
+				view.addEventListener('click', () => imageViewer(pictured, index, sessionId, chosen => answer(pictured[chosen].value)));
 				item.appendChild(view);
 				const foot = el('div', 'gallery-foot');
 				foot.appendChild(el('span', 'gallery-label', option.label));
@@ -1936,8 +1941,8 @@
 	 * 뒤로 가기·닫기로 닫힌다.
 	 */
 /** 화면 시안처럼 그림을 보고 고르는 질문: 그림을 크게 보며 넘겨 보고 고른다. */
-	function imageViewer(options, start, choose) {
-		const items = options.map(option => ({ kind: 'image', src: option.imageUrl, label: option.label, value: option.value }));
+	function imageViewer(options, start, sessionId, choose) {
+		const items = options.map(option => ({ kind: 'image', src: option.imageUrl, sessionId, label: option.label, value: option.value }));
 		const numbered = item => /^\d+$/.test(item.value);
 		mediaViewer(items, start, {
 			caption: (item, index) => (numbered(item) ? item.value + '. ' : '') + item.label + '  ·  ' + (index + 1) + ' / ' + items.length,
@@ -1954,6 +1959,170 @@
 		const at = nodes.indexOf(node);
 		const items = at < 0 ? [node.ensembleMedia] : nodes.map(each => each.ensembleMedia);
 		mediaViewer(items, Math.max(0, at), opts);
+	}
+
+	// 원본에 연결된 세션만 사용한다. 저장 목록처럼 출처가 없으면 전송하지 않는다.
+	const reviewImages = new Map();
+	function feedbackPanel(item, target, leave, close) {
+		const { sessionId } = item;
+		const session = sessionOf(sessionId);
+		const video = item.kind === 'video';
+		const width = video ? target.videoWidth : target.naturalWidth;
+		const height = video ? target.videoHeight : target.naturalHeight;
+		if (!session || !width || !height || (video && (target.readyState < 2 || target.seeking))) {
+			throw new Error('화면 준비 중');
+		}
+		const source = (item.label || (video ? '영상' : '이미지')) + (video ? ' · ' + target.currentTime.toFixed(3) + '초' : '');
+		const panel = el('div', 'viewer-body feedback-panel');
+		panel.tabIndex = -1;
+		const head = el('div', 'viewer-head');
+		const cancel = button('viewer-close', '취소', leave);
+		head.append(el('span', 'viewer-caption', '받는 세션 · ' + session.name), cancel);
+		const area = el('div', 'feedback-area');
+		const base = el('canvas');
+		const canvas = el('canvas');
+		const scale = Math.min(1, 2048 / Math.max(width, height));
+		base.width = canvas.width = Math.max(1, Math.round(width * scale));
+		base.height = canvas.height = Math.max(1, Math.round(height * scale));
+		base.getContext('2d').drawImage(target, 0, 0, base.width, base.height);
+		const ctx = canvas.getContext('2d');
+		ctx.drawImage(base, 0, 0);
+		ctx.lineCap = ctx.lineJoin = 'round';
+		area.appendChild(canvas);
+
+		const tools = el('div', 'feedback-tools');
+		let color;
+		for (const [name, value] of [['빨강', '#ff3030'], ['노랑', '#ffdd00'], ['파랑', '#2480ff'], ['초록', '#00ce65']]) {
+			const swatch = button('feedback-color', '', () => {
+				color = value;
+				for (const node of tools.querySelectorAll('.feedback-color')) {
+					node.setAttribute('aria-pressed', String(node === swatch));
+				}
+			});
+			swatch.style.background = value;
+			swatch.setAttribute('aria-label', name);
+			tools.appendChild(swatch);
+			if (!color) {
+				swatch.click();
+			}
+		}
+		const size = el('select');
+		size.setAttribute('aria-label', '펜 굵기');
+		for (const [name, value] of [['얇게', 2], ['보통', 4], ['굵게', 8]]) {
+			size.add(new Option(name, String(value), false, value === 4));
+		}
+		const strokes = [];
+		let active = null;
+		const draw = (stroke, a, b) => {
+			ctx.strokeStyle = stroke.color;
+			ctx.lineWidth = stroke.width;
+			ctx.beginPath();
+			ctx.moveTo(a.x, a.y);
+			ctx.lineTo(b.x, b.y);
+			ctx.stroke();
+		};
+		const undo = button('viewer-close', '되돌리기', () => {
+			if (active) {
+				return;
+			}
+			strokes.pop();
+			ctx.clearRect(0, 0, canvas.width, canvas.height);
+			ctx.drawImage(base, 0, 0);
+			for (const stroke of strokes) {
+				stroke.points.forEach((point, i, points) => draw(stroke, points[i - 1] || point, point));
+			}
+			undo.disabled = !strokes.length;
+		});
+		undo.disabled = true;
+		tools.append(size, undo);
+		const mark = event => {
+			if (!active || active.id !== event.pointerId) {
+				return;
+			}
+			const rect = canvas.getBoundingClientRect();
+			const point = {
+				x: (event.clientX - rect.left) * canvas.width / rect.width,
+				y: (event.clientY - rect.top) * canvas.height / rect.height,
+			};
+			draw(active, active.points[active.points.length - 1] || point, point);
+			active.points.push(point);
+		};
+		canvas.onpointerdown = event => {
+			if (active || event.button !== 0) {
+				return;
+			}
+			canvas.setPointerCapture(event.pointerId);
+			active = { id: event.pointerId, color, width: Number(size.value) * canvas.width / canvas.getBoundingClientRect().width, points: [] };
+			strokes.push(active);
+			undo.disabled = false;
+			mark(event);
+		};
+		canvas.onpointermove = mark;
+		canvas.onlostpointercapture = event => {
+			if (active && active.id === event.pointerId) {
+				active = null;
+			}
+		};
+		const row = el('div', 'feedback-input');
+		const input = el('textarea');
+		input.placeholder = '수정 지시 입력';
+		input.rows = 2;
+		const status = el('div', 'feedback-status', source);
+		status.setAttribute('role', 'status');
+		const send = button('primary', '전송', async () => {
+			const instruction = input.value.trim();
+			if (!instruction) {
+				input.focus();
+				return;
+			}
+			if (!sessionOf(sessionId)) {
+				status.textContent = '받는 세션을 찾을 수 없습니다.';
+				return;
+			}
+			if (send.disabled || active) {
+				return;
+			}
+			send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = true;
+			status.textContent = '전송 중…';
+			try {
+				let url = canvas.toDataURL('image/png');
+				if (url.length > ATTACH_BYTES * 4 / 3) {
+					url = canvas.toDataURL('image/jpeg', 0.9);
+				}
+				const [header, data] = url.split(',');
+				if (!data || data.length > ATTACH_BYTES * 4 / 3) {
+					throw new Error('화면을 첨부할 수 없습니다.');
+				}
+				const jpeg = header.includes('image/jpeg');
+				const attachments = [{ name: 'feedback-' + Date.now() + (jpeg ? '.jpg' : '.png'), mimeType: jpeg ? 'image/jpeg' : 'image/png', data }];
+				const text = '[화면 피드백] ' + source + '\n' + instruction;
+				if (session.issueKey) {
+					const { tasks } = await api('/api/tasks');
+					if (tasks.some(task => task.issueKey === session.issueKey && task.status === 'review')) {
+						const key = session.issueKey + ':' + sessionId;
+						if (reviewImages.has(key)) throw new Error('일감 상세에 미전송 화면 피드백이 있습니다.');
+						reviewImages.set(key, { text, attachments, url });
+						close(true);
+						location.replace('#/t/' + encodeURIComponent(session.issueKey));
+						toast('일감 상세에서 검토 피드백을 눌러 전송하세요.');
+						return;
+					}
+				}
+				await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
+			} catch (error) {
+				status.textContent = error.message || '전송 실패. 다시 시도하세요.';
+				send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = false;
+				return;
+			}
+			close();
+			toast(session.name + '에 피드백을 보냈습니다.');
+			if (state.sessionId === sessionId) {
+				loadHistory().catch(() => {});
+			}
+		});
+		row.append(input, send);
+		panel.append(head, area, tools, status, row);
+		return panel;
 	}
 
 	/** 크게 볼 때 두 번 톡 치면 이 배율로 키운다. */
@@ -2098,6 +2267,28 @@
 			tip(turnButton, turned ? '바로 세워 보기' : '가로로 돌려 보기');
 			resetZoom();
 		}, 'viewer-tool');
+		let editor = null;
+		const feedback = button('viewer-close', '피드백', () => {
+			clearTimeout(tapTimer);
+			if (video) {
+				video.pause();
+			}
+			const leave = () => {
+				editor.remove();
+				editor = null;
+				body.inert = false;
+				feedback.focus();
+			};
+			try {
+				editor = feedbackPanel(items[index], target, leave, close);
+				overlay.appendChild(editor);
+				body.inert = true;
+				editor.focus();
+			} catch (error) {
+				caption.textContent = '화면을 불러온 뒤 다시 시도하세요.';
+			}
+		});
+		head.appendChild(feedback);
 		head.appendChild(turnButton);
 		if (opts.outside) {
 			head.appendChild(iconButton('external', '다른 앱으로 열기', () => opts.outside(items[index], index), 'viewer-tool'));
@@ -2186,6 +2377,7 @@
 		const show = i => {
 			index = (i + items.length) % items.length;
 			const item = items[index];
+			feedback.hidden = !item.sessionId || !sessionOf(item.sessionId);
 			if (video) {
 				video.pause();
 			}
@@ -2358,6 +2550,9 @@
 		}, { passive: false });
 
 		const onKey = event => {
+			if (editor) {
+				return;
+			}
 			if (event.key === 'Escape') {
 				close();
 			} else if (event.key === ' ' && video) {
@@ -4832,7 +5027,7 @@
 	}
 
 	/** 보고 화면의 파일 하나. 받아 둔 것은 바로, 아니면 받거나 바로 재생한다. */
-	function fileView(file, index) {
+	function fileView(file, index, sessionId) {
 		const box = el('div', 'rfile ' + file.kind);
 		box.dataset.index = String(index);
 		const media = el('div', 'rfile-media');
@@ -4853,7 +5048,7 @@
 		const forget = async () => {
 			await forgetFiles([file.url], true);
 			toast('휴대폰에서 지웠습니다. PC 원본은 남아 있습니다.');
-			box.replaceWith(fileView(file, index));
+			box.replaceWith(fileView(file, index, sessionId));
 		};
 		const markSaved = () => {
 			box.classList.add('saved');
@@ -4913,7 +5108,7 @@
 				const image = el('img');
 				image.alt = file.name;
 				image.src = loaded.url;
-				const enlarge = () => mediaViewer([{ kind: 'image', src: loaded.url, label: file.name }], 0);
+				const enlarge = () => mediaViewer([{ kind: 'image', src: loaded.url, label: file.name, sessionId }], 0);
 				image.addEventListener('click', enlarge);
 				media.appendChild(image);
 				media.appendChild(expandButton(enlarge));
@@ -4944,7 +5139,7 @@
 					media.appendChild(expandButton(() => {
 						const time = player.currentTime;
 						player.pause();
-						mediaViewer([{ kind: 'video', src, label: file.name }], 0, { time, onClose: at => { player.currentTime = at; } });
+						mediaViewer([{ kind: 'video', src, label: file.name, sessionId }], 0, { time, onClose: at => { player.currentTime = at; } });
 					}));
 				}
 				if (start) {
@@ -5093,7 +5288,7 @@
 				}
 				const section = el('section', 'rgroup ' + kind);
 				section.appendChild(el('h3', 'section-title', FILE_KIND_LABEL[kind] + ' ' + group.length));
-				group.forEach(item => section.appendChild(fileView(item.file, item.index)));
+				group.forEach(item => section.appendChild(fileView(item.file, item.index, report.sessionId)));
 				page.appendChild(section);
 			}
 			if (focus !== undefined) {
@@ -6043,6 +6238,23 @@
 	function openReviewFeedback(issueKey, owner) {
 		sheet(issueKey + ' 검토 피드백', (body, close) => {
 			const input = el('textarea', 'report-search-input');
+			const key = issueKey + ':' + owner.id;
+			let draft = reviewImages.get(key);
+			if (draft) {
+				const preview = el('img');
+				preview.src = draft.url;
+				preview.alt = '표시한 화면';
+				preview.style.cssText = 'max-height:28vh;max-width:100%;object-fit:contain';
+				input.value = draft.text;
+				const remove = button('chip-button', '첨부 제거', () => {
+					if (input.readOnly) return;
+					reviewImages.delete(key);
+					draft = null;
+					preview.remove();
+					remove.remove();
+				});
+				body.append(preview, remove);
+			}
 			input.placeholder = owner.name + '에게 피드백';
 			input.setAttribute('aria-label', input.placeholder);
 			input.maxLength = 20000;
@@ -6051,7 +6263,8 @@
 				if (!message.trim() || send.disabled) { return; }
 				send.disabled = input.readOnly = true;
 				try {
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message });
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message, attachments: draft?.attachments }, draft ? uploadTimeout(draft.attachments) : undefined);
+					reviewImages.delete(key);
 					close();
 					toast('검토 피드백 전송 완료');
 					refreshTask();

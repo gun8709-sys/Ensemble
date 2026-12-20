@@ -52,7 +52,9 @@ describe('일감 완료까지 하기', () => {
 		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '일반 피드백'), /검토/);
 		await assert.rejects(core.sendBetweenSessions(session.id, session.id, '우회', key), /검토/);
 		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '다른 일감', 'AI-999'), /검토/);
-		await core.sendBetweenSessions(undefined, session.id, '여백 수정', key);
+		await core.sendBetweenSessions(undefined, session.id, '여백 수정', key, [{ name: 'mark.png', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }]);
+		assert.equal(hub.agentFor(session.id).sent.at(-1).attachments[0].name, 'mark.png');
+		assert.equal((await core.getHistory(session.id)).filter(entry => entry.type === 'user').at(-1).attachments[0].name, 'mark.png');
 		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '[' + key + '] 검토 피드백: 여백 수정');
 		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '중복', key), /작업/);
 		await hub.agentFor(session.id).reply('여백 수정 완료');

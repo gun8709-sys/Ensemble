@@ -33,3 +33,12 @@ export function openLocalFile(path: string): void {
 		toast('실행할 수 있는 파일은 바로 열지 않고 폴더에서 보여 줍니다', 'info');
 	}
 }
+
+/** 영상 보기 창에서 다루는 로컬 경로. 실제 코덱을 지원하지 않으면 기본 앱으로 열 수 있다. */
+export function isVideoPath(path: string): boolean {
+	return /\.(mp4|webm|mov|m4v|mkv|avi|wmv)$/i.test(path);
+}
+
+export function localVideoUrl(path: string): string | undefined {
+	return native && isAutoReadablePath(path) && isVideoPath(path) && !path.slice(2).includes(':') ? native.fileUrl(path) : undefined;
+}

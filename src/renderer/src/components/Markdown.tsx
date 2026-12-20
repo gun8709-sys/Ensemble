@@ -9,7 +9,9 @@ import remarkGfm from 'remark-gfm';
 import { normalizeLocalLinks, toLocalPath } from '@core/markdownPaths';
 import { native } from '../lib/engine';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
-import { ZoomableImage } from './ImageViewer';
+import { isVideoPath } from '../lib/localFiles';
+import { openVideoViewer } from './VideoViewer';
+import { ZoomableImage, openImageViewer } from './ImageViewer';
 
 /** 남길 주소: 로컬 파일 경로, 웹 주소, 메일, 글 안 앵커. 나머지(상대 경로, //서버 같은 프로토콜 상대 주소, 모르는 형식)는 지운다. */
 function urlTransform(url: string): string {
@@ -19,7 +21,7 @@ function urlTransform(url: string): string {
 	return /^(?:https?:\/\/|mailto:|#)/i.test(url) ? url : '';
 }
 
-const components: Components = {
+const mediaComponents = (sessionId?: string): Components => ({
 	a: ({ href, children }) => (
 		<a
 			href={href}
@@ -30,7 +32,10 @@ const components: Components = {
 				}
 				const path = toLocalPath(href);
 				if (path) {
-					openLocalFile(path);
+					const src = localImageUrl(path);
+					if (isVideoPath(path)) openVideoViewer(path, sessionId);
+					else if (src && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path)) openImageViewer([{ src, path }], 0, sessionId);
+					else openLocalFile(path);
 				} else if (/^https?:/i.test(href)) {
 					void native?.openExternal(href);
 				}
@@ -47,12 +52,13 @@ const components: Components = {
 			return <span className="text-faint">[이미지{alt ? `: ${alt}` : ''}]</span>;
 		}
 		// 누르면 그림 보기 창에서 크게(휠 확대·끌기). 로컬 그림이면 기본 앱으로 열기·폴더 보기도 된다.
-		return <ZoomableImage image={{ src: source, name: alt || undefined, path: toLocalPath(value) }} alt={alt ?? ''} />;
+		return <ZoomableImage sessionId={sessionId} image={{ src: source, name: alt || undefined, path: toLocalPath(value) }} alt={alt ?? ''} />;
 	},
-};
+});
 
 /** 마크다운 본문. 같은 글이면 다시 그리지 않는다. */
-export const Markdown = memo(function Markdown({ text, className = '' }: { text: string; className?: string }) {
+export const Markdown = memo(function Markdown({ text, sessionId, className = '' }: { text: string; sessionId?: string; className?: string }) {
+	const components = useMemo(() => mediaComponents(sessionId), [sessionId]);
 	const source = useMemo(() => normalizeLocalLinks(text), [text]);
 	return (
 		<div className={`prose-chat selectable ${className}`}>

@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { choosePatch, confirmPatch, markBad, markTrying, preloadHash, readPatchDir, readPatchState, shellHash } from '../core/sessionHub/node/pcPatch';
 import type { EngineRequest } from '../shared/protocol';
+import { serveVideo, isVideoPath } from './video';
 import { appIcon, trayIcon } from './appIcon';
 import { AUTOSTART_ARG, launchedAtLogin, readPrefs, setAutoStart, startupSettings, writePrefs } from './startup';
 
@@ -26,8 +27,8 @@ const installedBase = createRequire(__filename)(join(app.getAppPath(), 'package.
 
 const isDev = !app.isPackaged && !!process.env['ELECTRON_RENDERER_URL'];
 
-/** 화면에 내주는 파일 (ensemble-file:): 그림·영상·소리·문서. 엔진의 보고 파일 종류(reportFiles.ts)에서 HTML 은 뺐다. */
-const SERVABLE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|md|markdown|pdf|txt|csv|log)$/i;
+/** 화면에 내주는 파일 (ensemble-file:): 그림·소리·문서(영상은 isVideoPath). 엔진의 보고 파일 종류(reportFiles.ts)에서 HTML 은 뺐다. */
+const SERVABLE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|mp3|wav|ogg|m4a|md|markdown|pdf|txt|csv|log)$/i;
 /** 눌러서 기본 앱으로 여는 파일 (그 밖은 폴더에서 보여 준다). 화면의 isOpenableFile(markdownPaths.ts)과 같은 목록. */
 const OPENABLE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|mp4|webm|mov|m4v|mkv|avi|wmv|mp3|wav|ogg|m4a|flac|aac|pdf|md|markdown|txt|log|json|csv|tsv|xml|ya?ml|docx?|xlsx?|pptx?|odt|ods|odp|rtf|hwpx?)$/i;
 
@@ -133,7 +134,7 @@ function start(): void {
 
 	// 로컬 파일(보고에 붙은 그림 등)을 창에 보이는 주소. ensemble-file:///C:/경로
 	protocol.registerSchemesAsPrivileged([
-		{ scheme: 'ensemble-file', privileges: { standard: false, secure: true, supportFetchAPI: true, stream: true } },
+		{ scheme: 'ensemble-file', privileges: { standard: false, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
 	]);
 
 	let mainWindow: BrowserWindow | undefined;
@@ -754,7 +755,7 @@ function start(): void {
 	app.on('window-all-closed', () => app.quit());
 
 	void app.whenReady().then(() => {
-		protocol.handle('ensemble-file', request => {
+		protocol.handle('ensemble-file', async request => {
 			// ensemble-file:///C:/폴더/파일.png → file:///C:/폴더/파일.png
 			let raw: string;
 			try {
@@ -763,10 +764,25 @@ function start(): void {
 				return new Response('잘못된 주소', { status: 400 });
 			}
 			// 드라이브 경로의 그림·영상·소리·문서만 내준다. UNC(\\서버, //서버)를 읽으면 SMB 연결로 로그인 정보(NTLM)가 새어 나갈 수 있다.
-			if (!/^[A-Za-z]:[\\/]/.test(raw) || /[\r\n\0]/.test(raw) || !SERVABLE_FILE.test(raw)) {
+			if (!/^[A-Za-z]:[\\/]/.test(raw) || /[\r\n\0]/.test(raw) || (!SERVABLE_FILE.test(raw) && !isVideoPath(raw))) {
 				return new Response('내줄 수 없는 파일', { status: 403 });
 			}
-			return net.fetch(pathToFileURL(raw).toString());
+			// 앱 화면에서 그림·영상을 캔버스에 그릴 때만 출처 간 읽기를 허용한다.
+			const origin = request.headers.get('origin');
+			const video = isVideoPath(raw);
+			const media = video || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(raw);
+			const appOrigin = isDev ? new URL(process.env['ELECTRON_RENDERER_URL']!).origin : 'file://';
+			if (origin && origin !== appOrigin) {
+				return new Response(null, { status: 403 });
+			}
+			const response = video ? await serveVideo(request, raw) : await net.fetch(pathToFileURL(raw).toString());
+			if (!media || !origin) {
+				return response;
+			}
+			const headers = new Headers(response.headers);
+			headers.set('Access-Control-Allow-Origin', appOrigin);
+			headers.append('Vary', 'Origin');
+			return new Response(response.body, { status: response.status, headers });
 		});
 		registerNative();
 		startEngine();

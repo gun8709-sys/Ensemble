@@ -12,6 +12,8 @@ import { AttachButton, AttachmentStrip, useAttachments } from '../components/Att
 import { Markdown } from '../components/Markdown';
 import { ReviewerMark } from '../components/ReviewerDialog';
 import { KeepAwakeToggle } from '../components/SleepIcons';
+import { openVideoViewer } from '../components/VideoViewer';
+import { isVideoPath } from '../lib/localFiles';
 import { attachmentImage, type IViewerImage, ZoomableImage } from '../components/ImageViewer';
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
@@ -214,9 +216,12 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 						{entry.attachments?.length ? (
 							<div className="mt-1.5 flex flex-wrap gap-1">
 								{entry.attachments.map((attachment, index) => {
+									if (attachment.path && isVideoPath(attachment.path)) {
+										return <button key={index} type="button" className="truncate text-accent underline" onClick={() => openVideoViewer(attachment.path!, sessionId)}>{attachment.name}</button>;
+									}
 									const image = attachmentImage(attachment);
 									return image
-										? <ZoomableImage key={index} image={image} gallery={entry.attachments!.map(attachmentImage).filter((item): item is IViewerImage => !!item)} className="max-h-40 rounded-lg" />
+										? <ZoomableImage sessionId={sessionId} key={index} image={image} gallery={entry.attachments!.map(attachmentImage).filter((item): item is IViewerImage => !!item)} className="max-h-40 rounded-lg" />
 										: <Chip key={index} className="max-w-full"><Paperclip size={11} className="shrink-0" /><span title={attachment.name} className="truncate">{attachment.name}</span></Chip>;
 								})}
 							</div>
@@ -233,7 +238,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 							{entry.forwarded && <Chip>하던 일에도 전함</Chip>}
 						</div>
 					)}
-					<div className={cx('text-[13.5px]', entry.streaming && 'caret')}><Markdown text={entry.text} /></div>
+					<div className={cx('text-[13.5px]', entry.streaming && 'caret')}><Markdown sessionId={sessionId} text={entry.text} /></div>
 				</div>
 			);
 		case 'thinking':
@@ -245,7 +250,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 			return (
 				<div className={cx('flex items-start gap-2 rounded-xl px-3 py-2 text-[12px]', entry.level === 'error' ? 'bg-bad-soft text-bad' : entry.level === 'warning' ? 'bg-warn-soft text-warn' : 'bg-sunken text-muted')}>
 					<Icon size={14} className="mt-0.5 shrink-0" />
-					<div className="selectable min-w-0"><Markdown text={entry.text} /></div>
+					<div className="selectable min-w-0"><Markdown sessionId={sessionId} text={entry.text} /></div>
 				</div>
 			);
 		}
@@ -264,7 +269,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 			return (
 				<div className="rounded-xl border border-dashed border-line-strong px-3 py-2 text-[12px]">
 					<div className="mb-1 flex items-center gap-1.5 font-medium"><ArrowRightLeft size={13} className="text-accent" />인계 · {entry.fromName} → {entry.toName}</div>
-					<div className="line-clamp-6 text-muted"><Markdown text={entry.text} /></div>
+					<div className="line-clamp-6 text-muted"><Markdown sessionId={sessionId} text={entry.text} /></div>
 				</div>
 			);
 	}
@@ -336,7 +341,7 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 					</button>
 				)}
 				<div {...dropProps} className={cx('grad-focus glass rounded-2xl border bg-panel shadow-lg shadow-black/[0.03]', dragging ? 'border-accent' : 'border-line')}>
-					<AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
+					<AttachmentStrip sessionId={session.id} attachments={attachments} onRemove={removeAttachment} />
 					<div className="flex items-end gap-1.5 p-2">
 						<AttachButton onPick={pickAttachments} />
 						<textarea
