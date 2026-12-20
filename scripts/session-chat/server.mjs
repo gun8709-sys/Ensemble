@@ -22,6 +22,7 @@ const DEFAULT_PROTOCOL = '2025-06-18';
 const INSTRUCTIONS = [
 	'같은 PC의 다른 에이전트 세션과 메시지를 주고받는 버스입니다.',
 	'session_find 로 세션 목록을 보고, session_send 로 이름이나 ID를 지정해 보냅니다.',
+	'전체 공지를 명시한 경우에만 session_broadcast를 쓰세요. 발신자를 제외한 모든 접속 세션에 보냅니다.',
 	'받은 메시지는 session_inbox 로 확인합니다. 같은 이름의 세션이 여럿이면 ID로 지정하세요.',
 	'작업을 시작하거나 단계가 바뀌면 work_status 로 지금 하는 일을 알리세요. 사용자는 관리창에서 그것으로 각 세션의 작업을 봅니다.',
 	'일을 나눠 빨리 끝내야 하면 request_helpers 로 도우미 세션을 받아 일을 맡기세요 (앙상블이 띄운 세션에서만 됩니다).',
@@ -85,6 +86,17 @@ const TOOLS = [
 				reply_to: { type: 'string', description: '답장 대상 메시지 ID (선택)' },
 			},
 			required: ['to', 'message'],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: 'session_broadcast',
+		title: '접속한 세션에 전체 공지',
+		description: '전체 공지 요청에만 사용합니다. 발신자를 제외한 접속 세션 모두에 한 번 보내고, 쉬는 앙상블 세션은 깨웁니다. 개별 메시지는 session_send를 쓰세요.',
+		inputSchema: {
+			type: 'object',
+			properties: { message: { type: 'string', description: '전체 공지 내용' } },
+			required: ['message'],
 			additionalProperties: false,
 		},
 	},
@@ -421,6 +433,27 @@ const toolHandlers = {
 			? '상대 세션에 바로 전달했습니다.'
 			: '상대 세션의 받은 편지함에 넣었습니다. 상대가 session_inbox 를 확인하면 읽습니다.';
 		return `보냈습니다 → ${describeSession(result.to)}\n메시지 ID ${result.messageId}. ${how}${await unreadHint(client)}`;
+	},
+
+	async session_broadcast(args) {
+		if (typeof args.message !== 'string' || !args.message.trim()) {
+			throw new BusRequestError('invalid_argument', '전체 공지 내용이 비어 있습니다.');
+		}
+		const client = await ensureBus();
+		const { sessions } = await client.request('find', { includeOffline: false });
+		const targets = sessions.filter(session => session.online && session.id !== identity.sessionId);
+		const results = await Promise.allSettled(targets.map(session => client.request('send', {
+			from: identity.sessionId, to: session.id, text: args.message, meta: { broadcast: true },
+		})));
+		let pushed = 0;
+		const failed = [];
+		for (const [index, result] of results.entries()) {
+			if (result.status === 'rejected') failed.push(targets[index].id);
+			else if (result.value.delivered === 'pushed') pushed++;
+		}
+		const queued = targets.length - pushed - failed.length;
+		return `전체 공지 · 직접 전달 ${pushed}개 · 받은 편지함 ${queued}개` +
+			(failed.length ? ` · 전달 실패 ${failed.join(', ')}` : '');
 	},
 
 	async session_inbox(args) {

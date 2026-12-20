@@ -1,12 +1,12 @@
 // 리뷰어 지정: 지정한 세션은 늘 깨어 있고 정리·배정에서 빠지며 역할이 시스템 지시에 고정되고,
-// 세션 버스 공지로 버스의 세션들이 안다 (지정·바뀜·해제 때 메시지, 쉬는 앙상블 세션은 깨우지 않음).
-// 버스 시험은 앙상블 옆의 session-chat-mcp 가 있을 때만 돈다 (데몬을 시험 프로세스 안에서 띄운다).
+// 세션 버스 공지로 버스의 세션들이 안다 (지정·바뀜·해제 때 메시지, 쉬는 앙상블 세션도 깨워 전달).
+// 버스 시험은 패치에 포함된 세션 버스를 사용한다 (데몬을 시험 프로세스 안에서 띄운다).
 
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { after, before, describe, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { delay, openHub, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
 const ROLE = '코드 리뷰어 — 고친 코드의 정확성·회귀·시험 누락을 보고, 막을 결함과 권장 사항을 나눠 답한다';
@@ -165,7 +165,7 @@ describe('리뷰어 지정', () => {
 
 // ---- 세션 버스 공지 ----
 
-const busDir = join(repoRoot, '..', 'session-chat-mcp');
+const busDir = join(repoRoot, 'scripts', 'session-chat');
 const hasBus = existsSync(join(busDir, 'bus-daemon.mjs')) && existsSync(join(busDir, 'transport.mjs'));
 
 describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-chat-mcp 가 앙상블 옆에 없음' }, () => {
@@ -175,7 +175,7 @@ describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-c
 	let external;
 	let BusClient;
 
-	before(async () => {
+	beforeEach(async () => {
 		hub = await openHub();
 		const { startDaemon } = await import(pathToFileURL(join(busDir, 'bus-daemon.mjs')).href);
 		({ BusClient } = await import(pathToFileURL(join(busDir, 'transport.mjs')).href));
@@ -188,7 +188,7 @@ describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-c
 		await external.request('register', { role: 'agent', sessionId: 'ext-1', name: '터미널 코덱스', kind: 'codex' });
 	});
 
-	after(async () => {
+	afterEach(async () => {
 		external?.close();
 		await hub.core.stopBus().catch(() => { /* 무시 */ });
 		await hub.close();
@@ -196,10 +196,44 @@ describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-c
 		await removeDir(hub.dir);
 	});
 
-	test('지정하면 버스의 세션들이 공지를 받고, 쉬는 앙상블 세션은 깨우지 않으며, 풀면 내림 공지를 받는다', async () => {
+	const waitForRegistration = async (...ids) => {
+		await until(async () => {
+			const { sessions } = await external.request('find', {});
+			return ids.every(id => sessions.some(session => session.id === id));
+		}, '대상 세션이 버스에 등록됨');
+	};
+
+	test('개별 메시지는 지정한 세션만 깨운다', async () => {
+		const target = await hub.core.createSession({ kind: 'claude', name: '개별 수신자' });
+		const other = await hub.core.createSession({ kind: 'claude', name: '다른 세션' });
+		await waitForRegistration(target.id, other.id);
+		assert.equal(hub.agentFor(target.id), undefined);
+		assert.equal(hub.agentFor(other.id), undefined);
+		await external.request('send', { from: 'ext-1', to: target.id, text: '개별 전달 확인' });
+		await until(() => hub.agentFor(target.id)?.sent.some(item => item.text.includes('개별 전달 확인')), '개별 메시지 수신');
+		await delay(100);
+		assert.equal(hub.agentFor(other.id), undefined, '수신자가 아닌 세션은 계속 쉰다');
+	});
+
+	test('전체 전송으로 보낸 메시지는 쉬는 대상들도 깨운다', async () => {
+		const first = await hub.core.createSession({ kind: 'claude', name: '첫 수신자' });
+		const second = await hub.core.createSession({ kind: 'claude', name: '둘째 수신자' });
+		const ids = [first.id, second.id];
+		await waitForRegistration(...ids);
+		for (const id of ids) {
+			assert.equal(hub.agentFor(id), undefined);
+		}
+		for (const to of ids) {
+			await external.request('send', { from: 'ext-1', to, text: '전체 전달 확인', meta: { broadcast: true } });
+		}
+		await until(() => ids.every(id => hub.agentFor(id)?.sent.some(item => item.text.includes('전체 전달 확인'))), '두 세션 모두 전체 메시지 수신');
+	});
+
+	test('지정하면 쉬는 앙상블 세션도 깨어나 공지를 받고, 풀면 내림 공지를 받는다', async () => {
 		const sleeper = await hub.core.createSession({ kind: 'claude', name: '쉬는 세션' });
 		const reviewer = await hub.core.createSession({ kind: 'claude', name: '버스 리뷰어' });
-		await delay(100);
+		await waitForRegistration(sleeper.id, reviewer.id);
+		assert.equal(hub.agentFor(sleeper.id), undefined);
 		await hub.core.updateSession(reviewer.id, { reviewer: { role: ROLE, scope: SCOPE } });
 
 		const inbox = await until(async () => {
@@ -214,8 +248,8 @@ describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-c
 		assert.deepEqual(notices.map(notice => notice.id), [`reviewer:${reviewer.id}`]);
 		assert.deepEqual(notices[0].exclude, [reviewer.id], '리뷰어 자신은 공지를 받지 않는다');
 
-		await delay(150);
-		assert.equal(hub.agentFor(sleeper.id), undefined, '쉬는 앙상블 세션은 공지로 깨우지 않는다 (깨어날 때 시작 안내문으로 받는다)');
+		const agent = await until(() => hub.agentFor(sleeper.id), '공지로 쉬는 세션 기동');
+		await until(() => agent.sent.some(item => item.text.includes(inbox[0].text)), '쉬던 세션이 지정 공지 전문을 받음');
 
 		// 이름을 바꾸면 새 이름으로 공지가 바뀐다
 		await external.request('inbox', { sessionId: 'ext-1' });

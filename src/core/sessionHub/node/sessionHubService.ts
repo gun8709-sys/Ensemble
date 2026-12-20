@@ -2986,15 +2986,14 @@ export class SessionHubCore implements ISessionHubService {
 		if (!runtime) {
 			return;
 		}
-		// 버스 공지(리뷰어 지정 등)
-		if (typeof message.meta?.['notice'] === 'string') {
-			// 쉬는 세션은 깨우지 않는다 — 깨어날 때 session-chat MCP 의 시작 안내문으로 받는다
-			if (!runtime.process?.alive) {
-				return;
-			}
-			// 깨어 있는 세션: 새 지시가 아니다 — 하던 일·일감 기록·답 기다림(awaitingPeerAt)을 그대로 두고, 답장하지 말라고 감싸서 전한다
-			const text = `[세션 버스 공지 — 답장하지 않아도 됩니다] 사용자가 정한 규칙입니다. 앞으로 따르고, 하던 일이 있으면 그대로 이어서 하세요.\n\n${message.text}`;
-			this.receiveFromSession(runtime, { id: message.from.id, name: '세션 버스 공지' }, text, { keepWork: true, raw: true, journal: false, keepAwaiting: true })
+		// 공지는 대상 세션을 깨우되 진행 중인 일과 개별 답장 대기는 유지한다.
+		const notice = typeof message.meta?.['notice'] === 'string';
+		if (notice || message.meta?.['broadcast'] === true) {
+			const from = notice ? { id: message.from.id, name: '세션 버스 공지' } : message.from;
+			const text = notice
+				? `[세션 버스 공지 — 답장하지 않아도 됩니다] 사용자가 정한 규칙입니다. 앞으로 따르고, 하던 일이 있으면 그대로 이어서 하세요.\n\n${message.text}`
+				: `[전체 공지 — ${from.name}] 답장하지 않아도 됩니다. 하던 일이 있으면 그대로 이어서 하세요.\n\n${message.text}`;
+			this.receiveFromSession(runtime, from, text, { keepWork: true, raw: true, journal: false, keepAwaiting: true })
 				.catch(error => this.options.log(`버스 공지 처리 실패: ${error}`));
 			return;
 		}
