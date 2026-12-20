@@ -91,12 +91,12 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 			animate={{ opacity: 1, y: 0 }}
 			exit={{ opacity: 0, scale: 0.96 }}
 			transition={{ duration: 0.22, ease: EASE }}
-			className={cx('w-full rounded-xl border bg-panel p-2.5 text-left transition-[border-color,box-shadow] hover:border-line-strong', active ? 'border-accent shadow-[0_0_0_3px_var(--c-accent-soft)]' : 'border-line', task.removedFromBoard && 'opacity-50')}
+			className={cx('w-full rounded-xl border bg-panel p-2.5 @max-[800px]/board:p-1 text-left [overflow-wrap:anywhere] transition-[border-color,box-shadow] hover:border-line-strong', active ? 'border-accent shadow-[0_0_0_3px_var(--c-accent-soft)]' : 'border-line', task.removedFromBoard && 'opacity-50')}
 		>
 			<div className="flex items-center gap-1.5 text-[11px] text-faint">
 				<span className="font-mono font-medium text-muted">{task.issueKey}</span>
 				<span className="flex-1" />
-				<span>{formatAgo(task.updatedAt)}</span>
+				<span className="@max-[600px]/board:hidden">{formatAgo(task.updatedAt)}</span>
 			</div>
 			<div className="mt-1 line-clamp-2 text-[12.5px] font-medium leading-snug">{task.title}</div>
 			{task.progress !== undefined && (
@@ -105,7 +105,7 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 					<span className="tabular-nums">{task.progress}%</span>
 				</div>
 			)}
-			<div className="mt-2 flex items-center gap-2.5 text-[10.5px] text-faint">
+			<div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] @max-[600px]/board:hidden text-faint">
 				{work && (
 					<span className={cx('inline-flex min-w-0 items-center gap-1', work.working && task.status !== 'done' ? 'text-accent' : 'text-muted')}>
 						<span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', work.working && task.status !== 'done' ? 'bg-accent' : 'bg-faint')} />
@@ -127,16 +127,16 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 	const [dropTarget, setDropTarget] = useState<TaskStatus | undefined>();
 	const shown = tasks.filter(task => showRemoved || !task.removedFromBoard);
 	return (
-		<div className="flex min-w-0 flex-1 flex-col">
+		<div className="@container/board flex min-w-0 flex-1 flex-col">
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line pl-5 pr-4">
 				<div className="flex items-center gap-2 text-[15px] font-semibold"><KanbanSquare size={17} className="text-accent" />AI일감</div>
 				<span className="text-[12px] text-faint">{shown.length}</span>
 				<div className="flex-1" />
 				<IconButton icon={Trash2} label={showRemoved ? '보드에서 뺀 일감 감추기' : '보드에서 뺀 일감도 보기'} active={showRemoved} onClick={() => setShowRemoved(!showRemoved)} />
 			</div>
-			{/* 칸 너비에 상한을 둔다. 일감을 골라 오른쪽에 자세히가 열려도 자리가 남으면 칸이 줄지 않아 보드가 밀리지 않는다. */}
+			{/* 흐름도를 열면 남은 보드 너비를 다섯 칸이 나눠 쓴다. */}
 			<div
-				className="grid min-h-0 flex-1 grid-cols-[repeat(5,minmax(12rem,26rem))] gap-3 overflow-x-auto p-4"
+				className="grid min-h-0 flex-1 grid-cols-[repeat(5,minmax(0,26rem))] gap-3 p-4 @max-[800px]/board:gap-1 @max-[800px]/board:p-1"
 				onDragStart={event => { draggedKey.current = event.dataTransfer.getData('text/task'); }}
 				onDragEnd={() => { draggedKey.current = undefined; setDropTarget(undefined); }}
 			>
@@ -164,10 +164,10 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 									moveTask(task, column.status);
 								}
 							}}
-							className={cx('flex min-h-0 flex-col rounded-2xl bg-sunken/60 p-2 transition-colors', dropTarget === column.status && 'bg-accent-soft ring-1 ring-accent/40')}
+							className={cx('flex min-h-0 min-w-0 flex-col rounded-2xl bg-sunken/60 p-2 @max-[800px]/board:p-1 transition-colors', dropTarget === column.status && 'bg-accent-soft ring-1 ring-accent/40')}
 						>
-							<div className={cx('flex items-center gap-1.5 px-1.5 pb-2 pt-1 text-[12px] font-semibold', column.tone)}>
-								<column.icon size={14} />{column.label}<span className="font-normal text-faint">{items.length}</span>
+							<div className={cx('flex items-center gap-1.5 px-1.5 pb-2 pt-1 text-[12px] @max-[600px]/board:flex-wrap @max-[600px]/board:gap-1 @max-[600px]/board:px-0 font-semibold', column.tone)}>
+								<column.icon className="@max-[600px]/board:hidden" size={14} />{column.label}<span className="font-normal text-faint">{items.length}</span>
 							</div>
 							<div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
 								<AnimatePresence initial={false}>
