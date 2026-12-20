@@ -1,5 +1,6 @@
 // 화면 전체가 함께 보는 상태. 엔진 사건을 받아 고치고, 한 화면 그림(프레임)에 한 번만 알린다.
 
+import { createChatHistoryLifetime } from '@shared/chatHistoryLifetime';
 import { useSyncExternalStore } from 'react';
 import type { IMobileConnectStatus } from '@core/mobileConnect';
 import type { IPcUpdateStatus } from '@core/pcUpdate';
@@ -170,18 +171,42 @@ function applyEntry(event: ISessionEntryEvent): void {
 }
 
 /** 세션 대화를 받아 두고 이후 사건을 반영한다. */
-export async function loadHistory(sessionId: string, force = false): Promise<void> {
-	if (state.histories[sessionId] && !force) {
-		return;
-	}
-	const history = await hub.getHistory(sessionId).catch(() => undefined);
-	if (history) {
-		setState(current => ({ histories: { ...current.histories, [sessionId]: history } }));
-	}
+const historyRequests = new Map<string, Promise<boolean>>();
+const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelHistoryRefresh(sessionId: string): void {
+	clearTimeout(refreshTimers.get(sessionId));
+	refreshTimers.delete(sessionId);
 }
 
-/** 한동안 보지 않은 대화는 내려놓는다 (메모리). */
-export function forgetHistory(sessionId: string): void {
+export const chatHistoryLifetime = createChatHistoryLifetime(forgetHistory, 120_000);
+
+export function loadHistory(sessionId: string, force = false): Promise<boolean> {
+	if (!force) {
+		if (state.histories[sessionId]) return Promise.resolve(true);
+		const pending = historyRequests.get(sessionId);
+		if (pending) return pending;
+	}
+	cancelHistoryRefresh(sessionId);
+	const request = hub.getHistory(sessionId).then(history => {
+		if (historyRequests.get(sessionId) !== request) return false;
+		setState(current => ({ histories: { ...current.histories, [sessionId]: history } }));
+		return true;
+	}, () => {
+		if (force && historyRequests.get(sessionId) === request && state.histories[sessionId]) {
+			refreshTimers.set(sessionId, setTimeout(() => void loadHistory(sessionId, true), 5000));
+		}
+		return false;
+	}).finally(() => {
+		if (historyRequests.get(sessionId) === request) historyRequests.delete(sessionId);
+	});
+	historyRequests.set(sessionId, request);
+	return request;
+}
+
+function forgetHistory(sessionId: string): void {
+	cancelHistoryRefresh(sessionId);
+	historyRequests.delete(sessionId);
 	if (!state.histories[sessionId]) {
 		return;
 	}

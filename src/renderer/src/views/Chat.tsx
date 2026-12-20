@@ -21,9 +21,9 @@ import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
 import { useNow, useSession, useSessions } from '../lib/hooks';
 import { effortsFor, sessionModelChoices } from '../lib/models';
-import { lastChatSession, navigate, openChat } from '../lib/nav';
+import { navigate, openChat } from '../lib/nav';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
-import { attempt, forgetHistory, loadHistory, useStore } from '../lib/store';
+import { attempt, chatHistoryLifetime, loadHistory, useStore } from '../lib/store';
 import { isHelperSession, renameSession, sessionMenu } from './AgentCard';
 import { openNewSession } from './NewSession';
 import { QuestionCard } from './Question';
@@ -420,17 +420,27 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 	useEffect(() => {
 		setLimit(PAGE);
 		stick.current = true;
-		void loadHistory(session.id);
-		return () => {
-			// 다른 대화로 옮겨도 잠깐은 들고 있다가 내려놓는다.
-			const id = session.id;
-			setTimeout(() => {
-				if (lastChatSession() !== id) {
-					forgetHistory(id);
-				}
-			}, 120_000);
-		};
+		return chatHistoryLifetime.retain(session.id);
 	}, [session.id]);
+
+	const hasHistory = history !== undefined;
+	useEffect(() => {
+		if (hasHistory) return;
+		let active = true;
+		let delay = 1000;
+		let timer: ReturnType<typeof setTimeout>;
+		async function read() {
+			if (!await loadHistory(session.id) && active) {
+				timer = setTimeout(read, delay);
+				delay = Math.min(delay * 2, 15_000);
+			}
+		}
+		void read();
+		return () => {
+			active = false;
+			clearTimeout(timer);
+		};
+	}, [session.id, hasHistory]);
 
 	useEffect(() => {
 		void hub.getProviderOptions(session.kind).then(setOptions, () => undefined);
