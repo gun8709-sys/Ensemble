@@ -578,6 +578,8 @@
 			return;
 		}
 		state.unpaired = true;
+		topUsage.hidden = true;
+		sizeTopUsage();
 		if (bridge && bridge.unpaired) {
 			bridge.unpaired();
 			return;
@@ -1931,7 +1933,7 @@
 			apply();
 		};
 		const fitTurn = () => {
-			body.style.setProperty('--turn-w', window.innerHeight + 'px');
+			body.style.setProperty('--turn-w', 'calc(' + window.innerHeight + 'px - var(--status-height, 0px))');
 			body.style.setProperty('--turn-h', window.innerWidth + 'px');
 		};
 		/** 화면 좌표를 틀 가운데 기준 좌표로 바꾼다. 창을 돌려 볼 때는 거꾸로 돌린다. */
@@ -3113,15 +3115,7 @@
 		// 다시 그려도 키보드 포커스가 띠 안에 있었으면 같은 AI 의 머리 줄로 돌려준다
 		const focused = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.kind : undefined;
 		box.textContent = '';
-		let providers = (state.snapshot && state.snapshot.providers) || [];
-		if (top && state.sessionId && state.snapshot) {
-			// 세션 대화 화면에서는 그 세션의 AI(Claude 면 Claude, Codex 면 Codex) 사용량만
-			const session = (state.snapshot.sessions || []).find(item => item.id === state.sessionId);
-			const own = session ? providers.filter(provider => provider.kind === session.kind) : [];
-			if (own.length) {
-				providers = own;
-			}
-		}
+		const providers = (state.snapshot && state.snapshot.providers) || [];
 		box.hidden = !providers.length;
 		state.usageOpen = state.usageOpen instanceof Set ? state.usageOpen : new Set();
 		let refocus = null;
@@ -3162,6 +3156,7 @@
 					if (state.usageOpen.has(provider.kind)) {
 						state.usageOpen.delete(provider.kind);
 					} else {
+						if (top) { state.usageOpen.clear(); }
 						state.usageOpen.add(provider.kind);
 					}
 					if (top) {
@@ -3210,40 +3205,21 @@
 		}
 	}
 
-	// ---- 맨 위 사용량 띠: PC 의 상태 띠처럼 모든 화면에서 머리 막대 바로 아래에 고정 ----
-	// 화면마다 root 를 비우고 다시 그리므로, root 가 바뀔 때마다 띠를 제자리(첫 .bar 다음, 없으면 맨 앞)에 다시 끼운다.
-	let topUsage = null;
-	function placeTopUsage() {
-		if (state.unpaired) {
-			if (topUsage) {
-				topUsage.remove();
-			}
-			return;
-		}
-		if (!topUsage) {
-			topUsage = el('div', 'usage-strip usage-top');
-			topUsage.setAttribute('role', 'region');
-			topUsage.setAttribute('aria-label', '상태와 AI 별 남은 사용량');
-			drawTopUsage();
-		}
-		// 머리 막대 바로 아래. 그 밑에 화면 탭(관리·세션·일감·보고)이 붙어 있으면 탭 아래 (예전 관리 화면 자리와 같게).
-		let anchor = Array.from(root.children).find(child => child.classList.contains('bar') && child !== topUsage);
-		if (anchor) {
-			let next = anchor.nextElementSibling;
-			if (next === topUsage) {
-				next = next.nextElementSibling;
-			}
-			if (next && next.classList.contains('tabs')) {
-				anchor = next;
-			}
-		}
-		const placed = topUsage.parentNode === root && (anchor ? topUsage.previousElementSibling === anchor : root.firstElementChild === topUsage);
-		if (!placed) {
-			root.insertBefore(topUsage, anchor ? anchor.nextSibling : root.firstChild);
-		}
+	const topUsage = el('div', 'usage-strip usage-top');
+	topUsage.hidden = true;
+	topUsage.setAttribute('role', 'region');
+	topUsage.setAttribute('aria-label', '상태와 AI 별 남은 사용량');
+	appRoot.before(topUsage);
+	function sizeTopUsage() {
+		document.documentElement.style.setProperty('--status-height', topUsage.offsetHeight + 'px');
+	}
+	if (typeof ResizeObserver === 'function') {
+		new ResizeObserver(sizeTopUsage).observe(topUsage);
+	} else {
+		window.addEventListener('resize', sizeTopUsage);
 	}
 	function drawTopUsage() {
-		if (!topUsage) {
+		if (state.unpaired) {
 			return;
 		}
 		// 다시 그려도 키보드 포커스가 상태 칸에 있었으면 같은 칸으로 돌려준다 (AI 칸은 drawUsage 가 돌려준다).
@@ -3266,6 +3242,7 @@
 		}
 		// 상태 칸이 있으므로 AI 사용량을 못 받아도 띠는 보인다.
 		topUsage.hidden = !state.snapshot;
+		sizeTopUsage();
 		topUsage.scrollTop = scroll;
 		const again = stat && stats.querySelector('[data-stat="' + stat + '"]');
 		if (again) {
@@ -3337,7 +3314,6 @@
 			manage.inboxSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		}
 	}
-	new MutationObserver(placeTopUsage).observe(root, { childList: true });
 	// 1분마다 다시 그린다 (남은 시간·초기화 지남 — PC 띠와 같다).
 	setInterval(drawTopUsage, 60000);
 
@@ -7667,7 +7643,8 @@
 		}
 		drawRail();
 		drawSide();
-		drawTopUsage(); // 대화 화면이면 그 세션의 AI 만 보이게 화면마다 다시 그린다
+		if (state.usageOpen) { state.usageOpen.clear(); }
+		drawTopUsage();
 		if (session) {
 			renderChat();
 			loadHistory().catch(error => {
@@ -7754,8 +7731,6 @@
 		route();
 		if (kept && taskPage && taskPage.issueKey === kept.issueKey && !taskPage.data) {
 			taskPage.data = kept.data;
-			// route() 가 비운 맨 위 사용량 띠는 MutationObserver 가 나중에 다시 넣는다. 그 전에 그리면 끝 자리를 띠 높이만큼 덜 내려가므로 먼저 넣는다.
-			placeTopUsage();
 			drawTask(taskPage);
 		}
 	};
