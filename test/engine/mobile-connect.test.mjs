@@ -819,6 +819,25 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal((await api(mobile, phone.token, '/api/overview')).json.sessions.length, before, '거절하면 세션을 만들지 않는다');
 	});
 
+	test('검토 피드백은 일감 상세에서 담당 세션에만 원문과 일감 번호를 전달한다', async t => {
+		const issueKey = 'MOB-171';
+		const owner = await hub.core.createSession({ kind: 'codex', issueKey });
+		await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '피드백 시험', status: 'doing', sessionId: owner.id, sessionName: owner.name });
+		const send = t.mock.method(hub.core, 'sendBetweenSessions', async () => {});
+		const message = '  첫 줄\n둘째 줄  ';
+		const feedback = (patch = {}, path = '/api/review-feedback') =>
+			api(mobile, phone.token, path, { issueKey, previous: 'review', sessionId: owner.id, message, ...patch });
+		assert.equal((await feedback({ previous: 'doing' })).status, 400);
+		await hub.core.setTaskStatus(issueKey, 'review');
+		assert.equal((await feedback({}, '/api/board/feedback')).status, 400);
+		assert.equal((await feedback({ sessionId: 'missing' })).status, 409);
+		assert.equal((await feedback({ previous: 'doing' })).status, 409);
+		assert.equal((await feedback({ message: '  ' })).status, 400);
+		assert.equal(send.mock.callCount(), 0);
+		assert.equal((await feedback()).status, 200);
+		assert.deepEqual(send.mock.calls.map(call => call.arguments), [[undefined, owner.id, message, issueKey]]);
+	});
+
 	test('휴대폰 사용자는 검토 중인 일감만 완료로 옮긴다', async () => {
 		const issueKey = 'MOB-141';
 		const approve = () => api(mobile, phone.token, '/api/approve-task', { issueKey });

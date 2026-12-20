@@ -309,6 +309,14 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 		}
 	};
 
+	const reviewing = useStore(state => state.tasks.some(task => task.issueKey === session.issueKey && task.status === 'review'));
+	if (reviewing) {
+		return <div className="flex items-center justify-center gap-3 p-4 text-[13px] text-muted">
+			검토 중에는 일감 상세에서만 피드백을 보낼 수 있습니다.
+			<button className="text-accent" onClick={() => navigate({ name: 'tasks', issueKey: session.issueKey })}>일감 상세 열기</button>
+			{busy && <IconButton icon={Square} label="멈추기" tone="danger" onClick={() => void attempt(hub.interrupt(session.id))} />}
+		</div>;
+	}
 	const empty = !text.trim() && !attachments.length;
 	return (
 		<div className="shrink-0 px-6 pb-4 @max-[36rem]/panel:px-3">

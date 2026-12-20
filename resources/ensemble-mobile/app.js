@@ -5995,7 +5995,16 @@
 			});
 			approve.appendChild(svgIcon('done'));
 			approve.appendChild(el('span', null, '완료로 이동'));
-			card.appendChild(approve);
+			const actions = el('div', 'tf-finish-actions');
+			const owner = work?.working && sessionOf(work.id);
+			if (owner && canAssign(owner) && owner.issueKey === task.issueKey) {
+				actions.appendChild(button('tf-report tf-finish', '검토 피드백', event => {
+					event.stopPropagation();
+					openReviewFeedback(task.issueKey, owner);
+				}));
+			}
+			actions.appendChild(approve);
+			card.appendChild(actions);
 		} else if (!done && task) {
 			const actions = el('div', 'tf-finish-actions');
 			const finish = button('tf-report tf-finish', null, domEvent => {
@@ -6029,6 +6038,31 @@
 			card.appendChild(list);
 		}
 		return card;
+	}
+
+	function openReviewFeedback(issueKey, owner) {
+		sheet(issueKey + ' 검토 피드백', (body, close) => {
+			const input = el('textarea', 'report-search-input');
+			input.placeholder = owner.name + '에게 피드백';
+			input.setAttribute('aria-label', input.placeholder);
+			input.maxLength = 20000;
+			const send = button('primary', '피드백 보내기', async () => {
+				const message = input.value;
+				if (!message.trim() || send.disabled) { return; }
+				send.disabled = input.readOnly = true;
+				try {
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message });
+					close();
+					toast('검토 피드백 전송 완료');
+					refreshTask();
+				} catch (error) {
+					toast(error.message || '피드백 전송 실패');
+					send.disabled = input.readOnly = false;
+				}
+			});
+			body.append(input, send);
+			input.focus();
+		});
 	}
 
 	/** 멈춘 일감을 검토 단계까지 진행하도록 요청한다. 맡길 세션은 PC 가 고르고, 맡길 수 없으면 까닭을 알린다. */

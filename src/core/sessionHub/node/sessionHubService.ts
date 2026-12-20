@@ -21,7 +21,7 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, IReportFile, looksSecret, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
 import { agentQuestionInstructions, parseAgentQuestion } from '../common/sessionQuestion.js';
 import { instructionSummary, isProgressDots, isWorkStatusTool, ISessionWork, IWorkStep, parseTodoWrite, parseWorkStatus } from '../common/sessionWork.js';
-import { findDeliveries, isLocalTaskKey, measureTaskWork, mentionedTaskKeys, newlyDoneSteps, nextLocalTaskKey, stepProgress, toolCommandText } from '../common/taskFlow.js';
+import { findDeliveries, isLocalTaskKey, measureTaskWork, taskWorkSession, mentionedTaskKeys, newlyDoneSteps, nextLocalTaskKey, stepProgress, toolCommandText } from '../common/taskFlow.js';
 import { AgentEvent, AgentProcessFactory, CONCISE_STYLE, IAgentProcess, QUICK_FORWARD_MARK, QuickAnswerRunner, resolveCommand, runQuickAnswer } from './sessionHubAgentProcess.js';
 import { IBusMessage, IBusSessionInfo, SessionHubBusClient } from './sessionHubBusClient.js';
 import { appendFileDurable, DurableAppender, writeFileDurable } from './durableFiles.js';
@@ -2771,9 +2771,39 @@ export class SessionHubCore implements ISessionHubService {
 		runtime.process?.stop();
 	}
 
-	async sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string): Promise<void> {
+	async sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string, reviewIssueKey?: string): Promise<void> {
 		await this.ready;
 		const to = this.runtime(toSessionId);
+		if (reviewIssueKey !== undefined) {
+			if (fromSessionId !== undefined || !text.trim() || text.length > 20000) { throw new Error('검토 피드백을 확인하세요.'); }
+			await to.taskQueue;
+			const task = (await this.getTasks()).find(item => item.issueKey === reviewIssueKey);
+			if (task?.status !== 'review') { throw new Error('검토 중인 일감이 아닙니다.'); }
+			if (to.record.kind === SessionKind.Codex) { await this.codexModels.ensure(); }
+			await this.loadEntries(to);
+			// 일반 지시 대기열을 열지 않고, 전달 직전에 현재 담당 세션과 검토 상태를 다시 확인한다.
+			this.journal.syncFromDisk();
+			const sessions = new Map(this.snapshot().sessions.map(session => [session.id, session]));
+			const owner = taskWorkSession(task.sessionIds, reviewIssueKey, sessions);
+			if (!owner?.working || owner.id !== toSessionId || !this.inReview(to) || to.record.reviewer || this.isHelper(to)) {
+				throw new Error('검토 중인 일감의 담당 세션을 다시 확인하세요.');
+			}
+			if (to.state === 'busy' || to.pendingPermissions.size || this.cliUpdater.isReplacing(to.record.kind)) {
+				throw new Error('현재 작업이 끝난 뒤 검토 피드백을 보내세요.');
+			}
+			const message = '[' + reviewIssueKey + '] 검토 피드백: ' + text.trim();
+			const agent = this.ensureProcess(to);
+			agent.send(this.turnText(to, message), []);
+			this.setState(to, 'busy');
+			this.touch(to, '검토 피드백 전달');
+			to.record.limitStop = undefined;
+			to.record.turnFailed = undefined;
+			this.resolveTextQuestions(to, message);
+			this.appendTaskEvent({ issueKey: reviewIssueKey, kind: 'feedback', actor: 'user', summary: oneLine(message), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
+			await this.addEntry(to, { id: this.newEntryId(), ts: Date.now(), type: 'user', text: message });
+			this.changed();
+			return;
+		}
 		this.assertAvailable(to.record.issueKey);
 		const from = fromSessionId ? this.runtimes.get(fromSessionId) : undefined;
 		if (!from) {
@@ -3075,7 +3105,7 @@ export class SessionHubCore implements ISessionHubService {
 		if (!key) { return; }
 		this.journal.syncFromDisk();
 		if (this.journal.statusOf(key) === 'review') {
-			throw new Error(key + ' 일감은 검토 중입니다. AI일감에서 완료로 옮긴 뒤 새 일을 맡겨 주세요.');
+			throw new Error(key + ' 일감은 검토 중입니다. 피드백은 일감 상세에서 보내고, 새 일은 완료 후 맡겨 주세요.');
 		}
 	}
 

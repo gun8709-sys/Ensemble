@@ -1657,7 +1657,8 @@ export class MobileConnectCore implements IMobileConnectService {
 			}
 			case '/api/board/status':
 			case '/api/board/visibility':
-			case '/api/board/feedback': {
+			case '/api/board/feedback':
+			case '/api/review-feedback': {
 				const issueKey = text('issueKey').trim();
 				if (!issueKey) {
 					throw new RequestError(400, '일감을 고르세요.');
@@ -1690,8 +1691,9 @@ export class MobileConnectCore implements IMobileConnectService {
 					}
 					await tasksHub.removeTaskFromBoard(issueKey, removed);
 				} else {
-					const message = text('message').trim();
-					if (!message || message.length > 20000 || task.status === 'review') {
+					const review = target === '/api/review-feedback';
+					const message = review ? text('message') : text('message').trim();
+					if (!message.trim() || message.length > 20000 || review !== (task.status === 'review')) {
 						throw new RequestError(400, '피드백과 일감 상태를 확인하세요.');
 					}
 					const sessions = new Map((await hub.getSnapshot()).sessions.map(session => [session.id, session]));
@@ -1700,7 +1702,11 @@ export class MobileConnectCore implements IMobileConnectService {
 						owner.issueKey !== issueKey || taskWorkSession(task.sessionIds, issueKey, sessions)?.id !== owner.id) {
 						throw new RequestError(409, '담당 세션을 다시 확인하세요.');
 					}
-					await tasksHub.sendBetweenSessions(undefined, owner.id, '[' + issueKey + '] 피드백: ' + message);
+					if (review) {
+						await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey);
+					} else {
+						await tasksHub.sendBetweenSessions(undefined, owner.id, '[' + issueKey + '] 피드백: ' + message);
+					}
 				}
 				return { ok: true };
 			}

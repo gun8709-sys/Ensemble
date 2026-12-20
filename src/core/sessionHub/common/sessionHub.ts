@@ -593,7 +593,7 @@ export interface ISessionHubService {
 	sleep(sessionId: string): Promise<void>;
 	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;
 	/** 다른 세션에 메시지를 보낸다 (피드백, 세션 사이 대화). */
-	sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string): Promise<void>;
+	sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string, reviewIssueKey?: string): Promise<void>;
 
 	startBus(): Promise<ISessionHubBusStatus>;
 	stopBus(): Promise<ISessionHubBusStatus>;

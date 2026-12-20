@@ -307,7 +307,9 @@ function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITas
 
 function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTaskTeam> }) {
 	const [text, setText, clear] = useDraft(`feedback:${task.issueKey}:${team.owner?.id}`);
-	const session = team.owner?.session;
+	const work = useWorkSession(task);
+	const review = task.status === 'review';
+	const session = review ? (work?.working ? work.session : undefined) : team.owner?.session;
 	if (!session || session.hidden) {
 		return null;
 	}
@@ -316,7 +318,7 @@ function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTask
 		if (!value) {
 			return;
 		}
-		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, `[${task.issueKey}] 피드백: ${value}`).then(() => true), '보내지 못했습니다');
+		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, review ? value : `[${task.issueKey}] 피드백: ${value}`, review ? task.issueKey : undefined).then(() => true), '보내지 못했습니다');
 		if (ok) {
 			clear();
 			toast(`${session.name}에게 피드백을 보냈습니다`, 'ok');
@@ -325,7 +327,7 @@ function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTask
 	return (
 		<div className="flex items-end gap-1 rounded-xl border border-line bg-sunken p-1 focus-within:border-accent">
 			<span className="max-w-[35%] truncate px-1.5 py-1.5 text-[11px] font-medium text-accent" title={session.name}>받는 세션 · {session.name}</span>
-			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder="피드백 입력" className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
+			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={review ? '검토 피드백 입력' : '피드백 입력'} className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
 			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={!text.trim()} onClick={() => void send()} />
 		</div>
 	);
@@ -525,7 +527,8 @@ function TaskDetail({ task }: { task: ITask }) {
 				</div>
 				{showReports && events && <TaskReports events={events} />}
 				<TaskTeam team={team} />
-				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 후 완료로 옮기면 담당 세션에 새 일을 맡길 수 있습니다.</p> : <Feedback key={team.owner?.id} task={task} team={team} />}
+				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 피드백은 아래에서 보내세요. 새 일은 완료 후 맡길 수 있습니다.</p> : null}
+				<Feedback key={team.owner?.id} task={task} team={team} />
 				<div>
 					<div className="mb-2 flex items-center gap-2">
 						<div className="text-[12px] font-semibold">작업 흐름</div>

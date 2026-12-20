@@ -48,6 +48,18 @@ describe('일감 완료까지 하기', () => {
 		assert.equal(core.runtimes.get(session.id).queued.length, 1);
 		assert.ok(!core.dispatchCandidates().some(item => item.id === session.id));
 		await assert.rejects(core.dispatch('다른 일', session.id), /검토/);
+		await assert.rejects(core.sendMessage(session.id, '[' + key + '] 검토 피드백: 우회', []), /검토/);
+		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '일반 피드백'), /검토/);
+		await assert.rejects(core.sendBetweenSessions(session.id, session.id, '우회', key), /검토/);
+		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '다른 일감', 'AI-999'), /검토/);
+		await core.sendBetweenSessions(undefined, session.id, '여백 수정', key);
+		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '[' + key + '] 검토 피드백: 여백 수정');
+		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '중복', key), /작업/);
+		await hub.agentFor(session.id).reply('여백 수정 완료');
+		await untilSettled(core, session.id);
+		assert.equal((await taskOf(key)).status, 'review');
+		assert.equal(core.runtimes.get(session.id).queued.length, 1);
+		assert.equal((await core.getTaskEvents(key)).filter(event => event.kind === 'feedback').length, 1);
 		await assert.rejects(core.updateSession(session.id, { issueKey: 'AI-999' }), /검토/);
 		await assert.rejects(core.deleteTask(key), /검토/);
 		await assert.rejects(core.removeTaskFromBoard(key, true), /검토/);
