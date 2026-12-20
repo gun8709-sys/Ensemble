@@ -2643,6 +2643,7 @@
 		if (first || nearBottom) {
 			chatBox.scrollTop = chatBox.scrollHeight;
 		}
+		if (first) restorePosition(chatBox);
 		drawWaiting();
 	}
 
@@ -3776,6 +3777,8 @@
 			manage.agents.appendChild(el('p', 'boot', '에이전트를 불러오는 중…'));
 			return;
 		}
+		const main = root.querySelector('.manage');
+		const top = main?.scrollTop;
 		const known = new Set(snapshot.sessions.filter(canAssign).map(session => session.id).concat((snapshot.external || []).map(session => session.id)));
 		state.selected.forEach(id => {
 			if (!known.has(id)) {
@@ -3811,6 +3814,7 @@
 		drawExternal();
 		drawRecentReports();
 		updateTarget();
+		if (main) main.scrollTop = top;
 	}
 
 	function drawStats() {
@@ -4141,6 +4145,7 @@
 
 	function reportItem(report) {
 		const item = el('div', 'report ' + report.kind);
+		item.dataset.reportId = report.id;
 		const top = el('div', 'report-top');
 		top.appendChild(el('span', 'report-mark', REPORT_MARK[report.kind] || '·'));
 		if (report.kind === 'instruction') {
@@ -4196,7 +4201,7 @@
 	 * 누른 채 끌어서(글 고르기) 뗀 것은 펼치기·접기로 보지 않는다 (이 누름의 움직임만 본다).
 	 */
 	function foldReport(item, top, text) {
-		let open = false;
+		let open = expandedReports.has(item.dataset.reportId);
 		let pressAt = null;
 		const arrow = iconButton('caret', '전체 보기', event => {
 			event.stopPropagation();
@@ -4228,6 +4233,8 @@
 		};
 		const toggle = () => {
 			open = !open;
+			if (open) expandedReports.add(item.dataset.reportId);
+			else expandedReports.delete(item.dataset.reportId);
 			draw();
 		};
 		const press = event => {
@@ -5297,7 +5304,26 @@
 		root.appendChild(offlineBanner());
 		const page = el('main', 'report-page');
 		root.appendChild(page);
-		const view = { id };
+		const view = { id, focus: state.reportFocus, position: positions.get(state.lastHash) };
+		// 늦게 도착한 본문·이미지가 높이를 바꿔도 직접 스크롤한 뒤에는 위치를 강제하지 않는다.
+		const release = () => {
+			view.focus = undefined;
+			view.position = undefined;
+		};
+		for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+			page.addEventListener(type, release, { passive: true });
+		}
+		const align = () => {
+			if (reportPage !== view) return;
+			if (view.focus !== undefined) {
+				page.querySelector('.rfile.focused')?.scrollIntoView({ block: 'center' });
+			} else if (view.position) {
+				restorePosition(page, view.position);
+			}
+		};
+		page.addEventListener('load', align, true);
+		page.addEventListener('loadedmetadata', align, true);
+		state.reportFocus = undefined;
 		reportPage = view;
 
 		const draw = (report, full) => {
@@ -5309,8 +5335,8 @@
 			titles.appendChild(el('div', 'bar-title', report.kind === 'instruction' ? '관리 → ' + ((report.targets && report.targets.length) || 0) + '개 세션' : report.kind === 'system' && !report.sessionId ? '앙상블' : report.sessionName || '지워진 세션'));
 			titles.appendChild(el('div', 'bar-sub', (REPORT_KIND_LABEL[report.kind] || '보고') + ' · ' + ago(report.ts)));
 
-			const focus = state.reportFocus;
-			state.reportFocus = undefined;
+			const focus = view.focus;
+			const position = view.position || (page.querySelector('.report-head') ? readPosition(page) : null);
 			page.textContent = '';
 			const head = el('section', 'report-head report ' + report.kind);
 			const top = el('div', 'report-top');
@@ -5360,8 +5386,10 @@
 				const target = page.querySelector('.rfile[data-index="' + focus + '"]');
 				if (target) {
 					target.classList.add('focused');
-					setTimeout(() => target.scrollIntoView({ block: 'center' }), 0);
+					requestAnimationFrame(align);
 				}
+			} else {
+				restorePosition(page, position);
 			}
 		};
 
@@ -5413,6 +5441,7 @@
 		root.appendChild(reportSearchBox(() => drawList()));
 		root.appendChild(list);
 		const drawList = () => {
+			const position = list.querySelector('.report') ? readPosition(list) : positions.get('#/reports');
 			list.textContent = '';
 			if (!state.reports) {
 				list.appendChild(el('p', 'boot', '보고를 불러오는 중…'));
@@ -5424,6 +5453,7 @@
 				return;
 			}
 			shown.forEach(report => list.appendChild(reportItem(report)));
+			restorePosition(list, position);
 		};
 		const draw = () => {
 			filters.textContent = '';
@@ -5592,7 +5622,7 @@
 				chip.appendChild(el('span', 'stat-label', label));
 				filters.appendChild(chip);
 			}
-			const scroll = board.scrollTop;
+			const scroll = readPosition(board);
 			board.textContent = '';
 			board.classList.toggle('single', state.taskFilter !== 'all');
 			if (!state.tasks) {
@@ -5628,7 +5658,7 @@
 				column.appendChild(cards);
 				board.appendChild(column);
 			}
-			board.scrollTop = scroll;
+			restorePosition(board, scroll);
 		};
 		tasksView = draw;
 		draw();
@@ -5949,6 +5979,7 @@
 			// 처음 열 때 끝난 일감은 태어난 곳부터, 진행 중인 일감은 가장 최근 사건부터 보인다.
 			view.first = false;
 			page.scrollTop = task && task.status === 'done' ? 0 : page.scrollHeight;
+			restorePosition(page);
 		} else {
 			page.scrollTop = atEnd ? page.scrollHeight : scrollTop;
 			wrap.scrollLeft = scrollLeft;
@@ -6441,6 +6472,7 @@
 
 	function drawSide() {
 		const mode = sideMode();
+		if (side.dataset.mode) sidePositions.set(side.dataset.mode, side.querySelector('.side-list')?.scrollTop || 0);
 		appRoot.classList.toggle('with-side', !!mode);
 		if (!mode) {
 			side.textContent = '';
@@ -6455,7 +6487,7 @@
 			old.scrollTop = top;
 			return;
 		}
-		const scroll = old && side.dataset.mode === mode ? old.scrollTop : 0;
+		const scroll = sidePositions.get(mode) || 0;
 		// 보고 목록을 이미 그려 두었으면 검색 칸은 두고 거르기 칩과 목록만 다시 그린다 (입력 중 포커스·커서가 남는다).
 		if (mode === 'reports' && side.dataset.mode === 'reports' && old && side.querySelector('.report-search')) {
 			drawSideReports(side.querySelector('.side-filters'), old);
@@ -6787,7 +6819,7 @@
 		const page = el('main', 'list files-page');
 		root.appendChild(filters);
 		root.appendChild(page);
-		let shown = SAVED_PAGE;
+		let shown = state.savedShown || SAVED_PAGE;
 		const draw = () => {
 			const sub = bar.querySelector('.bar-sub') || bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
 			sub.textContent = saved.files.size ? savedSummary() : '';
@@ -6805,7 +6837,7 @@
 				}
 				const chip = button('stat small' + (filter === id ? ' on' : ''), label + ' ' + count, () => {
 					state.savedFilter = id;
-					shown = SAVED_PAGE;
+					shown = state.savedShown = SAVED_PAGE;
 					page.scrollTop = 0;
 					draw();
 				});
@@ -6844,6 +6876,7 @@
 				if (rows.length > shown) {
 					page.appendChild(button('secondary saved-more', '더 보기 (' + (rows.length - shown) + '개 남음)', () => {
 						shown += SAVED_PAGE;
+						state.savedShown = shown;
 						draw();
 					}));
 				}
@@ -8560,7 +8593,45 @@
 
 	// ---- 길 찾기 ----
 
+	// 화면마다 마지막으로 읽던 곳을 기억한다. 보고가 위에 추가돼도 같은 카드가 보이도록 한다.
+	const positions = new Map();
+	const sidePositions = new Map();
+	const expandedReports = new Set();
+
+	function readPosition(page) {
+		const top = page.scrollTop;
+		const position = { top, pageLeft: page.scrollLeft, left: page.querySelector('.tflow-wrap')?.scrollLeft || 0 };
+		if (top && page.classList.contains('report-list')) {
+			const edge = page.getBoundingClientRect().top;
+			const card = Array.from(page.children).find(item => item.getBoundingClientRect().bottom > edge);
+			if (card) {
+				position.id = card.dataset.reportId;
+				position.offset = card.getBoundingClientRect().top - edge;
+			}
+		}
+		return position;
+	}
+
+	function restorePosition(page, position = positions.get(state.lastHash)) {
+		if (!position || !page.isConnected) return;
+		const card = position.id && Array.from(page.children).find(item => item.dataset.reportId === position.id);
+		page.scrollTop = card
+			? page.scrollTop + card.getBoundingClientRect().top - page.getBoundingClientRect().top - position.offset
+			: position.top;
+		page.scrollLeft = position.pageLeft;
+		const wrap = page.querySelector('.tflow-wrap');
+		if (wrap) wrap.scrollLeft = position.left;
+	}
+
 	function route() {
+		const old = root.querySelector(':scope > main:not(.placeholder), :scope > .form');
+		if (old && !old.querySelector(':scope > .boot')) {
+			positions.delete(state.lastHash);
+			if (!old.classList.contains('chat') || old.scrollHeight - old.clientHeight - old.scrollTop > 8) {
+				positions.set(state.lastHash, readPosition(old));
+			}
+			if (positions.size > 200) positions.delete(positions.keys().next().value);
+		}
 		const hash = location.hash || '#/';
 		const session = /^#\/s\/([A-Za-z0-9_-]{1,80})$/.exec(hash);
 		const report = /^#\/r\/([\w-]{1,80})$/.exec(hash);
@@ -8636,6 +8707,9 @@
 				loadSnapshot().catch(() => undefined);
 			}
 		}
+		const page = root.querySelector(':scope > main:not(.placeholder), :scope > .form');
+		// 대화와 일감·보고 상세는 비동기 본문을 그린 다음 복원한다.
+		if (page && !session && !task && !report) restorePosition(page);
 	}
 
 	function renderForSnapshot() {
