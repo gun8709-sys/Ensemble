@@ -80,6 +80,8 @@ export function verifyPcManifest(json: string, publicKey = PC_PATCH_PUBLIC_KEY):
 	const validScheme = v2
 		? versionPattern.test(value.version) && versionPattern.test(value.minBase)
 			&& value.version.split('.')[0] === value.minBase.split('.')[0]
+			// 구 3.0.0은 모든 0.x 최소 버전을 만족한다고 판단하므로 0세대는 최소 버전을 고정한다.
+			&& (!value.version.startsWith('0.') || value.minBase === '0.0.0')
 			&& value.kind === (value.version.startsWith('0.') ? 'pc-patch' : 'pc-patch-v2')
 		: value?.versionScheme === undefined && value?.kind === 'pc-patch';
 	if (!validScheme || !Number.isSafeInteger(value.seq) || value.seq <= 0 || typeof value.version !== 'string'

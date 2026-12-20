@@ -106,6 +106,14 @@ describe('PC 패치 묶음', () => {
 		}
 	});
 
+	test('구 설치본이 잘못 허용할 수 있는 최소 설치 버전의 0세대 패치는 거부한다', () => {
+		assert.throws(() => script.bundlePc({ root, seq: 300, version: '0.2.3', minBase: '0.1.0', versionScheme: 2, privateKeyPem }), /최소 설치 버전은 0.0.0/);
+		const made = script.bundlePc({ root, seq: 300, version: '0.2.3', minBase: '0.0.0', versionScheme: 2, privateKeyPem });
+		const manifest = JSON.stringify({ ...made.manifest, minBase: '0.1.0' });
+		const signature = crypto.sign('sha256', Buffer.from(manifest), privateKeyPem).toString('hex');
+		assert.throws(() => patch.verifyPcManifest(JSON.stringify({ manifest, signature }), publicKey), /PC 패치 정보가 아닙니다/);
+	});
+
 	test('다른 키로 서명했거나 휴대폰 화면 패치 정보면 받지 않는다', () => {
 		const made = script.bundlePc({ root, seq: 1_700_000_000_001, version: '3.0.0', minBase: '3.0.0', privateKeyPem });
 		const other = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' });

@@ -8,7 +8,7 @@
 // 패치용 빌드는 .build/pc-out 에 한다. 저장소의 out/ 은 건드리지 않는다 (시험 실행이 쓰고, 돌고 있는 앙상블과 섞이지 않게).
 //
 // 패치에 드는 것: out/ (창·엔진·화면), resources/ensemble-mobile (휴대폰 화면), scripts/task-event.mjs.
-// Electron 이나 node_modules 처럼 패치로 바꿀 수 없는 것이 바뀌면 --min-base 로 그 설치 버전(package.json version)을 적는다.
+// Electron 이나 node_modules 처럼 재설치가 필요한 변경에는 --bump reinstall을 쓴다. 0.x의 최소 설치 버전은 0.0.0으로 고정한다.
 // 그보다 낮은 설치에서는 이 패치를 쓰지 않는다.
 //
 // pc.json = { manifest: "<JSON 글>", signature: "<16진수 DER>" } (ECDSA P-256 + SHA-256, 휴대폰 화면 패치와 같은 모양)
@@ -86,6 +86,7 @@ export function treeHash(files) {
 
 /** 패치 묶음을 만들고 서명한다. 돌려주는 files 는 NAS 의 updates/pc 에 올릴 파일 (pc.json 은 마지막에 올린다). */
 export function bundlePc({ root, outDir, seq, version, minBase, versionScheme, privateKeyPem, notes, uncommitted, dirty }) {
+	if (versionScheme === 2) validateBase(version, minBase);
 	const files = patchFiles(root, outDir);
 	const bytes = zip(files);
 	const name = `patch-${seq}.zip`;
@@ -206,6 +207,15 @@ function readLocalPatch() {
 	return { json, manifest: JSON.parse(envelope.manifest) };
 }
 
+function validateBase(version, minBase) {
+	if (comparePcVersions(minBase, version) > 0 || minBase.split('.')[0] !== version.split('.')[0]) {
+		throw new Error('최소 설치 버전은 같은 설치 세대이며 패치 버전 이하여야 합니다.');
+	}
+	if (version.startsWith('0.') && minBase !== '0.0.0') {
+		throw new Error('구 설치본과 호환되는 0.x 패치의 최소 설치 버전은 0.0.0입니다. 재설치가 필요하면 --bump reinstall을 사용하세요.');
+	}
+}
+
 function buildLocal(previous) {
 	const pkg = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
 	const current = previous?.manifest.versionScheme === 2 && comparePcVersions(previous.manifest.version, pkg.version) > 0
@@ -213,9 +223,7 @@ function buildLocal(previous) {
 	const bump = option('--bump') ?? 'patch';
 	const version = nextPcVersion(current, bump);
 	const minBase = option('--min-base') ?? `${version.split('.')[0]}.0.0`;
-	if (comparePcVersions(minBase, version) > 0 || minBase.split('.')[0] !== version.split('.')[0]) {
-		throw new Error('최소 설치 버전은 같은 설치 세대이며 패치 버전 이하여야 합니다.');
-	}
+	validateBase(version, minBase);
 	const privateKeyPem = patchKey();
 	const seq = Math.max(Date.now(), (previous?.manifest.seq ?? 0) + 1);
 	buildApp(seq);
@@ -254,6 +262,7 @@ function publish(local) {
 		release = buildLocal(local);
 	} else {
 		const { manifest, json } = local;
+		validateBase(manifest.version, manifest.minBase);
 		const { name, size, sha256: expected } = manifest.files.patch;
 		const bytes = fs.readFileSync(path.join(localPatchDir, name));
 		if (bytes.length !== size || sha256(bytes) !== expected) throw new Error('배포할 패치 파일이 손상됐습니다.');
