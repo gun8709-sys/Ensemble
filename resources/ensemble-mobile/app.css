@@ -2566,6 +2566,7 @@ a.agent-main:active {
 
 .agent-top {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
@@ -4369,6 +4370,7 @@ a.agent-main:active {
 
 .task-session {
 	display: inline-flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
 	max-width: 100%;

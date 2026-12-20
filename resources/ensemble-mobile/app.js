@@ -1346,6 +1346,13 @@
 		return box;
 	}
 
+	function appendSessionKind(parent, session) {
+		const label = KIND_LABEL[session.kind || sessionOf(session.id)?.kind];
+		if (label) {
+			parent.appendChild(el('span', 'chip', label));
+		}
+	}
+
 	function sessionRow(session) {
 		// 작업 중·답 필요 세션은 줄 전체에 색을 깔아 목록에서 바로 보이게 한다.
 		const live = session.pendingQuestions ? ' waiting' : session.state === 'busy' ? ' busy' : '';
@@ -1355,6 +1362,7 @@
 		const body = el('div', 'row-body');
 		const top = el('div', 'row-top');
 		top.appendChild(el('span', 'row-name', session.name));
+		appendSessionKind(top, session);
 		if (isHelperSession(session)) {
 			top.appendChild(el('span', 'chip', '도우미'));
 		}
@@ -1369,7 +1377,7 @@
 		top.appendChild(el('span', 'row-time', ago(session.lastActivityAt)));
 		body.appendChild(top);
 		const bottom = el('div', 'row-bottom');
-		bottom.appendChild(el('span', 'row-last', session.state === 'error' && session.errorMessage ? session.errorMessage : (session.lastActivity || KIND_LABEL[session.kind] || '')));
+		bottom.appendChild(el('span', 'row-last', session.state === 'error' && session.errorMessage ? session.errorMessage : (session.lastActivity || '')));
 		if (session.pendingQuestions) {
 			bottom.appendChild(el('span', 'badge', '답 필요 ' + session.pendingQuestions));
 		} else if (session.state === 'busy') {
@@ -3684,6 +3692,7 @@
 		const top = el('div', 'agent-top');
 		top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
 		top.appendChild(el('span', 'agent-name', session.name));
+		appendSessionKind(top, session);
 		if (isHelperSession(session)) {
 			top.appendChild(el('span', 'chip', '도우미'));
 		}
@@ -3861,6 +3870,7 @@
 			const top = el('div', 'agent-top');
 			top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
 			top.appendChild(el('span', 'agent-name', session.name));
+			appendSessionKind(top, session);
 			top.appendChild(el('span', 'pill ' + phase, PHASE_LABEL[phase]));
 			main.appendChild(top);
 			main.appendChild(el('div', 'agent-title' + (session.work ? '' : ' muted'), session.work ? session.work.task : '지금 하는 일을 알리지 않았습니다.'));
@@ -4207,7 +4217,7 @@
 				option.appendChild(radio);
 				const text = el('div');
 				text.appendChild(el('div', 'kind-name', session.name));
-				text.appendChild(el('div', 'kind-reason', PHASE_LABEL[phaseOf(session)] + (session.work && session.work.title ? ' · ' + session.work.title : '')));
+				text.appendChild(el('div', 'kind-reason', [KIND_LABEL[session.kind], PHASE_LABEL[phaseOf(session)]].filter(Boolean).join(' ? ') + (session.work && session.work.title ? ' · ' + session.work.title : '')));
 				option.appendChild(text);
 				list.appendChild(option);
 			}
@@ -5461,6 +5471,7 @@
 				chip.addEventListener('click', event => event.stopPropagation());
 				chip.appendChild(el('span', 'dot ' + session.state));
 				chip.appendChild(el('span', 'task-session-name', session.name));
+				appendSessionKind(chip, session);
 				if (session.pendingQuestions) {
 					chip.appendChild(el('span', 'badge', '답 필요 ' + session.pendingQuestions));
 				}
