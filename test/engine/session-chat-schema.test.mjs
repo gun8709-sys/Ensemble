@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { startDaemon } from '../../scripts/session-chat/bus-daemon.mjs';
+import { BusClient } from '../../scripts/session-chat/transport.mjs';
+import { removeDir } from './helpers.mjs';
+
+test('배포용 세션 채팅 서버가 두 도우미 AI를 선택 인자로 제공한다', () => {
+	const server = fileURLToPath(new URL('../../scripts/session-chat/server.mjs', import.meta.url));
+	const output = execFileSync(process.execPath, [server], {
+		input: JSON.stringify({ jsonrpc: '2.0', method: 'tools/list', id: 1 }) + '\n',
+		encoding: 'utf8', timeout: 5000,
+	});
+	const helper = JSON.parse(output).result.tools.find(tool => tool.name === 'request_helpers');
+	const task = helper.inputSchema.properties.tasks.items;
+	assert.deepEqual(task.properties.kind.enum, ['claude', 'codex']);
+	assert.deepEqual(task.required, ['title', 'instruction']);
+});
+
+test('같은 제목의 다른 AI 응답과 이미 전달한 응답을 건너뛴다', { timeout: 10000 }, async t => {
+	const stateDir = await mkdtemp(join(tmpdir(), 'ensemble-chat-'));
+	const daemon = await startDaemon({ stateDir, idleExitMs: 0 });
+	const owner = new BusClient({ stateDir, autoStart: false, clientKind: 'oss' });
+	const server = fileURLToPath(new URL('../../scripts/session-chat/server.mjs', import.meta.url));
+	const launch = () => spawn(process.execPath, [server], {
+		env: { ...process.env, SESSION_CHAT_STATE_DIR: stateDir, SESSION_CHAT_SESSION_ID: 'lead' },
+	});
+	let child = launch();
+	let lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	t.after(async () => {
+		owner.close();
+		const closed = child.exitCode === null ? once(child, 'exit') : undefined;
+		child.stdin.end();
+		await closed;
+		await daemon.close();
+		await removeDir(stateDir);
+	});
+	await owner.connect();
+	const send = (id, method, params) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+	send(1, 'initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'test' } });
+	await lines.next();
+	const replies = [];
+	const grant = (id, kind) => {
+		const fingerprint = createHash('sha256').update(JSON.stringify([['검토', kind, '확인', null, null]])).digest('hex');
+		replies.push({
+			id, fingerprint, at: Date.now(), helpers: [{ id, title: '검토', name: '검토' }],
+		});
+		return owner.request('update', { sessionId: 'lead', meta: { helperReplies: replies } });
+	};
+	await grant('old', 'claude');
+	for (const id of [2, 3, 4]) {
+		if (id === 4) {
+			const closed = once(child, 'exit');
+			child.stdin.end();
+			await closed;
+			child = launch();
+			lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+			send(1, 'initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'test' } });
+			await lines.next();
+		}
+		send(id, 'tools/call', { name: 'request_helpers', arguments: { tasks: [{ title: '검토', kind: 'codex', instruction: '확인' }] } });
+		await delay(300);
+		await grant('new-' + id, 'codex');
+		await grant('other-' + id, 'claude');
+		const reply = JSON.parse((await lines.next()).value);
+		assert.ok(reply.result.content[0].text.includes('ID new-' + id));
+	}
+});

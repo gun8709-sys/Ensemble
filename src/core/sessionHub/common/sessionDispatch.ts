@@ -53,6 +53,7 @@ export interface IDispatchPlan {
 }
 
 export interface IHelperTask {
+	readonly kind?: DispatchKind;
 	/** 도우미 이름이자 맡은 일 (짧게). */
 	readonly title: string;
 	/** 도우미에게 줄 지시. */
@@ -521,10 +522,12 @@ export function parseHelperRequest(input: unknown): IHelperRequest | undefined {
 	const tasks = (Array.isArray(record?.['tasks']) ? record['tasks'] : [])
 		.map(task => task && typeof task === 'object' ? task as Record<string, unknown> : {})
 		.map(task => {
+			const kind = flat(task['kind'], 10).toLowerCase();
 			const model = flat(task['model'], 80);
 			const effort = flat(task['effort'], 20).toLowerCase();
 			return {
 				title: helperTitle(task['title']),
+				...(kind === 'claude' || kind === 'codex' ? { kind: kind as DispatchKind } : {}),
 				instruction: typeof task['instruction'] === 'string' ? task['instruction'].trim().slice(0, 20000) : '',
 				...(model ? { model } : {}),
 				...(effort ? { effort } : {}),

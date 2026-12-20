@@ -76,6 +76,7 @@ fs.cpSync(path.join(repoRoot, 'resources', 'ensemble-mobile'), path.join(codeDir
 fs.cpSync(path.join(repoRoot, 'resources', 'icons'), path.join(codeDir, 'resources', 'icons'), { recursive: true });
 fs.mkdirSync(path.join(codeDir, 'scripts'), { recursive: true });
 fs.copyFileSync(path.join(repoRoot, 'scripts', 'task-event.mjs'), path.join(codeDir, 'scripts', 'task-event.mjs'));
+fs.cpSync(path.join(repoRoot, 'scripts', 'session-chat'), path.join(codeDir, 'scripts', 'session-chat'), { recursive: true });
 
 // 3. exe 에 아이콘과 버전 정보를 넣는다 (exe 속성 → 자세히).
 const version = pkg.version;

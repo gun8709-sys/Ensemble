@@ -20,12 +20,11 @@ import { useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
 import { useNow } from '../lib/hooks';
+import { isHelperSession } from '../lib/sessionListSort';
 import { openChat } from '../lib/nav';
 import { attempt, toast } from '../lib/store';
 
-export function isHelperSession(session: ISessionHubSession): boolean {
-	return !!session.helperOf || session.origin === 'helper';
-}
+export { isHelperSession };
 
 function StepIcon({ status }: { status: 'pending' | 'active' | 'done' }) {
 	if (status === 'done') {

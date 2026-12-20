@@ -1,7 +1,7 @@
 import * as fs from 'fs';
-import { basename, isAbsolute, join, normalize } from 'path';
+import { basename, dirname, isAbsolute, join, normalize } from 'path';
 import { fileURLToPath } from 'url';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
 	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, planDispatch, withoutKindRequest,
@@ -193,6 +193,7 @@ interface IRuntime {
 	/** 도우미로 띄운 때. 막 뜬 에이전트는 자원을 아직 덜 써서, 잠깐은 자원을 쓰는 셈으로 친다. */
 	helperStartedAt?: number;
 	helperGrants?: Promise<void>;
+	helperReplies?: { at: number; id: string }[];
 	joiningHelper?: boolean;
 	/** 하던 일 중에 바꿨지만 프로세스가 받지 않아, 이 차례가 끝나고 다시 띄울 때 적용될 설정. */
 	readonly pendingSettings: Set<SessionSetting>;
@@ -535,8 +536,10 @@ export class SessionHubCore implements ISessionHubService {
 		this.saveSessionTasks();
 
 		if (this.options.hubRoot) {
-			const script = join(this.options.hubRoot, 'session-chat-mcp', 'server.mjs');
-			const daemon = join(this.options.hubRoot, 'session-chat-mcp', 'bus-daemon.mjs');
+			const bundled = this.options.taskEventScript && join(dirname(this.options.taskEventScript), 'session-chat');
+			const busDir = bundled && await exists(join(bundled, 'server.mjs')) ? bundled : join(this.options.hubRoot, 'session-chat-mcp');
+			const script = join(busDir, 'server.mjs');
+			const daemon = join(busDir, 'bus-daemon.mjs');
 			if (await exists(script) && await exists(daemon)) {
 				const node = join(this.options.hubRoot, 'build-env', process.platform === 'win32' ? 'node.exe' : 'node');
 				const hasNode = await exists(node);
@@ -1844,6 +1847,15 @@ export class SessionHubCore implements ISessionHubService {
 	/** 실제로 넘길 모델·생각 깊이. Codex 는 이 계정에서 쓸 수 있는 모델로 맞춘다. */
 	private agentChoice(record: IStoredSession): { model?: string; effort?: string } {
 		const override = this.economy.enabled ? this.economy[record.kind] : undefined;
+		// 교차 배정 때 환산한 상한을 실행 시에도 지킨다. 긴축 설정은 더 낮출 때만 적용한다.
+		if (override && record.helperOf && this.runtimes.get(record.helperOf)?.record.kind !== record.kind) {
+			const model = allowedHelperChoice(override.model, record.model, this.modelOrder(record.kind)) ?? record.model;
+			const effort = allowedHelperChoice(override.effort, record.effort, [...EFFORT_ORDER].reverse()) ?? record.effort;
+			if (record.kind === SessionKind.Claude) { return { model, effort }; }
+			const choice = resolveCodexChoice(this.codexModels.value, model, effort);
+			// 모델과 깊이를 각각 제한한 결과가 호환되지 않으면 검증된 원래 조합을 유지한다.
+			return choice.effort === effort ? choice : { model: record.model, effort: record.effort };
+		}
 		const model = override?.model ?? record.model;
 		const effort = override?.effort ?? record.effort;
 		if (record.kind === SessionKind.Codex) {
@@ -3972,6 +3984,65 @@ export class SessionHubCore implements ISessionHubService {
 		return { model: model ?? record.model, effort: effort ?? record.effort };
 	}
 
+	/** 대기열에서도 실행 직전에 설치·로그인·잔량과 자동 배정 설정을 다시 본다. */
+	private helperKind(parent: SessionKind, task: IHelperTask, notes: string[]): SessionKind | undefined {
+		const preference = this.usagePreference();
+		const eligible = this.providers.getAll().filter(provider =>
+			provider.installed && provider.loggedIn !== false && !this.usageRouting.excluded.includes(provider.kind));
+		const available = eligible.filter(provider =>
+			!this.cliUpdater.isReplacing(provider.kind) && remainingPercent(provider.limits?.windows) !== 0);
+		// 보호 기준 아래인 AI는 다른 선택지가 없을 때만 쓴다. 단순 잔량 차이보다 명시한 AI가 우선이다.
+		const preferred = available.filter(provider => !preference.avoid.includes(provider.kind));
+		const pool = preferred.length ? preferred : available;
+		const other = parent === SessionKind.Claude ? SessionKind.Codex : SessionKind.Claude;
+		for (const candidate of [task.kind, preference.prefer, parent, other]) {
+			const match = pool.find(provider => provider.kind === candidate);
+			if (match) {
+				if (task.kind && task.kind !== match.kind) {
+					notes.push(`"${task.title}"은 설정 또는 사용 가능 여부에 따라 ${match.label}에 맡깁니다.`);
+				}
+				return match.kind;
+			}
+		}
+		// CLI 교체 또는 해제 시각을 아는 한도만 자동으로 다시 시도한다.
+		if (eligible.some(provider => this.cliUpdater.isReplacing(provider.kind)
+			|| remainingPercent(provider.limits?.windows?.filter(window => !window.resetsAt)) !== 0)) {
+			return undefined;
+		}
+		throw new Error('배정 가능한 AI가 없습니다. 자동 배정 설정과 설치·로그인·남은 사용량을 확인하세요.');
+	}
+
+	private crossHelperChoice(requester: IRuntime, kind: SessionKind, task: IHelperTask, notes: string[]) {
+		const mine = this.effectiveChoice(requester);
+		const source = this.modelOrder(requester.record.kind);
+		const catalog = this.codexModels.value;
+		const target = kind === SessionKind.Codex && catalog
+			? codexModelChoices(catalog).filter(choice => !choice.disabled).map(choice => choice.id)
+			: this.modelOrder(kind);
+		// 서로 다른 계정 목록의 상대 순위로 상한을 환산한다. 모르는 모델은 가장 낮은 등급으로 본다.
+		const index = mine.model ? source.indexOf(mine.model) : -1;
+		const rank = index < 0 || source.length < 2 ? 1 : index / (source.length - 1);
+		const ceiling = target[Math.ceil(rank * (target.length - 1))];
+		const wanted = kind === SessionKind.Claude ? claudeModelFamily(task.model)
+			: target.find(id => id.toLowerCase() === task.model?.toLowerCase());
+		const model = allowedHelperChoice(wanted, ceiling, target) ?? ceiling;
+		const supported = kind === SessionKind.Codex ? this.codexModels.value?.models.find(item => item.id === model)?.efforts : undefined;
+		const levels = supported?.length ? supported : this.effortOrder(kind);
+		const order = [...EFFORT_ORDER].reverse();
+		const cap = mine.effort && order.includes(mine.effort) ? mine.effort : 'medium';
+		const requested = allowedHelperChoice(task.effort, cap, order) ?? cap;
+		const effort = order.find(level => levels.includes(level) && allowedHelperChoice(level, requested, order));
+		if (!effort) { throw new Error('부모 세션의 생각 깊이 이하로 실행할 수 있는 모델 설정이 없습니다.'); }
+		if ((task.model && (!wanted || model !== wanted)) || (task.effort && effort !== task.effort)) {
+			notes.push(`"${task.title}"의 요청 설정을 ${KIND_LABELS[kind]} 지원 범위와 부모 세션 상한에 맞췄습니다.`);
+		}
+		const mode = requester.record.permissionMode;
+		const permissionMode = kind === SessionKind.Claude
+			? mode === 'read-only' ? 'plan' : mode === 'full-access' ? 'bypassPermissions' : 'manual'
+			: mode === 'plan' || mode === 'manual' ? 'read-only' : mode === 'bypassPermissions' ? 'full-access' : 'ask';
+		return { model, effort, permissionMode };
+	}
+
 	/** 도우미 권한은 같게, 모델·생각 깊이는 이 세션 이하로 제한한다. */
 	private helperRules(runtime: IRuntime): string[] {
 		const mine = this.effectiveChoice(runtime);
@@ -3980,9 +4051,10 @@ export class SessionHubCore implements ISessionHubService {
 		return [
 			`도우미 수는 정해져 있지 않습니다. 서로 기다리지 않고 따로 끝낼 수 있는 조각으로, 전체가 가장 빨리 끝나는 수만큼 나눠 요청하세요 (한 번에 ${MAX_HELPERS_PER_REQUEST}개까지). 너무 잘게 나누면 맡기고 합치는 품이 더 듭니다.`,
 			`앙상블은 떠 있는 모든 에이전트가 함께 지금 PC 에서 쓸 수 있는 CPU·메모리(다른 프로그램이 쓰고 남은 것)의 ${Math.round(RESOURCE_CEILING * 100)}% 까지 쓰도록, 지금 잰 자원 상태로 그 안에서 바로 띄우고 나머지는 자원이 나는 대로 차례로 띄웁니다.`,
-			'도우미는 같은 폴더에 전용 세션으로 새로 만듭니다. 권한은 이 세션과 같습니다. 결과와 기록을 넘긴 뒤 정리됩니다.',
-			`일마다 model·effort 로 도우미의 모델·생각 깊이를 일에 맞게 고를 수 있습니다 (생략하면 이 세션과 같음). 이 세션(${mine.model ?? '기본 모델'} · 생각 ${mine.effort ?? '기본'})보다 높게 고르면 이 세션과 같게 맞춥니다.`,
-			models.length ? `모델은 높은 것부터 ${models.join(', ')}, 생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.` : `생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.`,
+			'도우미는 같은 폴더에 전용 세션으로 새로 만듭니다. 다른 AI에는 해당 AI의 권한 체계를 적용합니다. 결과와 기록을 넘긴 뒤 정리됩니다.',
+			'일마다 kind로 claude 또는 codex를 지정할 수 있습니다. 자동 배정에서 제외되거나 사용할 수 없는 AI는 피합니다. 생략하면 사용량 설정을 따르고 우선순위가 같으면 이 세션의 AI를 씁니다.',
+			`같은 AI에서는 일마다 model·effort 로 도우미의 모델·생각 깊이를 일에 맞게 고를 수 있습니다 (생략하면 이 세션과 같음). 이 세션(${mine.model ?? '기본 모델'} · 생각 ${mine.effort ?? '기본'})보다 높게 고르면 이 세션과 같게 맞춥니다.`,
+			models.length ? `이 AI의 모델은 높은 것부터 ${models.join(', ')}, 생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.` : `생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.`,
 		];
 	}
 
@@ -4014,6 +4086,7 @@ export class SessionHubCore implements ISessionHubService {
 		let budget = sample ? this.helperBudget(sample) : 0;
 		const started: IStartedHelper[] = [];
 		const queued: IHelperTask[] = [];
+		let waitingForProvider = false;
 		for (const task of tasks) {
 			if (budget < 1 || queued.length) {
 				queued.push(task);
@@ -4021,7 +4094,13 @@ export class SessionHubCore implements ISessionHubService {
 			}
 			budget--;
 			try {
-				started.push(await this.startHelper(requester, task, failures));
+				const helper = await this.startHelper(requester, task, failures);
+				if (helper) {
+					started.push(helper);
+				} else {
+					waitingForProvider = true;
+					queued.push(task);
+				}
 			} catch (error) {
 				failures.push(`${task.title}: ${(error as Error).message}`);
 			}
@@ -4035,19 +4114,26 @@ export class SessionHubCore implements ISessionHubService {
 		const helpers = started.map(helper => ({ id: helper.runtime.record.id, name: helper.runtime.record.name, title: helper.title, detail: helper.detail }));
 		const usage = sample ? resourceLine(sample) : undefined;
 		if (this.bus?.connected) {
-			const grant = { key: helperRequestKey(request.tasks), at: Date.now(), helpers, queued: queued.map(task => task.title), usage, note: failures.join(' ') || undefined };
-			this.bus.request('update', { sessionId: record.id, meta: { helperGrant: grant } }).catch(error => this.options.log(`도우미 응답 실패: ${error}`));
+			// 기존 서버용 key는 유지하고 새 서버는 요청 내용과 응답 ID를 함께 확인한다.
+			const fingerprint = createHash('sha256').update(JSON.stringify(request.tasks.map(t =>
+				[t.title, t.kind, t.instruction, t.model, t.effort]))).digest('hex');
+			const grant = { key: helperRequestKey(request.tasks), id: randomUUID(), fingerprint, waitingForProvider, at: Date.now(), helpers, queued: queued.map(task => task.title), usage, note: failures.join(' ') || undefined };
+			// 연속 요청의 응답이 덮이지 않도록 MCP 대기 시간 동안 함께 게시한다.
+			requester.helperReplies = [...(requester.helperReplies ?? []).filter(item => item.at >= grant.at - 60000), grant].slice(-64);
+			this.bus.request('update', { sessionId: record.id, meta: { helperGrant: grant, helperReplies: requester.helperReplies } }).catch(error => this.options.log(`도우미 응답 실패: ${error}`));
 		}
 		if (started.length) {
 			await this.notice(requester, 'info', `도우미 세션 ${started.length}개를 받았습니다: ${started.map(helper => `${helper.runtime.record.name} (${helper.detail})`).join(', ')}`);
 		}
 		if (queued.length) {
-			await this.notice(requester, 'info', `지금 PC 자원(${usage})으로는 앙상블의 에이전트들이 쓸 수 있는 자원의 ${Math.round(RESOURCE_CEILING * 100)}% 를 넘게 되어 ${queued.length}개는 줄 세웠습니다. 자원이 나는 대로 차례로 도우미를 띄워 맡깁니다: ${queued.map(task => task.title).join(', ')}`);
+			await this.notice(requester, 'info', waitingForProvider
+				? `사용량이 회복되거나 CLI 업데이트가 끝나면 도우미 ${queued.length}개를 다시 배정합니다.`
+				: `지금 PC 자원(${usage})으로는 앙상블의 에이전트들이 쓸 수 있는 자원의 ${Math.round(RESOURCE_CEILING * 100)}% 를 넘게 되어 ${queued.length}개는 줄 세웠습니다. 자원이 나는 대로 차례로 도우미를 띄워 맡깁니다: ${queued.map(task => task.title).join(', ')}`);
 		}
 		if (started.length || queued.length) {
 			const parts = [
 				started.length ? `도우미 ${started.length}개 발급: ${started.map(helper => helper.runtime.record.name).join(', ')}` : undefined,
-				queued.length ? `${queued.length}개는 자원을 기다림: ${queued.map(task => task.title).join(', ')}` : undefined,
+				queued.length ? `${queued.length}개는 ${waitingForProvider ? '사용량 회복 또는 CLI 업데이트를 기다림' : '자원을 기다림'}: ${queued.map(task => task.title).join(', ')}` : undefined,
 			].filter(Boolean).join(' · ');
 			this.addReport({
 				kind: 'system', sessionId: record.id, sessionName: record.name,
@@ -4066,12 +4152,16 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 전용 세션을 만들고 첫 지시는 deliverHelper에서 보낸다. */
-	private async startHelper(requester: IRuntime, task: IHelperTask, notes: string[]): Promise<IStartedHelper> {
+	private async startHelper(requester: IRuntime, task: IHelperTask, notes: string[]): Promise<IStartedHelper | undefined> {
 		const record = requester.record;
-		// 권한은 맡긴 세션과 같게. 모델·생각 깊이는 맡긴 세션이 고른 것을 쓰되 맡긴 세션보다 높게는 쓰지 않는다.
-		const choice = this.helperChoice(requester, task, notes);
+		const kind = this.helperKind(record.kind, task, notes);
+		if (!kind) { return undefined; }
+		if (kind !== record.kind) { await this.codexModels.ensure(); }
+		const choice = kind === record.kind
+			? { ...this.helperChoice(requester, task, notes), permissionMode: record.permissionMode }
+			: this.crossHelperChoice(requester, kind, task, notes);
 		const helper = await this.createOwned(
-			{ kind: record.kind, cwd: record.cwd, groupId: record.groupId, model: choice.model, effort: choice.effort, permissionMode: record.permissionMode, issueKey: record.issueKey },
+			{ kind, cwd: record.cwd, groupId: record.groupId, ...choice, issueKey: record.issueKey },
 			{ rememberFolder: false, origin: 'helper', helperOf: record.id, helperTask: task.title },
 		);
 		helper.helperStartedAt = Date.now();
@@ -4085,7 +4175,7 @@ export class SessionHubCore implements ISessionHubService {
 		return {
 			runtime: helper,
 			title: task.title,
-			detail: ['새 세션', choice.model ?? '기본 모델', `생각 ${choice.effort ?? '기본'}`].join(' · '),
+			detail: ['새 세션', KIND_LABELS[kind], choice.model ?? '기본 모델', `생각 ${choice.effort ?? '기본'}`].join(' · '),
 			text: [
 				`[도우미 작업] "${record.name}" 세션이 일을 나눠 맡겼습니다.`,
 				`맡은 일: ${task.title}`,
@@ -4257,9 +4347,13 @@ export class SessionHubCore implements ISessionHubService {
 					const notes: string[] = [];
 					try {
 						const helper = await this.startHelper(requester, task, notes);
+						if (!helper) {
+							budget++;
+							break;
+						}
 						queue.shift();
 						count++;
-						await this.notice(requester, 'info', `PC 자원(${resourceLine(sample)})이 나서 기다리던 도우미를 띄웠습니다: ${helper.runtime.record.name} (${helper.detail})${notes.length ? ` ${notes.join(' ')}` : ''}`);
+						await this.notice(requester, 'info', `기다리던 도우미를 띄웠습니다: ${helper.runtime.record.name} (${helper.detail})${notes.length ? ` ${notes.join(' ')}` : ''}`);
 						await this.deliverHelper(requester, helper);
 					} catch (error) {
 						if (queue[0] === task) {

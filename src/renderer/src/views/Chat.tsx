@@ -23,6 +23,7 @@ import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
 import { useNow, useSession, useSessions } from '../lib/hooks';
 import { effortsFor, sessionModelChoices } from '../lib/models';
 import { navigate, openChat } from '../lib/nav';
+import { groupLabels, sessionSections, sortLabels } from '../lib/sessionListSort';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, chatHistoryLifetime, loadHistory, useStore } from '../lib/store';
 import { isHelperSession, renameSession, sessionMenu } from './AgentCard';
@@ -53,16 +54,32 @@ function SessionRow({ session, active }: { session: ISessionHubSession; active: 
 	);
 }
 
+function useListChoice<T extends string>(key: string, labels: Record<T, string>, fallback: T, label: string) {
+	const [choice, setChoice] = useState<T>(() => {
+		const saved = localStorage.getItem(key);
+		return saved && Object.hasOwn(labels, saved) ? saved as T : fallback;
+	});
+	const select = (
+		<select aria-label={label} title={label} value={choice} onChange={event => {
+			const value = event.target.value as T;
+			setChoice(value);
+			localStorage.setItem(key, value);
+		}} className="h-7 min-w-0 rounded-md border border-line bg-panel px-1 text-[11.5px] text-muted hover:text-fg focus-visible:outline-accent">
+			{(Object.keys(labels) as T[]).map(value => <option key={value} value={value}>{labels[value]}</option>)}
+		</select>
+	);
+	return [choice, select] as const;
+}
+
 function SessionList({ activeId }: { activeId: string | undefined }) {
 	const sessions = useSessions();
 	const groups = useStore(state => state.snapshot?.groups);
 	const [query, setQuery] = useState('');
-	const filtered = sessions.filter(session => !query || `${session.name} ${session.cwd} ${session.issueKey ?? ''}`.toLowerCase().includes(query.toLowerCase()));
-	const sorted = filtered.toSorted((a, b) => b.lastActivityAt - a.lastActivityAt);
-	const sections = [
-		...(groups ?? []).toSorted((a, b) => a.order - b.order).map(group => ({ id: group.id, name: group.name, items: sorted.filter(session => session.groupId === group.id) })),
-		{ id: '', name: (groups?.length ?? 0) ? '그룹 없음' : '', items: sorted.filter(session => !session.groupId || !groups?.some(group => group.id === session.groupId)) },
-	].filter(section => section.items.length);
+	const tasks = useStore(state => state.tasks);
+	const [sort, sortSelect] = useListChoice('chat.sessionSort', sortLabels, 'recent', '세션 정렬');
+	const [grouping, groupSelect] = useListChoice('chat.sessionGrouping', groupLabels, 'kind', '세션 묶기');
+	const sections = useMemo(() => sessionSections(sessions, groups ?? [], tasks, sort, grouping, query),
+		[sessions, groups, tasks, sort, grouping, query]);
 
 	return (
 		<div className="flex w-64 shrink-0 flex-col border-r border-line bg-bg">
@@ -76,10 +93,14 @@ function SessionList({ activeId }: { activeId: string | undefined }) {
 					<input value={query} onChange={event => setQuery(event.target.value)} placeholder="세션 찾기" className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-faint" />
 				</div>
 			</div>
+			<div className="grid grid-cols-[1.2fr_1fr] gap-1.5 px-2 pb-1">
+				{sortSelect}
+				{groupSelect}
+			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
 				{sections.map(section => (
 					<div key={section.id || 'loose'} className="mb-2">
-						{section.name && <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">{section.name}</div>}
+						{section.name && <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold tracking-wide text-faint">{section.name} · {section.items.length}</div>}
 						{section.items.map(session => <SessionRow key={session.id} session={session} active={session.id === activeId} />)}
 					</div>
 				))}

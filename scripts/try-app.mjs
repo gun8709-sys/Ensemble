@@ -79,6 +79,7 @@ function build() {
 	}
 	fs.mkdirSync(path.join(appDir, 'scripts'), { recursive: true });
 	fs.copyFileSync(path.join(repoRoot, 'scripts', 'task-event.mjs'), path.join(appDir, 'scripts', 'task-event.mjs'));
+	fs.cpSync(path.join(repoRoot, 'scripts', 'session-chat'), path.join(appDir, 'scripts', 'session-chat'), { recursive: true });
 }
 
 function launch() {

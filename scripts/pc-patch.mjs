@@ -7,7 +7,7 @@
 //
 // 패치용 빌드는 .build/pc-out 에 한다. 저장소의 out/ 은 건드리지 않는다 (시험 실행이 쓰고, 돌고 있는 앙상블과 섞이지 않게).
 //
-// 패치에 드는 것: out/ (창·엔진·화면), resources/ensemble-mobile (휴대폰 화면), scripts/task-event.mjs.
+// 패치에 드는 것: out/ (창·엔진·화면), resources/ensemble-mobile (휴대폰 화면), scripts/task-event.mjs 및 세션 채팅 서버.
 // Electron 이나 node_modules 처럼 재설치가 필요한 변경에는 --bump reinstall을 쓴다. 0.x의 최소 설치 버전은 0.0.0으로 고정한다.
 // 그보다 낮은 설치에서는 이 패치를 쓰지 않는다.
 //
@@ -36,6 +36,9 @@ const PARTS = [
 	{ dir: 'out', deep: true },
 	{ dir: 'resources/ensemble-mobile', deep: false },
 	{ file: 'scripts/task-event.mjs' },
+	{ file: 'scripts/session-chat/server.mjs' },
+	{ file: 'scripts/session-chat/transport.mjs' },
+	{ file: 'scripts/session-chat/bus-daemon.mjs' },
 ];
 
 function walk(root, relative, deep, out) {
