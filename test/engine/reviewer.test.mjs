@@ -227,8 +227,29 @@ describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-c
 			await external.request('send', { from: 'ext-1', to, text: '전체 전달 확인', meta: { broadcast: true } });
 		}
 		await until(() => ids.every(id => hub.agentFor(id)?.sent.some(item => item.text.includes('전체 전달 확인'))), '두 세션 모두 전체 메시지 수신');
+		for (const id of ids) {
+			assert.equal(hub.agentFor(id).sent.filter(item => item.text.includes('전체 전달 확인')).length, 1);
+		}
 	});
 
+	test('전체 공지를 받아도 진행 중인 일과 답장 대기를 유지한다', async () => {
+		const worker = await hub.core.createSession({ kind: 'claude', name: '회신 대기' });
+		await hub.core.sendMessage(worker.id, '검토를 받고 알려 줘', []);
+		const agent = hub.agentFor(worker.id);
+		agent.emit({ type: 'tool-start', id: 'q', name: 'mcp__session-chat__session_send', title: '요청', rawInput: { to: 'peer', message: '검토 요청' } });
+		agent.emit({ type: 'tool-end', id: 'q', output: '전달', error: false });
+		await agent.reply('회신 대기 중');
+		await untilSettled(hub.core, worker.id);
+		const record = hub.core.runtimes.get(worker.id).record;
+		const waiting = record.awaitingPeerAt;
+		const instruction = record.work?.instruction;
+		assert.ok(waiting);
+		await waitForRegistration(worker.id);
+		await external.request('send', { from: 'ext-1', to: worker.id, text: '전체 안내', meta: { broadcast: true } });
+		await until(() => agent.sent.some(item => item.text.includes('전체 안내')), '전체 공지 수신');
+		assert.equal(record.awaitingPeerAt, waiting);
+		assert.equal(record.work?.instruction, instruction);
+	});
 	test('지정하면 쉬는 앙상블 세션도 깨어나 공지를 받고, 풀면 내림 공지를 받는다', async () => {
 		const sleeper = await hub.core.createSession({ kind: 'claude', name: '쉬는 세션' });
 		const reviewer = await hub.core.createSession({ kind: 'claude', name: '버스 리뷰어' });
@@ -250,6 +271,8 @@ describe('리뷰어 공지 (세션 버스)', { skip: hasBus ? false : 'session-c
 
 		const agent = await until(() => hub.agentFor(sleeper.id), '공지로 쉬는 세션 기동');
 		await until(() => agent.sent.some(item => item.text.includes(inbox[0].text)), '쉬던 세션이 지정 공지 전문을 받음');
+		assert.equal(agent.options.env.SESSION_CHAT_NOTICE_KEY, notices[0].id + '/' + notices[0].version);
+		assert.equal(agent.sent.filter(item => item.text.includes(inbox[0].text)).length, 1);
 
 		// 이름을 바꾸면 새 이름으로 공지가 바뀐다
 		await external.request('inbox', { sessionId: 'ext-1' });

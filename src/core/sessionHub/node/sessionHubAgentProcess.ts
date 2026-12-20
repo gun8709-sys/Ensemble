@@ -37,7 +37,7 @@ export interface IAgentProcess {
 	readonly alive: boolean;
 	readonly pid: number | undefined;
 	/** 사용자 메시지를 보내 한 차례 작업을 시작한다. */
-	send(text: string, attachments: readonly ISessionAttachment[]): void;
+	send(text: string, attachments: readonly ISessionAttachment[], noticeKey?: string): void;
 	interrupt(): void;
 	/** 한 차례를 돌고 있는지 (차례마다 프로세스가 뜨는 에이전트만 알린다). false 인데 세션이 '작업 중' 이면 차례 끝을 놓친 것이다. */
 	readonly inTurn?: boolean;
@@ -457,6 +457,7 @@ class ClaudeAgentProcess implements IAgentProcess {
 				SESSION_CHAT_SESSION_ID: options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId,
 				SESSION_CHAT_SESSION_NAME: options.name,
 				SESSION_CHAT_KIND: 'claude',
+				SESSION_CHAT_NOTICE_KEY: options.env['SESSION_CHAT_NOTICE_KEY'] ?? '',
 				SESSION_CHAT_STATE_DIR: options.env['SESSION_CHAT_STATE_DIR'] ?? '',
 				// 앙상블이 이름을 관리하는 세션이다. MCP 서버가 시작할 때 받은 이름으로 버스의 이름을 덮어쓰지 않는다.
 				SESSION_CHAT_OWNED: '1',
@@ -888,13 +889,13 @@ export class CodexAgentProcess implements IAgentProcess {
 		return !this.turnEnded;
 	}
 
-	send(text: string, attachments: readonly ISessionAttachment[]): void {
+	send(text: string, attachments: readonly ISessionAttachment[], noticeKey?: string): void {
 		const turn = ++this.turn;
 		this.turnStartedAt = Date.now();
 		this.turnEnded = false;
 		this.lastError = undefined;
 		this.stderrTail = '';
-		void this.run(turn, text, attachments);
+		void this.run(turn, text, attachments, noticeKey);
 	}
 
 	/**
@@ -921,7 +922,7 @@ export class CodexAgentProcess implements IAgentProcess {
 		});
 	}
 
-	private async run(turn: number, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
+	private async run(turn: number, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string): Promise<void> {
 		const options = this.options;
 		await this.previousClosed();
 		if (turn !== this.turn || this.turnEnded || this.teardown.done) {
@@ -950,6 +951,7 @@ export class CodexAgentProcess implements IAgentProcess {
 				`SESSION_CHAT_SESSION_ID=${tomlString(options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId)}`,
 				`SESSION_CHAT_SESSION_NAME=${tomlString(options.name)}`,
 				`SESSION_CHAT_KIND='codex'`,
+				`SESSION_CHAT_NOTICE_KEY=${tomlString(noticeKey ?? '')}`,
 				`SESSION_CHAT_STATE_DIR=${tomlString(options.env['SESSION_CHAT_STATE_DIR'] ?? '')}`,
 				`SESSION_CHAT_OWNED='1'`,
 			];

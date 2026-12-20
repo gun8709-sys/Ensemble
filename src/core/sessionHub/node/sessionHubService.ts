@@ -112,6 +112,7 @@ interface IStoredSession {
 interface IQueuedMessage {
 	readonly helperId?: string;
 	readonly text: string;
+	readonly noticeKey?: string;
 	readonly attachments: readonly ISessionAttachment[];
 }
 
@@ -713,7 +714,7 @@ export class SessionHubCore implements ISessionHubService {
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
-				queued: runtime.queued.length ? runtime.queued.map(item => ({ helperId: item.helperId, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
+				queued: runtime.queued.length ? runtime.queued.map(item => ({ helperId: item.helperId, noticeKey: item.noticeKey, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
@@ -1890,7 +1891,7 @@ export class SessionHubCore implements ISessionHubService {
 		return { model, effort };
 	}
 
-	private ensureProcess(runtime: IRuntime): IAgentProcess {
+	private ensureProcess(runtime: IRuntime, noticeKey?: string): IAgentProcess {
 		const record = runtime.record;
 		const choice = this.agentChoice(record);
 		const choiceKey = `${choice.model ?? ''}|${choice.effort ?? ''}`;
@@ -1916,6 +1917,7 @@ export class SessionHubCore implements ISessionHubService {
 			SESSION_CHAT_SESSION_ID: record.id,
 			SESSION_CHAT_SESSION_NAME: record.name,
 			SESSION_CHAT_STATE_DIR: this.options.busStateDir,
+			SESSION_CHAT_NOTICE_KEY: noticeKey ?? '',
 			ENSEMBLE_SESSION_ID: record.id,
 			ENSEMBLE_TASK_DIR: this.options.taskDir,
 		};
@@ -2396,7 +2398,7 @@ export class SessionHubCore implements ISessionHubService {
 				runtime.record.sendingHelperId = first.helperId;
 				this.setState(runtime, 'busy');
 				this.touch(runtime, '도우미 결과 전달');
-				process.send(this.turnText(runtime, first.text), first.attachments);
+				process.send(this.turnText(runtime, first.text), first.attachments, first.noticeKey);
 			} catch (error) {
 				runtime.record.sendingHelperId = undefined;
 				if (runtime.record.openTurn) { this.setState(runtime, 'idle'); }
@@ -2544,7 +2546,7 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 에이전트에게 메시지를 넘긴다. 쉬고 있으면 깨우고, Codex 가 작업 중이면 줄을 세운다. */
-	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
+	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string): Promise<void> {
 		// 그 AI 의 CLI 파일을 바꾸는 중이면 끝난 뒤 띄운다 (바뀌는 중인 파일을 띄우지 않게). 기다리는 동안 대화에 알린다.
 		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
 			this.touch(runtime, 'CLI 업데이트가 끝나면 넘깁니다');
@@ -2553,14 +2555,14 @@ export class SessionHubCore implements ISessionHubService {
 		}
 		this.assertAvailable(runtime.record.issueKey);
 		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
-			runtime.queued.push({ text, attachments });
+			runtime.queued.push({ text, attachments, noticeKey });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
 			return;
 		}
-		const process = this.ensureProcess(runtime);
+		const process = this.ensureProcess(runtime, noticeKey);
 		this.setState(runtime, 'busy');
 		this.touch(runtime, '요청 전달');
-		process.send(this.turnText(runtime, text), attachments);
+		process.send(this.turnText(runtime, text), attachments, noticeKey);
 	}
 
 	async sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
@@ -2776,7 +2778,7 @@ export class SessionHubCore implements ISessionHubService {
 	 * 다른 세션이 보낸 글을 받는다. keepWork: 지금 하는 일을 새 지시로 바꾸지 않는다 (도우미 결과).
 	 * raw: 글을 그대로 넘긴다 (세션 메시지 머리말을 붙이지 않는다).
 	 */
-	private async receiveFromSession(to: IRuntime, from: { id: string; name: string }, text: string, options: { readonly keepWork?: boolean; readonly raw?: boolean; readonly journal?: boolean; readonly keepAwaiting?: boolean } = {}): Promise<void> {
+	private async receiveFromSession(to: IRuntime, from: { id: string; name: string }, text: string, options: { readonly keepWork?: boolean; readonly raw?: boolean; readonly journal?: boolean; readonly keepAwaiting?: boolean; readonly noticeKey?: string } = {}): Promise<void> {
 		await to.taskQueue;
 		this.assertAvailable(to.record.issueKey);
 		if (!options.keepWork) { await this.leaveFinishedWork(to, text); }
@@ -2798,7 +2800,7 @@ export class SessionHubCore implements ISessionHubService {
 			});
 		}
 		const wrapped = options.raw ? text : `[세션 메시지] 보낸 세션: ${from.name} (ID ${from.id})\n\n${text}\n\n(답하려면 session_send 도구로 to="${from.id}" 에 보내세요.)`;
-		await this.deliver(to, wrapped, []).catch(error => this.notice(to, 'error', (error as Error).message));
+		await this.deliver(to, wrapped, [], options.noticeKey).catch(error => this.notice(to, 'error', (error as Error).message));
 		this.changed();
 	}
 
@@ -3021,7 +3023,9 @@ export class SessionHubCore implements ISessionHubService {
 			const text = notice
 				? `[세션 버스 공지 — 답장하지 않아도 됩니다] 사용자가 정한 규칙입니다. 앞으로 따르고, 하던 일이 있으면 그대로 이어서 하세요.\n\n${message.text}`
 				: `[전체 공지 — ${from.name}] 답장하지 않아도 됩니다. 하던 일이 있으면 그대로 이어서 하세요.\n\n${message.text}`;
-			this.receiveFromSession(runtime, from, text, { keepWork: true, raw: true, journal: false, keepAwaiting: true })
+			const noticeKey = notice && typeof message.meta?.['version'] === 'string'
+				? message.meta['notice'] + '/' + message.meta['version'] : undefined;
+			this.receiveFromSession(runtime, from, text, { keepWork: true, raw: true, journal: false, keepAwaiting: true, noticeKey })
 				.catch(error => this.options.log(`버스 공지 처리 실패: ${error}`));
 			return;
 		}
