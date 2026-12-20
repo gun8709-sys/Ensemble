@@ -143,7 +143,7 @@ export function verifyManifest(mobileJson, publicKeyBase64) {
  * 화면 패치 묶음을 만든다. 돌려주는 files 는 NAS 의 updates/mobile 에 올릴 파일 (mobile.json 은 마지막에 올린다).
  * shell: 함께 올릴 앱(APK) { bytes, version, versionCode } — 앱 자체를 바꿔야 할 때만.
  */
-export function buildPatch({ webRoot, privateKeyPem, seq = Date.now(), minShell = 20000, shell }) {
+export function buildPatch({ webRoot, privateKeyPem, seq = Date.now(), minShell = 20000, shell, existingShell }) {
 	const info = webInfo(webRoot);
 	const bytes = zip(info.files);
 	const patchName = `patch-${info.ui}-${info.hash.slice(0, 12)}.zip`;
@@ -163,6 +163,9 @@ export function buildPatch({ webRoot, privateKeyPem, seq = Date.now(), minShell 
 		const shellName = 'Ensemble.apk';
 		manifest.files.shell = { name: shellName, size: shell.bytes.length, sha256: sha256(shell.bytes), version: shell.version, versionCode: shell.versionCode };
 		files.push({ name: shellName, bytes: shell.bytes });
+	} else if (existingShell) {
+		// 화면만 교체해도 앱이 같은 서명 정보에서 APK를 계속 찾을 수 있어야 한다.
+		manifest.files.shell = existingShell;
 	}
 	const mobileJson = signManifest(manifest, privateKeyPem);
 	return { manifest, mobileJson, files };

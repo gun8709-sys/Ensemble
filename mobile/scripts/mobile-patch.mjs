@@ -45,11 +45,31 @@ function option(name) {
 	return at > 0 ? process.argv[at + 1] : undefined;
 }
 
-function build(privateKeyPem) {
+export function readShell(file, expected = shellVersion()) {
+	const meta = JSON.parse(fs.readFileSync(`${file}.json`, 'utf8'));
+	const bytes = fs.readFileSync(file);
+	if (!bytes.length || meta.version !== expected.version || meta.versionCode !== expected.versionCode || meta.size !== bytes.length) {
+		throw new Error('APK와 빌드 버전 정보가 다릅니다. pnpm mobile:apk로 다시 빌드하세요.');
+	}
+	return { ...expected, bytes };
+}
+
+export function checkShell(previous, replacing, expected = shellVersion()) {
+	if (previous && (!Number.isSafeInteger(previous.versionCode) || previous.versionCode > expected.versionCode)) {
+		throw new Error('NAS 앱 버전을 확인하세요. 이전 버전으로 덮어쓸 수 없습니다.');
+	}
+	if (!replacing && (previous?.version !== expected.version || previous.versionCode !== expected.versionCode
+		|| previous.name !== 'Ensemble.apk' || !Number.isSafeInteger(previous.size) || previous.size <= 0 || !/^[a-f0-9]{64}$/.test(previous.sha256))) {
+		throw new Error('NAS의 APK 배포 정보가 없거나 현재 버전과 다릅니다. --shell .build/mobile/Ensemble.apk를 지정하세요.');
+	}
+}
+
+function build(privateKeyPem, existingShell) {
 	const shellFile = option('--shell');
-	const shell = shellFile ? { ...shellVersion(), bytes: fs.readFileSync(shellFile) } : undefined;
+	if (process.argv.includes('--shell') && !shellFile) throw new Error('--shell 뒤에 APK 경로를 지정하세요.');
+	const shell = shellFile ? readShell(shellFile) : undefined;
 	const minShell = Number(option('--min-shell') ?? 20000);
-	return buildPatch({ webRoot, privateKeyPem, minShell, shell });
+	return buildPatch({ webRoot, privateKeyPem, minShell, shell, existingShell });
 }
 
 function publish() {
@@ -58,15 +78,17 @@ function publish() {
 	const config = nasConfig();
 	const dir = `${config.updates}/mobile`;
 	const local = webInfo(webRoot);
-	let remote;
-	const current = ssh(config, `cat ${quote(`${dir}/mobile.json`)} 2>/dev/null || true`).trim();
-	if (current) {
-		try {
-			remote = verifyManifest(current, publicKey);
-		} catch (error) {
-			console.log(`NAS 의 지금 화면 패치를 확인하지 못했습니다(${error.message}). 새로 올립니다.`);
-		}
+	const info = quote(`${dir}/mobile.json`);
+	const current = ssh(config, `if [ -f ${info} ]; then cat ${info}; fi`);
+	const remote = current ? verifyManifest(current, publicKey) : undefined;
+	const previous = remote?.files?.shell;
+	checkShell(previous, !!option('--shell'));
+	const apk = quote(`${dir}/Ensemble.apk`);
+	function verifyApk(shell) {
+		const [size, hash] = ssh(config, `wc -c < ${apk} && sha256sum ${apk}`).trim().split(/\s+/);
+		if (Number(size) !== shell.size || hash !== shell.sha256) throw new Error('NAS APK 크기 또는 해시가 배포 정보와 다릅니다.');
 	}
+	if (!option('--shell')) verifyApk(previous);
 	if (remote && remote.hash === local.hash && !option('--shell')) {
 		console.log(`NAS 화면 패치가 이미 최신입니다 (화면 ${remote.ui}).`);
 		return;
@@ -74,18 +96,25 @@ function publish() {
 	if (remote && remote.ui >= local.ui && remote.hash !== local.hash) {
 		throw new Error(`화면이 바뀌었는데 화면 번호가 그대로입니다. resources/ensemble-mobile/version.json 의 ui 를 ${remote.ui + 1} 이상으로 올리세요.`);
 	}
-	const { manifest, mobileJson, files } = build(privateKeyPem);
+	const { manifest, mobileJson, files } = build(privateKeyPem, previous);
 	ssh(config, `mkdir -p ${quote(dir)} && [ ! -L ${quote(dir)} ] && chmod 700 ${quote(dir)}`);
+	const prefix = `${dir}/.upload-${crypto.randomUUID()}-`;
 	for (const file of files) {
-		upload(config, `${dir}/${file.name}`, file.bytes);
+		upload(config, prefix + file.name, file.bytes);
 		console.log(`올림: ${file.name} (${(file.bytes.length / 1024).toFixed(0)} KB)`);
 	}
-	upload(config, `${dir}/mobile.json`, Buffer.from(mobileJson));
+	upload(config, prefix + 'mobile.json', Buffer.from(mobileJson));
 	// 파일을 먼저 제자리에 두고, 정보 파일은 마지막에 바꾼다. 바로 전 패치 파일은 받던 휴대폰을 위해 남긴다.
 	const keep = new Set([...files.map(file => file.name), 'mobile.json', remote?.files?.patch?.name, remote?.files?.shell?.name].filter(Boolean));
-	const moves = [...files.map(file => file.name), 'mobile.json'].map(name => `mv -f ${quote(`${dir}/${name}.part`)} ${quote(`${dir}/${name}`)}`);
+	const moves = [...files.map(file => file.name), 'mobile.json'].map(name => `mv -f ${quote(prefix + name + '.part')} ${quote(`${dir}/${name}`)}`);
 	const prune = `for f in ${quote(dir)}/patch-*.zip ${quote(dir)}/Ensemble.apk ${quote(dir)}/Ensemble-Android-*.apk; do [ -e "$f" ] || continue; case "$(basename "$f")" in ${[...keep].map(quote).join('|')}) ;; *) rm -f "$f";; esac; done`;
-	ssh(config, `${moves.join(' && ')} && ${prune}`);
+	const unchanged = current ? `test "$(sha256sum ${info} | cut -d ' ' -f1)" = ${crypto.createHash('sha256').update(current).digest('hex')}` : `test ! -e ${info}`;
+	const lock = quote(`${dir}/.publish-lock`);
+	ssh(config, `mkdir ${lock} || exit 1; trap ${quote(`rmdir ${lock}`)} EXIT; ${unchanged} && ${moves.join(' && ')} && ${prune}`);
+	const published = verifyManifest(ssh(config, `cat ${info}`), publicKey);
+	if (published.seq !== manifest.seq || published.files.shell?.sha256 !== manifest.files.shell.sha256) throw new Error('게시된 APK 정보가 예상과 다릅니다.');
+	checkShell(published.files.shell, false);
+	verifyApk(published.files.shell);
 	console.log(`NAS 에 화면 패치를 올렸습니다: 화면 ${manifest.ui} · 약속 ${manifest.api}${manifest.files.shell ? ` · 앱 ${manifest.files.shell.version}` : ''}. 휴대폰 앱이 다음 연결 때 받습니다.`);
 }
 

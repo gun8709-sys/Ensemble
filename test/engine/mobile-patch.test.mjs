@@ -3,6 +3,7 @@
 // PC 가 알려 주는 화면 정보(/remote/hello), 앱 쪽 서명 확인·풀기(PatchFormat.java, JDK 가 있을 때)를 본다.
 
 import assert from 'node:assert/strict';
+import { checkShell, readShell } from '../../mobile/scripts/mobile-patch.mjs';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -37,6 +38,42 @@ async function sampleWeb(ui = 3) {
 }
 
 describe('화면 패치 묶음', () => {
+	test('화면을 연속으로 올려도 서명된 앱 정보를 유지하고 새 APK로 교체할 수 있다', async t => {
+		const web = await sampleWeb();
+		t.after(() => removeDir(web));
+		const expected = { version: '2.1.16', versionCode: 20116 };
+		const shell = { ...expected, bytes: Buffer.from('apk') };
+		const make = options => bundle.buildPatch({ webRoot: web, privateKeyPem, ...options });
+		const original = make({ shell }).manifest.files.shell;
+		let previous = original;
+		for (const ui of [4, 5]) {
+			await writeFile(join(web, 'version.json'), JSON.stringify({ api: 1, ui }));
+			checkShell(previous, false, expected);
+			const release = make({ existingShell: previous });
+			assert.equal(release.files.length, 1);
+			previous = bundle.verifyManifest(release.mobileJson, publicKey).files.shell;
+			assert.deepEqual(previous, original);
+		}
+		const updated = make({ existingShell: previous, shell: { ...shell, version: '2.1.17', versionCode: 20117 } });
+		assert.equal(bundle.verifyManifest(updated.mobileJson, publicKey).files.shell.versionCode, 20117);
+		assert.throws(() => checkShell(undefined, false, expected), /--shell/);
+		assert.throws(() => checkShell({ ...previous, sha256: '' }, false, expected), /--shell/);
+		assert.throws(() => checkShell(updated.manifest.files.shell, true, expected), /이전 버전/);
+	});
+
+	test('APK 옆의 빌드 정보가 파일 크기 및 배포 버전과 일치해야 한다', async t => {
+		const dir = await mkdtemp(join(tmpdir(), 'ensemble-apk-'));
+		t.after(() => removeDir(dir));
+		const file = join(dir, 'Ensemble.apk');
+		const expected = { version: '2.1.16', versionCode: 20116 };
+		await writeFile(file, 'apk');
+		assert.throws(() => readShell(file, expected), /ENOENT/);
+		await writeFile(file + '.json', JSON.stringify({ ...expected, size: 3 }));
+		assert.equal(readShell(file, expected).versionCode, 20116);
+		assert.throws(() => readShell(file, { ...expected, versionCode: 20117 }), /빌드 버전/);
+		await writeFile(file, 'different');
+		assert.throws(() => readShell(file, expected), /빌드 버전/);
+	});
 
 	test('화면 파일을 묶고 서명한다. 서명·내용이 바뀌면 받지 않는다', async () => {
 		const dir = await sampleWeb();
