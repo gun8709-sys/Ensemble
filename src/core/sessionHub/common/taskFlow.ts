@@ -80,6 +80,7 @@ export function taskProgress(events: readonly ITaskEvent[], status: TaskStatus):
 	}
 	const latest = new Map<string, number>();
 	for (const event of events) {
+		if (event.kind === 'feedback' && event.status === 'doing' && event.actor === 'user') { latest.clear(); }
 		if (typeof event.progress === 'number' && Number.isFinite(event.progress)) {
 			latest.set(event.sessionId ?? '', Math.max(0, Math.min(100, event.progress)));
 		}

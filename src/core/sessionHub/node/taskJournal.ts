@@ -140,12 +140,12 @@ function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides |
 	for (const event of events) {
 		if (event.status && VALID_STATUS.has(event.status)) {
 			// 검토 중에 늦게 도착한 작업 기록이 잠금을 풀지 못하게 한다.
-			if (status === 'review' && !(event.status === 'done' && event.kind === 'status' && event.actor === 'user')) { continue; }
+			if (status === 'review' && !(event.kind === 'feedback' && event.actor === 'user' && event.status === 'doing') && !(event.status === 'done' && event.kind === 'status' && event.actor === 'user')) { continue; }
 			status = event.status;
 			statusAt = event.ts;
 		}
 	}
-	if (status !== 'review' && override?.status && (override.statusAt ?? 0) >= statusAt) {
+	if (status !== 'review' && override?.status && (override.statusAt ?? 0) > statusAt) {
 		status = override.status;
 	}
 	return status;
@@ -356,6 +356,18 @@ export class TaskJournal {
 	/** 지운 일감인지. 읽기 전이면 false. */
 	isDeleted(issueKey: string): boolean {
 		return !!this.overrides?.[issueKey]?.deleted;
+	}
+
+	/** 수정 중에도 다른 일의 배정은 막고 질문과 도우미 결과만 받는다. */
+	fixingFeedback(key: string): boolean {
+		if (this.statusOf(key) !== 'doing' || !this.events) { return false; }
+		for (let i = this.events.length - 1; i >= 0; i--) {
+			const e = this.events[i];
+			if (e.issueKey !== key) { continue; }
+			if (e.kind === 'feedback' && e.actor === 'user' && e.status === 'doing') { return true; }
+			if (e.status === 'review' || e.status === 'done') { break; }
+		}
+		return false;
 	}
 
 	/**

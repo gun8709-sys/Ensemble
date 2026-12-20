@@ -1153,15 +1153,16 @@ export class SessionHubCore implements ISessionHubService {
 		const steps = work && (work.taskAt ?? -1) >= (work.instructionAt ?? 0) ? work.steps : undefined;
 		const progress = stepProgress(steps);
 		const helping = this.helpersWorking(record.id);
-		const finishing = progress === 100 && !record.helperOf && !helping;
+		const fixing = !!record.issueKey && this.journal.fixingFeedback(record.issueKey);
+		const finishing = (progress === 100 || (fixing && progress === undefined)) && !record.helperOf && !helping;
 		const title = oneLine(text, 60);
 		void this.recordTask(runtime, title, issueKey => [
 			{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: oneLine(text), progress, actor: 'agent', durationMs, evidence: reportId },
 		], false);
 		if (finishing) {
 			// 보고가 남은 뒤에 세어야 이 차례의 시간까지 들어간다.
-			void this.recordTask(runtime, title, async issueKey => isLocalTaskKey(issueKey) && this.journal.statusOf(issueKey) === 'doing'
-				? [{ ...this.taskEventBase(runtime, issueKey), kind: 'status', summary: '알린 단계를 모두 끝내고 보고함', status: 'review', progress: 100, actor: 'system', ...await this.taskTotals(issueKey) }]
+			void this.recordTask(runtime, title, async issueKey => (fixing || isLocalTaskKey(issueKey)) && this.journal.statusOf(issueKey) === 'doing'
+				? [{ ...this.taskEventBase(runtime, issueKey), kind: 'status', summary: fixing ? '피드백 수정 결과를 보고함' : '알린 단계를 모두 끝내고 보고함', status: 'review', progress: 100, actor: 'system', ...await this.taskTotals(issueKey) }]
 				: [], false);
 		}
 	}
@@ -2854,6 +2855,7 @@ export class SessionHubCore implements ISessionHubService {
 			if (fromSessionId !== undefined || !text.trim() || text.length > 20000) { throw new Error('검토 피드백을 확인하세요.'); }
 			await to.taskQueue;
 			const task = (await this.getTasks()).find(item => item.issueKey === reviewIssueKey);
+			if (this.journal.fixingFeedback(reviewIssueKey)) { throw new Error('피드백 수정 작업 중입니다.'); }
 			if (task?.status !== 'review') { throw new Error('검토 중인 일감이 아닙니다.'); }
 			if (to.record.kind === SessionKind.Codex) { await this.codexModels.ensure(); }
 			await this.loadEntries(to);
@@ -2862,7 +2864,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.journal.syncFromDisk();
 			const sessions = new Map(this.snapshot().sessions.map(session => [session.id, session]));
 			const owner = taskWorkSession(task.sessionIds, reviewIssueKey, sessions);
-			if (!owner?.working || owner.id !== toSessionId || !this.inReview(to) || to.record.reviewer || this.isHelper(to)) {
+			if (!owner?.working || owner.id !== toSessionId || this.journal.statusOf(reviewIssueKey) !== 'review' || to.record.reviewer || this.isHelper(to)) {
 				throw new Error('검토 중인 일감의 담당 세션을 다시 확인하세요.');
 			}
 			if (to.state === 'busy' || to.pendingPermissions.size || this.cliUpdater.isReplacing(to.record.kind)) {
@@ -2876,7 +2878,8 @@ export class SessionHubCore implements ISessionHubService {
 			to.record.limitStop = undefined;
 			to.record.turnFailed = undefined;
 			this.resolveTextQuestions(to, message);
-			this.appendTaskEvent({ issueKey: reviewIssueKey, kind: 'feedback', actor: 'user', summary: oneLine(message), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
+			this.newInstruction(to, message);
+			await this.journal.append({ issueKey: reviewIssueKey, kind: 'feedback', status: 'doing', progress: 0, actor: 'user', summary: oneLine(message), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
 			await this.addEntry(to, {
 				id: this.newEntryId(), ts: Date.now(), type: 'user', text: message,
 				attachments: prepared.length ? prepared.map(({ name, mimeType, path }) => ({ name, mimeType, path })) : undefined,
@@ -3212,13 +3215,13 @@ export class SessionHubCore implements ISessionHubService {
 
 	private inReview(runtime: IRuntime): boolean {
 		const key = runtime.record.issueKey;
-		return !!key && this.journal.statusOf(key) === 'review';
+		return !!key && (this.journal.statusOf(key) === 'review' || this.journal.fixingFeedback(key));
 	}
 
 	private assertAvailable(key: string | undefined): void {
 		if (!key) { return; }
 		this.journal.syncFromDisk();
-		if (this.journal.statusOf(key) === 'review') {
+		if (this.journal.statusOf(key) === 'review' || this.journal.fixingFeedback(key)) {
 			throw new Error(key + ' 일감은 검토 중입니다. 피드백은 일감 상세나 보고서 이미지·영상에서 보내고, 새 일은 완료 후 맡겨 주세요.');
 		}
 	}

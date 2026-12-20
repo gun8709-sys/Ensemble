@@ -37,7 +37,28 @@ describe('일감 완료까지 하기', () => {
 		return { session, agent, key };
 	}
 
-	test('검토 피드백 질문은 자유 답변과 선택지를 한 번씩 받고 검토를 유지한다', async () => {
+	test('검토 피드백마다 기존 진행률을 지우고 새 단계와 최종 보고로 검토에 복귀한다', async () => {
+		const { core } = hub;
+		const { session, agent, key } = await stalledTask('반복 수정', '표시 수정', 'codex');
+		await core.setTaskStatus(key, 'review');
+		for (const task of ['문구 수정', '색상 수정']) {
+			await core.sendBetweenSessions(undefined, session.id, task, key);
+			assert.equal((await taskOf(key)).progress, 0);
+			for (const status of ['active', 'done']) {
+				agent.emit({ type: 'tool-start', id: task + status, name: WORK_STATUS, title: '작업 알림',
+					rawInput: { task, steps: [{ text: '수정', status: 'done' }, { text: '검증', status }] } });
+				await core.runtimes.get(session.id).taskQueue;
+				assert.equal((await taskOf(key)).status, 'doing');
+				assert.equal((await taskOf(key)).progress, status === 'active' ? 50 : 95);
+			}
+			await agent.reply('수정 및 검증 완료');
+			await untilSettled(core, session.id);
+			assert.equal((await taskOf(key)).status, 'review');
+			assert.equal((await taskOf(key)).progress, 100);
+		}
+	});
+
+	test('검토 피드백 질문은 자유 답변과 선택지를 한 번씩 받고 수정 중 상태를 유지한다', async () => {
 		const { core } = hub;
 		const { session, agent, key } = await stalledTask('검토 질문', '업데이트 확인', 'codex');
 		await core.setTaskStatus(key, 'review');
@@ -56,7 +77,7 @@ describe('일감 완료까지 하기', () => {
 			await Promise.all([1, 2].map(() => core.answerQuestion(session.id, card.id, answer)));
 			assert.equal(agent.sent.length, count + 1);
 			assert.equal(agent.sent.at(-1).text, expected);
-			assert.equal((await taskOf(key)).status, 'review');
+			assert.equal((await taskOf(key)).status, 'doing');
 		}
 		await agent.reply('확인 완료');
 		await untilSettled(core, session.id);
@@ -80,6 +101,9 @@ describe('일감 완료까지 하기', () => {
 		await assert.rejects(core.sendBetweenSessions(session.id, session.id, '우회', key), /검토/);
 		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '다른 일감', 'AI-999'), /검토/);
 		await core.sendBetweenSessions(undefined, session.id, '여백 수정', key, [{ name: 'mark.png', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }]);
+		assert.equal((await taskOf(key)).status, 'doing');
+		assert.equal((await taskOf(key)).progress, 0);
+		await assert.rejects(core.setTaskStatus(key, 'done'), /검토/);
 		assert.equal(hub.agentFor(session.id).sent.at(-1).attachments[0].name, 'mark.png');
 		assert.equal((await core.getHistory(session.id)).filter(entry => entry.type === 'user').at(-1).attachments[0].name, 'mark.png');
 		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '[' + key + '] 검토 피드백: 여백 수정');
@@ -93,6 +117,7 @@ describe('일감 완료까지 하기', () => {
 		await assert.rejects(core.sendMessage(helper.id, '일반 지시', []), /검토/);
 		await parent.reply('도우미 확인 대기');
 		await untilSettled(core, session.id);
+		assert.equal((await taskOf(key)).status, 'doing');
 		await hub.agentFor(helper.id).reply('여백 확인 완료');
 		await until(() => parent.sent.at(-1).text.startsWith('[도우미 결과]'), '검토 중 결과 전달');
 		assert.match(parent.sent.at(-1).text, /여백 확인 완료/);
