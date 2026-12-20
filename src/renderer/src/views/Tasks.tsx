@@ -18,6 +18,7 @@ import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
 import { navigate, openChat } from '../lib/nav';
 import { attempt, toast, useStore } from '../lib/store';
+import { usePanelWidth } from '../components/usePanelWidth';
 import { ReportItem } from './Reports';
 
 const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
@@ -527,6 +528,7 @@ function TaskDetail({ task }: { task: ITask }) {
 }
 
 export function TasksView({ issueKey }: { issueKey: string | undefined }) {
+	const panel = usePanelWidth('task');
 	const tasks = useStore(state => state.tasks);
 	const task = tasks.find(item => item.issueKey === issueKey);
 	return (
@@ -538,7 +540,8 @@ export function TasksView({ issueKey }: { issueKey: string | undefined }) {
 			*/}
 			<AnimatePresence>
 				{task && (
-					<motion.aside key="detail" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={{ duration: 0.22, ease: EASE }} className="flex w-[clamp(420px,40%,720px)] shrink-0 flex-col border-l border-line bg-panel">
+					<motion.aside key="detail" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={{ duration: 0.22, ease: EASE }} style={{ width: panel.width }} className="relative flex shrink-0 flex-col border-l border-line bg-panel">
+						{panel.handle}
 						<TaskDetail key={task.issueKey} task={task} />
 					</motion.aside>
 				)}

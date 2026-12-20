@@ -19,6 +19,7 @@ import { attempt, toast, useStore } from '../lib/store';
 import { AgentCard, DELETE_HISTORY_OPTION, isHelperSession } from './AgentCard';
 import { openNewSession } from './NewSession';
 import { QuestionCard } from './Question';
+import { usePanelWidth } from '../components/usePanelWidth';
 import { ReportFeed } from './Reports';
 
 function canAssign(session: ISessionHubSession): boolean {
@@ -243,6 +244,7 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 }
 
 export function CommandCenter() {
+	const panel = usePanelWidth('reports');
 	const sessions = useSessions();
 	const groups = useStore(state => state.snapshot?.groups);
 	const ready = useStore(state => state.ready);
@@ -318,7 +320,8 @@ export function CommandCenter() {
 				</div>
 				<CommandBar selected={selected} clearSelection={() => setSelected([])} sessions={sessions} />
 			</div>
-			<motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.3, ease: EASE }} className="hidden w-[360px] shrink-0 flex-col border-l border-line bg-bg pt-3 xl:flex">
+			<motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.3, ease: EASE }} style={{ width: panel.width }} className="relative hidden shrink-0 flex-col border-l border-line bg-bg pt-3 xl:flex">
+			{panel.handle}
 				<div className="drag -mt-3 mb-1 flex h-12 items-center px-4 text-[13px] font-semibold">보고</div>
 				<ReportFeed dense />
 			</motion.aside>
