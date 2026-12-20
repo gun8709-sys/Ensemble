@@ -7,7 +7,7 @@ import type { IMobileAdbStatus, IMobileConnectStatus } from '@core/mobileConnect
 import type { IPcPatchNotes, IPcUpdateStatus } from '@core/pcUpdate';
 import type { CliUpdateMode } from '@core/cliUpdate';
 import { type ICliUpdateState, type IDispatchSettings, type IEconomySettings, type IProviderOptions, SessionKind } from '@core/sessionHub';
-import { NewSessionSettings, OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
+import { defaultNewSettings, NewSessionSettings, OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { effortsFor } from '../lib/models';
 import type { IStartupSettings } from '@shared/protocol';
 import { encodeQr } from '@core/qrCode';
@@ -295,14 +295,14 @@ function BulkChoices({ options }: { options: IProviderOptions }) {
 function AiSettings({ economy }: { economy: IEconomySettings }) {
 	const [providers, setProviders] = useState<Partial<Record<SessionKind, IProviderOptions | null>>>({});
 	const [saving, setSaving] = useState(false);
-	const load = (kind: SessionKind) => {
-		setProviders(prev => ({ ...prev, [kind]: undefined }));
-		void hub.getProviderOptions(kind).then(
+	const load = (kind: SessionKind, refresh = false) => {
+		if (!refresh) { setProviders(prev => ({ ...prev, [kind]: undefined })); }
+		return hub.getProviderOptions(kind).then(
 			options => setProviders(prev => ({ ...prev, [kind]: options })),
-			() => setProviders(prev => ({ ...prev, [kind]: null })),
+			() => { if (!refresh) { setProviders(prev => ({ ...prev, [kind]: null })); } },
 		);
 	};
-	useEffect(() => { AI_KINDS.forEach(load); }, []);
+	useEffect(() => { AI_KINDS.forEach(kind => load(kind)); }, []);
 	const save = async (next: IEconomySettings) => {
 		setSaving(true);
 		try {
@@ -319,6 +319,7 @@ function AiSettings({ economy }: { economy: IEconomySettings }) {
 		setSaving(true);
 		try {
 			await attempt(hub.setSessionDefaults(kind, settings), '새 세션 기본값을 저장하지 못했습니다');
+			if (settings) { await load(kind, true); }
 		} finally {
 			setSaving(false);
 		}
@@ -332,10 +333,7 @@ function AiSettings({ economy }: { economy: IEconomySettings }) {
 					<div className="flex items-center gap-2 text-bad">선택 항목을 불러오지 못했습니다<IconButton icon={RefreshCw} label="다시 불러오기" onClick={() => load(kind)} /></div>
 				) : mode === 'defaults' ? (
 					<fieldset disabled={saving} className="flex min-w-0 flex-1 flex-wrap gap-1 disabled:opacity-60">
-						<NewSessionSettings options={options} value={{
-							model: defaults?.[kind]?.model ?? '', effort: defaults?.[kind]?.effort ?? '',
-							permissionMode: defaults?.[kind]?.permissionMode ?? options.defaultPermissionMode,
-						}} onChange={({ model, effort, permissionMode }) => void saveDefaults(kind, { model: model || undefined, effort: effort || undefined, permissionMode })} />
+						<NewSessionSettings options={options} value={defaultNewSettings(options)} onChange={({ model, effort, permissionMode }) => void saveDefaults(kind, { model: model || undefined, effort: effort || undefined, permissionMode })} />
 					</fieldset>
 				) : mode === 'bulk' ? <BulkChoices options={options} /> : (
 					<fieldset disabled={saving} className="min-w-0 flex-1 disabled:opacity-60">
