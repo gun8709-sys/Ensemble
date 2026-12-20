@@ -13,6 +13,7 @@ import { PcPatchService } from './sessionHub/node/pcPatchService.js';
 import { createAgentProcess } from './sessionHub/node/sessionHubAgentProcess.js';
 import { resolveBusStateDir } from './sessionHub/node/sessionHubBusClient.js';
 import { SessionHubCore } from './sessionHub/node/sessionHubService.js';
+import { sessionStorageRoot } from './sessionHub/node/sessionStorage.js';
 import { resolveTaskDir } from './sessionHub/node/taskJournal.js';
 
 const userData = process.env['ENSEMBLE_USER_DATA'];
@@ -26,9 +27,10 @@ function log(message: string): void {
 	console.log(`[엔진] ${message}`);
 }
 
+const sessionRoot = sessionStorageRoot(userData, process.execPath, process.env, log);
 const hub = new SessionHubCore({
-	dataDir: join(userData, 'sessionHub'),
-	historyDir: join(userData, 'SessionHubHistory'),
+	dataDir: join(sessionRoot, 'sessionHub'),
+	historyDir: join(sessionRoot, 'SessionHubHistory'),
 	taskDir: resolveTaskDir(process.env, log),
 	hubRoot: process.env['ENSEMBLE_HUB_ROOT'] || dirname(appRoot),
 	taskEventScript: join(appRoot, 'scripts', 'task-event.mjs'),
@@ -45,9 +47,9 @@ const hub = new SessionHubCore({
 });
 
 const mobile: MobileConnectCore = new MobileConnectCore({
-	dataDir: join(userData, 'sessionHub', 'mobile'),
+	dataDir: join(sessionRoot, 'sessionHub', 'mobile'),
 	webRoot: join(appRoot, 'resources', 'ensemble-mobile'),
-	attachmentsDir: join(userData, 'sessionHub', 'attachments'),
+	attachmentsDir: join(sessionRoot, 'sessionHub', 'attachments'),
 	// 개발 PC 에서는 pnpm mobile:apk 가 만든 APK 를 휴대폰에 알린다(.build/pc 옆의 .build/mobile).
 	mobileApk: process.env['ENSEMBLE_MOBILE_APK'] || (process.env['ENSEMBLE_LOCAL_PATCH_DIR'] ? join(dirname(process.env['ENSEMBLE_LOCAL_PATCH_DIR']), 'mobile', 'Ensemble.apk') : undefined),
 	hub,
@@ -231,4 +233,4 @@ process.parentPort.on('message', event => {
 process.on('uncaughtException', error => log(`처리하지 못한 오류: ${error?.stack ?? error}`));
 process.on('unhandledRejection', error => log(`처리하지 못한 거부: ${error instanceof Error ? error.stack : error}`));
 
-log(`시작 (자료 ${userData})`);
+log(`시작 (자료 ${sessionRoot})`);

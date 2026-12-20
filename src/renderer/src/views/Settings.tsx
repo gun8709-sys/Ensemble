@@ -7,7 +7,7 @@ import type { IMobileAdbStatus, IMobileConnectStatus } from '@core/mobileConnect
 import type { IPcPatchNotes, IPcUpdateStatus } from '@core/pcUpdate';
 import type { CliUpdateMode } from '@core/cliUpdate';
 import { type ICliUpdateState, type IDispatchSettings, type IEconomySettings, type IProviderOptions, SessionKind } from '@core/sessionHub';
-import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
+import { NewSessionSettings, OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { effortsFor } from '../lib/models';
 import type { IStartupSettings } from '@shared/protocol';
 import { encodeQr } from '@core/qrCode';
@@ -227,7 +227,7 @@ function UsageRoutingSetting() {
 				);
 			})}
 			<div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
-				{!routing.enabled && !now.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 Claude 로 맡깁니다.'
+				{!routing.enabled && !now.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 기본 도구에 맡깁니다.'
 					: !routing.enabled ? `사용량 따라 고르기는 꺼져 있습니다. 지금: ${now.note}`
 					: now.note ? `지금: ${now.note}` : `지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다${usages.some(usage => usage.remaining !== undefined) ? ` (${usages.filter(usage => usage.remaining !== undefined).map(usage => `${usage.label} ${Math.round(usage.remaining!)}%`).join(' · ')})` : ''}.`}
 				<span className="text-faint"> 지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.</span>
@@ -312,14 +312,32 @@ function AiSettings({ economy }: { economy: IEconomySettings }) {
 		}
 	};
 	const configured = AI_KINDS.some(kind => economy[kind]?.model || economy[kind]?.effort);
-	const rows = (bulk: boolean) => AI_KINDS.map(kind => {
+	const defaults = useStore(state => state.snapshot?.sessionDefaults);
+	const saveDefaults = async (kind: SessionKind, settings?: IDispatchSettings) => {
+		if (settings && OPEN_PERMISSIONS.has(settings.permissionMode ?? '') && settings.permissionMode !== defaults?.[kind]?.permissionMode &&
+			!await confirmAction('새 세션 권한 변경', '앞으로 이 도구로 만드는 세션은 작업 실행 시 권한 확인을 건너뜁니다. 계속할까요?', '적용', true)) { return; }
+		setSaving(true);
+		try {
+			await attempt(hub.setSessionDefaults(kind, settings), '새 세션 기본값을 저장하지 못했습니다');
+		} finally {
+			setSaving(false);
+		}
+	};
+	const rows = (mode: 'bulk' | 'economy' | 'defaults') => AI_KINDS.map(kind => {
 		const options = providers[kind];
 		return (
 			<div key={kind} className="flex items-center gap-2 py-1.5 text-[12px]">
 				<div className="w-20 shrink-0"><KindGlyph kind={kind} withLabel /></div>
 				{options === undefined ? <span className="text-faint">선택 항목 불러오는 중…</span> : !options ? (
 					<div className="flex items-center gap-2 text-bad">선택 항목을 불러오지 못했습니다<IconButton icon={RefreshCw} label="다시 불러오기" onClick={() => load(kind)} /></div>
-				) : bulk ? <BulkChoices options={options} /> : (
+				) : mode === 'defaults' ? (
+					<fieldset disabled={saving} className="flex min-w-0 flex-1 flex-wrap gap-1 disabled:opacity-60">
+						<NewSessionSettings options={options} value={{
+							model: defaults?.[kind]?.model ?? '', effort: defaults?.[kind]?.effort ?? '',
+							permissionMode: defaults?.[kind]?.permissionMode ?? options.defaultPermissionMode,
+						}} onChange={({ model, effort, permissionMode }) => void saveDefaults(kind, { model: model || undefined, effort: effort || undefined, permissionMode })} />
+					</fieldset>
+				) : mode === 'bulk' ? <BulkChoices options={options} /> : (
 					<fieldset disabled={saving} className="min-w-0 flex-1 disabled:opacity-60">
 						<AiChoices options={options} value={economy[kind] ?? {}} onChange={({ model, effort }) => void save({ ...economy, [kind]: { model, effort } })} />
 					</fieldset>
@@ -329,16 +347,25 @@ function AiSettings({ economy }: { economy: IEconomySettings }) {
 	});
 	return (
 		<>
+			<Section icon={Plus} title="새 세션 기본값">
+				<p className="mb-2 text-[12px] text-muted">새 세션을 만들 때마다 변경할 수 있습니다. 관리창에서는 지시에 지정한 도구와 사용량에 따른 자동 배정이 우선합니다.</p>
+				<fieldset disabled={saving} className="mb-1 flex items-center gap-2 text-[12px]">
+					<span className="w-20">기본 도구</span>
+					<Segmented<SessionKind> value={defaults?.kind ?? SessionKind.Claude} onChange={kind => void saveDefaults(kind)}
+						options={AI_KINDS.map(kind => ({ value: kind, label: <KindGlyph kind={kind} withLabel /> }))} />
+				</fieldset>
+				{rows('defaults')}
+			</Section>
 			<Section icon={PiggyBank} title="긴축재정 모드" action={
 				<Toggle on={economy.enabled} disabled={saving || (!configured && !economy.enabled)} onChange={enabled => void save({ ...economy, enabled })} label={economy.enabled ? '긴축재정 모드 끄기' : configured ? '긴축재정 모드 켜기' : '모델이나 생각 깊이를 먼저 고르세요'} />
 			}>
 				<p className="mb-2 text-[12px] text-muted">모델이나 생각 깊이를 고르고 켜면 모든 세션에 임시로 적용됩니다. 끄면 각 세션의 설정으로 돌아갑니다.</p>
-				{rows(false)}
+				{rows('economy')}
 			</Section>
 			<Section icon={ListChecks} title="열린 세션 일괄 변경">
 				<p className="mb-2 text-[12px] text-muted">리뷰어를 제외하고 열려 있는 세션의 설정을 바꿉니다. 바꿀 항목만 고른 뒤 해당 AI의 체크 표시를 누르세요.</p>
 				{economy.enabled && <p className="mb-2 text-[12px] text-warn">긴축재정 모드에서 지정한 항목은 모드를 끈 뒤 변경한 값으로 적용됩니다.</p>}
-				{rows(true)}
+				{rows('bulk')}
 			</Section>
 		</>
 	);

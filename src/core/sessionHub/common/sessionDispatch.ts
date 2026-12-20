@@ -48,7 +48,7 @@ export interface IDispatchPlan {
 	readonly sessionName: string;
 	/** 사람에게 보일 까닭 (한 줄). */
 	readonly reason: string;
-	/** 받을 세션의 AI. new 는 새로 만들 세션의 AI (지시에서 말한 AI, 없으면 Claude). */
+	/** 받을 세션의 AI. new 는 새로 만들 세션의 AI (지시에서 말한 AI, 없으면 사용량 우선순위 또는 기본 AI). */
 	readonly kind?: DispatchKind;
 }
 
@@ -430,7 +430,7 @@ export function sameFolder(a: string | undefined, b: string | undefined): boolea
 }
 
 /** 지시를 받을 세션을 정한다. usage 를 주면 AI 를 말하지 않은 지시를 남은 사용량에 따라 나눈다. folder 를 주면 그 폴더의 남는 세션을 먼저 고른다. */
-export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference, folder?: string): IDispatchPlan {
+export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference, folder?: string, defaultKind: DispatchKind = 'claude'): IDispatchPlan {
 	const visible = candidates.filter(candidate => !candidate.hidden);
 	const lower = text.toLowerCase();
 	// 맡길 AI 를 말했으면, 콕 집은 세션이 아닌 한 그 AI 의 세션만 고른다.
@@ -496,7 +496,7 @@ export function planDispatch(text: string, candidates: readonly IDispatchCandida
 		const chosen = free[0];
 		return { route: 'idle', sessionId: chosen.id, sessionName: chosen.name, reason: because(chosen.state === 'awake' ? '지시를 기다리던 세션' : '쉬고 있던 세션 (깨워서 맡김)', kindOf(chosen)), kind: kindOf(chosen) };
 	}
-	const kind = asked ?? prefer ?? 'claude';
+	const kind = asked ?? prefer ?? defaultKind;
 	return {
 		route: 'new', sessionName: aliasFromText(asked ? withoutKindRequest(text) : text) || '새 세션',
 		reason: asked ? `남는 ${KIND_LABEL[asked]} 세션이 없어 ${KIND_LABEL[asked]}로 새로 만듦`

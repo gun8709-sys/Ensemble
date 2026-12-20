@@ -13,7 +13,7 @@ import {
 import { Listen, runEach, Signal, Teardown } from '../common/signal.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
-import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, requestedKind, usagePreference } from '../common/sessionDispatch.js';
+import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '../common/sessionDispatch.js';
 import {
 	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
@@ -1190,7 +1190,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		}));
 	}
 
-	private mobileEntry(sessionId: string, entry: SessionEntry): object {
+	private async mobileEntry(sessionId: string, entry: SessionEntry): Promise<object> {
 		if (entry.type === 'tool') {
 			return { ...entry, input: clip(entry.input), output: clip(entry.output) };
 		}
@@ -1203,13 +1203,13 @@ export class MobileConnectCore implements IMobileConnectService {
 		}
 		if (entry.type === 'user' && entry.attachments?.length) {
 			// 휴대폰에는 PC 의 파일 경로를 보내지 않는다. 이 세션의 첨부 폴더에 있는 파일만 받을 주소를 준다.
-			const dir = join(this.options.attachmentsDir, sessionId).toLowerCase();
+			const dir = await this.attachmentDirectory(sessionId);
 			return {
 				...entry,
-				attachments: entry.attachments.map(attachment => {
-					const inside = !!attachment.path && attachment.path.toLowerCase().startsWith(dir);
-					return { name: attachment.name, mimeType: attachment.mimeType, url: inside ? `/remote/file?session=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(basename(attachment.path!))}` : undefined };
-				}),
+				attachments: await Promise.all(entry.attachments.map(async attachment => {
+					const file = attachment.path && await this.checkedAttachment(dir, attachment.path);
+					return { name: attachment.name, mimeType: attachment.mimeType, url: file ? `/remote/file?session=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(basename(file))}` : undefined };
+				})),
 			};
 		}
 		return entry;
@@ -1217,7 +1217,7 @@ export class MobileConnectCore implements IMobileConnectService {
 
 	/** 에이전트 답에 나온 PC 파일을 휴대폰에서 보고 틀 수 있게 받을 주소를 붙인다. 없는 파일은 뺀다. */
 	private async mobileEntryWithFiles(sessionId: string, entry: SessionEntry): Promise<object> {
-		const base = this.mobileEntry(sessionId, entry);
+		const base = await this.mobileEntry(sessionId, entry);
 		if (entry.type !== 'assistant' || entry.streaming || !entry.text) {
 			return base;
 		}
@@ -1455,6 +1455,16 @@ export class MobileConnectCore implements IMobileConnectService {
 		return { model: model || undefined, effort: effort || undefined, permissionMode: permissionMode || undefined };
 	}
 
+	/** 새 세션에서 명시적으로 고른 빈 값은 저장된 기본값 대신 도구 자체 기본값을 뜻한다. */
+	private async creationChoices(kind: SessionKind, data: Record<string, unknown>): Promise<IDispatchSettings> {
+		const choice = await this.newSessionSettings(kind, data);
+		return {
+			...choice,
+			model: data['model'] === '' ? '' : choice.model,
+			effort: data['effort'] === '' ? '' : choice.effort,
+		};
+	}
+
 	private async api(target: string, data: Record<string, unknown>): Promise<unknown> {
 		const hub = this.options.hub;
 		const text = (key: string) => typeof data[key] === 'string' ? data[key] as string : '';
@@ -1553,9 +1563,9 @@ export class MobileConnectCore implements IMobileConnectService {
 				if (!text('text').trim()) {
 					throw new RequestError(400, '보낼 지시가 비어 있습니다.');
 				}
-				// 새 세션 설정은 지시에서 말한 AI(코덱스로 → Codex)의 목록으로 확인한다.
-				return hub.dispatch(text('text').slice(0, 20000), text('sessionId') || undefined, text('sessionId') ? undefined
-					: await this.newSessionSettings(requestedKind(text('text')) === 'codex' ? SessionKind.Codex : SessionKind.Claude, data),
+				// 새 세션 설정은 기본 도구와 사용량을 반영한 배정 계획의 목록으로 확인한다.
+				return hub.dispatch(text('text').slice(0, 20000), text('sessionId') || undefined, text('sessionId') || !['model', 'effort', 'permissionMode'].some(key => key in data) ? undefined
+					: await this.creationChoices((await hub.planDispatch(text('text').slice(0, 20000))).kind === 'codex' ? SessionKind.Codex : SessionKind.Claude, data),
 					phoneAttachments(data['attachments']));
 			case '/api/hurry':
 				await hub.hurry(text('sessionId'));
@@ -1658,7 +1668,9 @@ export class MobileConnectCore implements IMobileConnectService {
 			case '/api/task':
 				return this.taskFlow(text('issueKey'));
 			case '/api/kinds': {
-				const kinds = await Promise.all([SessionKind.Claude, SessionKind.Codex].map(kind => hub.getProviderOptions(kind)));
+				const preferred = (await hub.getSnapshot()).sessionDefaults?.kind;
+				const order = preferred === SessionKind.Codex ? [SessionKind.Codex, SessionKind.Claude] : [SessionKind.Claude, SessionKind.Codex];
+				const kinds = await Promise.all(order.map(kind => hub.getProviderOptions(kind)));
 				return { kinds: kinds.map(kind => ({ id: kind.kind, label: kind.label, available: kind.available, reason: kind.unavailableReason })) };
 			}
 			case '/api/options': {
@@ -1703,7 +1715,7 @@ export class MobileConnectCore implements IMobileConnectService {
 					throw new Error('에이전트 종류가 올바르지 않습니다.');
 				}
 				// 휴대폰에서는 PC 폴더를 고르지 않는다. 세션 전용 폴더에서 시작한다.
-				const session = await hub.createSession({ kind, name: text('name').slice(0, 80) || undefined, ...await this.newSessionSettings(kind, data) });
+				const session = await hub.createSession({ kind, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
 				if (text('firstMessage').trim()) {
 					await hub.sendMessage(session.id, text('firstMessage'), []);
 				}
@@ -1772,13 +1784,36 @@ export class MobileConnectCore implements IMobileConnectService {
 		return file;
 	}
 
-	private attachmentFile(response: http.ServerResponse, url: URL): void {
+	// 이전 저장소의 접합점은 따라가되 세션 폴더 자체가 다른 위치를 가리키면 허용하지 않는다.
+	private async attachmentDirectory(session: string): Promise<string | undefined> {
+		if (!/^[A-Za-z0-9_-]{1,80}$/.test(session)) {
+			return undefined;
+		}
+		const root = await fs.promises.realpath(this.options.attachmentsDir).catch(() => undefined);
+		return root && join(root, session);
+	}
+
+	private async checkedAttachment(dir: string | undefined, path: string): Promise<string | undefined> {
+		if (!dir || !isAbsolute(path)) {
+			return undefined;
+		}
+		const file = await fs.promises.realpath(path).catch(() => undefined);
+		if (!file || file !== join(dir, basename(file)) || basename(file).startsWith('.') || basename(file).includes(':')) {
+			return undefined;
+		}
+		return file;
+	}
+
+	private async attachmentFile(response: http.ServerResponse, url: URL): Promise<void> {
 		const session = url.searchParams.get('session') ?? '';
 		const name = url.searchParams.get('name') ?? '';
-		if (!/^[A-Za-z0-9_-]{1,80}$/.test(session) || !name || name !== basename(name) || name.startsWith('.')) {
+		const dir = await this.attachmentDirectory(session);
+		const file = dir && name && name === basename(name) && !name.startsWith('.') && !name.includes(':')
+			? await this.checkedAttachment(dir, join(dir, name)) : undefined;
+		if (!file) {
 			throw new RequestError(404, 'Not found');
 		}
-		this.sendFile(response, join(this.options.attachmentsDir, session, name), { 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+		this.sendFile(response, file, { 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
 	}
 
 	/**

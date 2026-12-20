@@ -189,6 +189,7 @@ export interface ISessionHubSnapshot {
 	readonly idleCleanupMs: number;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
 	readonly economy: IEconomySettings;
+	readonly sessionDefaults: ISessionDefaults;
 	readonly usageRouting: IUsageRouting;
 	/** 앙상블이 만드는 에이전트의 기본 폴더와 주제별 작업 폴더. */
 	readonly folderSettings: IFolderSettings;
@@ -517,6 +518,12 @@ export interface IEconomySettings {
 	readonly codex?: Pick<IDispatchSettings, 'model' | 'effort'>;
 }
 
+export interface ISessionDefaults {
+	readonly kind: SessionKind;
+	readonly claude?: IDispatchSettings;
+	readonly codex?: IDispatchSettings;
+}
+
 export interface IDispatchSettings {
 	readonly model?: string;
 	readonly effort?: string;
@@ -625,6 +632,7 @@ export interface ISessionHubService {
 	/** 조건과 상관없이 지금 확인하고, 새 버전이 있으면 올린다 (그 AI 로 일하는 세션이 있으면 거절). */
 	updateCliNow(kind: SessionKind): Promise<void>;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정을 바꾼다 (준 것만). */
+	setSessionDefaults(kind: SessionKind, settings?: IDispatchSettings): Promise<void>;
 	setEconomy(value: IEconomySettings): Promise<void>;
 	applyBulkSettings(kind: SessionKind, settings: IDispatchSettings): Promise<number>;
 	setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting>;

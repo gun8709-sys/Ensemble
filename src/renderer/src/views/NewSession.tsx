@@ -51,7 +51,9 @@ export function NewSessionDialog() {
 	}, () => openState);
 	const groups = useStore(app => app.snapshot?.groups);
 	const defaultFolder = useStore(app => app.snapshot?.folderSettings?.defaultFolder);
-	const [kind, setKind] = useState<SessionKind>(SessionKind.Claude);
+	const defaultKind = useStore(app => app.snapshot?.sessionDefaults?.kind);
+	const [selectedKind, setKind] = useState<SessionKind>();
+	const kind = selectedKind ?? defaultKind ?? SessionKind.Claude;
 	const [name, setName] = useState('');
 	const [cwd, setCwd] = useState('');
 	const [groupId, setGroupId] = useState('');
@@ -60,6 +62,7 @@ export function NewSessionDialog() {
 	const [effort, setEffort] = useState('');
 	const [permission, setPermission] = useState('');
 	const [recent, setRecent] = useState<string[]>([]);
+	const [loadFailed, setLoadFailed] = useState(false);
 	const [creating, setCreating] = useState(false);
 	const provider = useProvider(kind);
 
@@ -69,22 +72,27 @@ export function NewSessionDialog() {
 		}
 		setGroupId(state.groupId ?? '');
 		// 설정의 기본 폴더가 있으면 그것으로 시작한다 (비우면 세션 전용 폴더).
-		setCwd(current => current || defaultFolder || '');
+		setCwd(defaultFolder || '');
 		void hub.getRecentFolders().then(setRecent, () => setRecent([]));
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [state]);
 
 	useEffect(() => {
+		setLoadFailed(false);
+		setOptions(undefined);
 		if (!state) {
+			setKind(undefined);
 			return;
 		}
-		setOptions(undefined);
+		let active = true;
 		void hub.getProviderOptions(kind).then(value => {
+			if (!active) { return; }
 			setOptions(value);
 			setModel(value.defaultModel ?? '');
 			setEffort(value.defaultEffort ?? '');
 			setPermission(value.defaultPermissionMode);
-		}, () => undefined);
+		}, () => { if (active) { setLoadFailed(true); } });
+		return () => { active = false; };
 	}, [kind, state]);
 
 	const close = () => setOpen(undefined);
@@ -97,8 +105,7 @@ export function NewSessionDialog() {
 			name: name.trim() || undefined,
 			cwd: cwd.trim() || undefined,
 			groupId: groupId || undefined,
-			model: model || undefined,
-			effort: effort || undefined,
+			model, effort,
 			permissionMode: permission || undefined,
 		}), '세션을 만들지 못했습니다');
 		setCreating(false);
@@ -152,6 +159,7 @@ export function NewSessionDialog() {
 								<Field label="권한"><Select value={permission} onChange={setPermission} options={options.permissionModes} /></Field>
 							</div>
 						)}
+						{loadFailed && <div className="text-[12px] text-bad">설정을 불러오지 못했습니다. 새 세션 창을 다시 열어 주세요.</div>}
 						{options?.modelNotice && (
 							<div className="flex items-start gap-2 text-[11.5px] text-muted"><AlertTriangle size={13} className="mt-px shrink-0 text-warn" />{options.modelNotice}</div>
 						)}
@@ -160,7 +168,7 @@ export function NewSessionDialog() {
 						)}
 						<div className="flex justify-end gap-2 pt-1">
 							<button type="button" onClick={close} className="h-9 rounded-lg px-4 text-[13px] text-muted hover:bg-sunken">취소</button>
-							<button type="button" disabled={creating || (options && !options.available)} onClick={() => void create()} className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-50">만들기</button>
+							<button type="button" disabled={creating || !options?.available || options.kind !== kind} onClick={() => void create()} className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-50">만들기</button>
 						</div>
 					</>
 				)}

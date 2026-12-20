@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import https from 'node:https';
 import net from 'node:net';
@@ -575,6 +575,30 @@ describe('휴대폰에서 세션 다루기', () => {
 		await untilSettled(hub.core, sessionId);
 	});
 
+	test('이전 저장소 접합점의 첨부는 열고 세션 밖으로 연결된 첨부는 거부한다', async t => {
+		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '이전 첨부' })).json.id;
+		const root = join(hub.dir, 'sessionHub', 'attachments');
+		const old = join(hub.dir, 'old-sessionHub');
+		const other = sessionId + '-other';
+		const linked = sessionId + '-linked';
+		mkdirSync(join(root, sessionId), { recursive: true });
+		mkdirSync(join(root, other));
+		writeFileSync(join(root, sessionId, 'memo.txt'), '이전 첨부');
+		writeFileSync(join(root, other, 'memo.txt'), '다른 세션');
+		symlinkSync(join(hub.dir, 'sessionHub'), old, 'junction');
+		symlinkSync(join(root, other), join(root, linked), 'junction');
+		symlinkSync(join(root, other), join(root, sessionId, 'outside'), 'junction');
+		const paths = [join(old, 'attachments', sessionId, 'memo.txt'), join(root, other, 'memo.txt'), join(root, sessionId, 'outside', 'memo.txt')];
+		t.mock.method(hub.core, 'getHistory', async () => [{ type: 'user', text: '첨부', attachments: paths.map(path => ({ name: 'memo.txt', mimeType: 'text/plain', path })) }]);
+		const [legacy, sibling, outside] = (await api(mobile, phone.token, '/api/history', { sessionId })).json.entries[0].attachments;
+		assert.equal(sibling.url, undefined);
+		assert.equal(outside.url, undefined);
+		assert.equal('path' in legacy, false);
+		const get = url => call(mobile.port, url, { method: 'GET', token: phone.token });
+		assert.equal((await get(legacy.url)).text, '이전 첨부');
+		assert.equal((await get(`/remote/file?session=${linked}&name=memo.txt`)).status, 404);
+	});
+
 	test('화면 파일과 큰 자료는 줄여 보내고, 바뀌지 않은 화면 파일은 다시 보내지 않는다 (NAS 중계로 여는 휴대폰이 빨리 뜬다)', async () => {
 		assert.equal(acceptedEncoding('gzip, deflate, br'), 'br');
 		assert.equal(acceptedEncoding('gzip'), 'gzip');
@@ -757,6 +781,22 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.deepEqual([reset.autoCompact, reset.model], [undefined, undefined]);
 		await agent.reply('했습니다.');
 		await untilSettled(hub.core, sessionId);
+	});
+
+	test('PC의 기본 도구를 먼저 보여 주고 휴대폰에서 직접 고른 빈 모델과 깊이를 유지한다', async () => {
+		await hub.core.setSessionDefaults('codex');
+		await hub.core.setSessionDefaults('claude', { model: 'sonnet', effort: 'high', permissionMode: 'plan' });
+		try {
+			assert.equal((await api(mobile, phone.token, '/api/kinds')).json.kinds[0].id, 'codex');
+			const options = (await api(mobile, phone.token, '/api/options', { kind: 'claude' })).json;
+			assert.deepEqual([options.defaultModel, options.defaultEffort, options.defaultPermissionMode], ['sonnet', 'high', 'plan']);
+			const created = await api(mobile, phone.token, '/api/create', { kind: 'claude', model: '', effort: '', permissionMode: 'manual' });
+			const session = (await hub.core.getSnapshot()).sessions.find(item => item.id === created.json.id);
+			assert.deepEqual([session.model, session.effort, session.permissionMode], [undefined, undefined, 'manual']);
+		} finally {
+			await hub.core.setSessionDefaults('claude');
+			await hub.core.setSessionDefaults('claude', {});
+		}
 	});
 
 	test('새 세션을 고른 모델·생각 깊이·권한으로 만들고, 목록에 없는 값은 거절한다', async () => {

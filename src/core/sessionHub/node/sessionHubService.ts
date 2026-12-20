@@ -11,7 +11,7 @@ import {
 import { DelayedTask, Listen, runEach, Signal, StopListening, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
 import {
-	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
+	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, ISessionDefaults, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
 	ISessionReport, ISessionReportDetail, ISessionReviewer, ISessionUsage, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind,
 	SessionSetting, SessionState, TaskEventInit, TaskStatus,
@@ -52,6 +52,7 @@ interface IStoredSession {
 	autoCompact?: number;
 	issueKey: string | undefined;
 	providerSessionId: string | undefined;
+	carryClaudeHistory?: boolean;
 	keepAwake: boolean;
 	hidden: boolean;
 	createdAt: number;
@@ -130,6 +131,7 @@ interface IStoredState {
 	sessions: IStoredSession[];
 	recentFolders: string[];
 	idleCleanupMs?: number;
+	sessionDefaults?: ISessionDefaults;
 	economy?: IEconomySettings;
 	usageRouting?: Partial<IUsageRouting>;
 	folderSettings?: Partial<IFolderSettings>;
@@ -422,6 +424,7 @@ export class SessionHubCore implements ISessionHubService {
 	private readonly claudeHandoffs = new Set<string>();
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
+	private sessionDefaults: ISessionDefaults = { kind: SessionKind.Claude };
 	private economy: IEconomySettings = { enabled: false };
 	private usageRouting: IUsageRouting = DEFAULT_USAGE_ROUTING;
 	private folderSettings: IFolderSettings = { rules: [] };
@@ -510,6 +513,9 @@ export class SessionHubCore implements ISessionHubService {
 			if (typeof stored.idleCleanupMs === 'number' && stored.idleCleanupMs >= 0) {
 				this.idleCleanupMs = stored.idleCleanupMs;
 			}
+			if (stored.sessionDefaults?.kind === SessionKind.Claude || stored.sessionDefaults?.kind === SessionKind.Codex) {
+				this.sessionDefaults = stored.sessionDefaults;
+			}
 			this.economy = stored.economy ?? { enabled: false };
 			this.usageRouting = normalizeUsageRouting(stored.usageRouting);
 			this.cliUpdater.restore(stored.cliUpdates);
@@ -523,6 +529,14 @@ export class SessionHubCore implements ISessionHubService {
 				// 없앤 종류(예전 Claude PageCmd)로 저장된 세션은 Claude 세션으로 연다.
 				if (record.kind !== SessionKind.Codex && record.kind !== SessionKind.Claude) {
 					(record as { kind: SessionKind }).kind = SessionKind.Claude;
+				}
+				// Claude의 --resume은 같은 작업 폴더의 대화만 찾는다. 중단된 일을 깨우기 전에 옮긴다.
+				if (record.carryClaudeHistory && record.kind === SessionKind.Claude && record.providerSessionId) {
+					if (await carryClaudeConversation(record.providerSessionId, record.cwd)) {
+						delete record.carryClaudeHistory;
+					} else {
+						this.options.log('작업 폴더로 Claude 대화를 옮기지 못했습니다. 다음 시작 때 다시 시도합니다.');
+					}
 				}
 				this.runtimes.set(record.id, this.createRuntime(record));
 			}
@@ -705,6 +719,7 @@ export class SessionHubCore implements ISessionHubService {
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
+			sessionDefaults: this.sessionDefaults,
 			economy: this.economy,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
@@ -893,6 +908,7 @@ export class SessionHubCore implements ISessionHubService {
 			maxLiveProcesses: MAX_LIVE_PROCESSES,
 			bus: this.busStatus(),
 			idleCleanupMs: this.idleCleanupMs,
+			sessionDefaults: this.sessionDefaults,
 			economy: this.economy,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
@@ -924,6 +940,19 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	async getProviderOptions(kind: SessionKind): Promise<IProviderOptions> {
+		const options = await this.providerOptions(kind);
+		const saved = this.sessionDefaults[kind];
+		if (!saved) { return options; }
+		const valid = this.supportedSettings(options, saved);
+		const allowed = options.modelEfforts?.[valid.model || options.fallbackModel?.id || ''];
+		return {
+			...options, defaultModel: valid.model,
+			defaultEffort: valid.effort && allowed && !allowed.includes(valid.effort) ? undefined : valid.effort,
+			defaultPermissionMode: valid.permissionMode ?? options.defaultPermissionMode,
+		};
+	}
+
+	private async providerOptions(kind: SessionKind): Promise<IProviderOptions> {
 		const label = KIND_LABELS[kind] ?? kind;
 		if (kind === SessionKind.Codex) {
 			const available = !!await resolveCommand('codex');
@@ -1505,7 +1534,12 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** 세션을 만든다. 관리창이 알아서 만들거나 도우미로 만드는 세션은 최근 폴더 목록을 건드리지 않는다. */
 	private async createOwned(options: ICreateSessionOptions, extra: { readonly rememberFolder: boolean; readonly origin?: 'dispatch' | 'helper'; readonly helperOf?: string; readonly helperTask?: string; readonly handoffInstruction?: string }): Promise<IRuntime> {
-		const provider = await this.getProviderOptions(options.kind);
+		// 도우미와 인계 세션에는 일반 새 세션 기본값을 덮어씌우지 않는다.
+		const provider = extra.origin === 'helper' || options.handoffFrom
+			? await this.providerOptions(options.kind) : await this.getProviderOptions(options.kind);
+		const model = (options.model ?? provider.defaultModel) || undefined;
+		const effort = (options.effort ?? provider.defaultEffort) || undefined;
+		const allowed = provider.modelEfforts?.[model || provider.fallbackModel?.id || ''];
 		const id = randomUUID();
 		const predecessor = options.handoffFrom ? this.runtimes.get(options.handoffFrom) : undefined;
 		let cwd = options.cwd?.trim();
@@ -1531,8 +1565,8 @@ export class SessionHubCore implements ISessionHubService {
 			cwd,
 			groupId: options.groupId ?? predecessor?.record.groupId,
 			order: now,
-			model: options.model || undefined,
-			effort: options.effort || undefined,
+			model,
+			effort: effort && allowed && !allowed.includes(effort) ? undefined : effort,
 			permissionMode: options.permissionMode || provider.defaultPermissionMode,
 			issueKey,
 			providerSessionId: undefined,
@@ -3418,6 +3452,22 @@ export class SessionHubCore implements ISessionHubService {
 		return usagePreference(usages, this.usageRouting);
 	}
 
+	/** 설정 없이 호출하면 새 세션의 기본 도구만 바꾼다. */
+	async setSessionDefaults(kind: SessionKind, settings?: IDispatchSettings): Promise<void> {
+		await this.ready;
+		if (kind !== SessionKind.Claude && kind !== SessionKind.Codex) { throw new Error('지원하지 않는 AI입니다.'); }
+		if (settings) {
+			const valid = await this.checkedSettings(kind, settings);
+			if (kind === SessionKind.Codex && valid.effort && resolveCodexChoice(this.codexModels.value, valid.model, valid.effort).effort !== valid.effort) {
+				throw new Error('이 모델에서 지원하지 않는 생각 깊이입니다.');
+			}
+			this.sessionDefaults = { ...this.sessionDefaults, [kind]: valid };
+		} else {
+			this.sessionDefaults = { ...this.sessionDefaults, kind };
+		}
+		this.changed();
+	}
+
 	private async checkedSettings(kind: SessionKind, value: IDispatchSettings): Promise<IDispatchSettings> {
 		if (kind !== SessionKind.Claude && kind !== SessionKind.Codex) {
 			throw new Error('지원하지 않는 AI입니다.');
@@ -3591,7 +3641,7 @@ export class SessionHubCore implements ISessionHubService {
 	async planDispatch(text: string): Promise<IDispatchPlan> {
 		await this.ready;
 		const topic = await this.topicFolderFor(text);
-		const plan = planDispatch(text.trim(), this.dispatchCandidates(), this.usagePreference(), topic?.folder);
+		const plan = planDispatch(text.trim(), this.dispatchCandidates(), this.usagePreference(), topic?.folder, this.sessionDefaults.kind);
 		// 지시 글에 적은 설정을 미리 보인다 (받을 세션의 AI 가 받는 값만).
 		const kind = plan.sessionId ? this.runtimes.get(plan.sessionId)?.record.kind : plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 		const options = kind ? await this.getProviderOptions(kind) : undefined;
@@ -3633,7 +3683,7 @@ export class SessionHubCore implements ISessionHubService {
 			}
 			plan = { route: 'continue', sessionId, sessionName: runtime.record.name, reason: '직접 고른 세션' };
 		} else {
-			plan = planDispatch(body, this.dispatchCandidates(), this.usagePreference(), topic?.folder);
+			plan = planDispatch(body, this.dispatchCandidates(), this.usagePreference(), topic?.folder, this.sessionDefaults.kind);
 			if (plan.sessionId && this.runtimes.has(plan.sessionId)) {
 				runtime = this.runtime(plan.sessionId);
 			} else {
@@ -3642,14 +3692,16 @@ export class SessionHubCore implements ISessionHubService {
 				// 지시 글에 적은 모델·생각 깊이·권한이 관리창에서 고른 설정보다 앞선다.
 				const kindOptions = await this.getProviderOptions(kind);
 				const written = requestedSettings(body, kindOptions);
-				const fitted = await this.settingsFor(kind, { ...settings, ...written });
+				const requested = { ...settings, ...written };
+				const fitted = this.supportedSettings(kindOptions, requested);
 				settingsNote = describeSettings(kindOptions, written) || undefined;
 				if (topic) {
 					folderNote = `작업 폴더 ${basename(topic.folder)} (주제 "${topic.word}")`;
 				}
 				runtime = await this.createOwned({
 					kind, cwd: topic?.folder ?? await this.defaultFolder(),
-					model: fitted.model, effort: fitted.effort, permissionMode: fitted.permissionMode,
+					model: requested.model === '' ? '' : fitted.model,
+					effort: requested.effort === '' ? '' : fitted.effort, permissionMode: fitted.permissionMode,
 				}, { rememberFolder: false, origin: 'dispatch' });
 				plan = { ...plan, route: 'new' };
 				created = true;
@@ -3710,7 +3762,10 @@ export class SessionHubCore implements ISessionHubService {
 		if (!settings?.model && !settings?.effort && !settings?.permissionMode) {
 			return {};
 		}
-		const options = await this.getProviderOptions(kind);
+		return this.supportedSettings(await this.providerOptions(kind), settings);
+	}
+
+	private supportedSettings(options: IProviderOptions, settings: IDispatchSettings): IDispatchSettings {
 		const keep = (value: string | undefined, choices: readonly { id: string; disabled?: boolean }[], fallback: string | undefined) =>
 			value && (value === fallback || choices.some(choice => choice.id === value && !choice.disabled)) ? value : undefined;
 		return {

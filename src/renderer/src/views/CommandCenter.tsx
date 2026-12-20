@@ -85,6 +85,7 @@ function QuestionInbox() {
 /** 지시 입력. 고른 세션이 있으면 그 세션들에, 없으면 알아서 맞는 세션을 찾아 맡긴다. */
 function CommandBar({ selected, clearSelection, sessions }: { selected: readonly string[]; clearSelection: () => void; sessions: readonly ISessionHubSession[] }) {
 	const [text, setText, clear] = useDraft('command');
+	const defaultsKey = useStore(state => JSON.stringify(state.snapshot?.sessionDefaults));
 	const routingKey = useStore(state => JSON.stringify(state.snapshot?.usageRouting));
 	const [preview, setPlan] = useState<IDispatchPlan | undefined>();
 	const plan = preview?.sessionId && !sessions.some(session => session.id === preview.sessionId && canAssign(session)) ? undefined : preview;
@@ -99,7 +100,7 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 			setChosen(undefined);
 		}
 	}, [chosen, chosenSession]);
-	// 새 세션이 받을 지시면 그 세션의 모델·생각 깊이·권한을 미리 고른다. 고른 값은 이 창을 닫기 전까지 AI 마다 남는다.
+	// 새 세션이 받을 지시면 그 세션의 모델·생각 깊이·권한을 미리 고른다. 고른 값은 지시를 보내기 전까지 AI 마다 남는다.
 	// 지시에 "코덱스로" 처럼 AI 를 말하면 새 세션은 그 AI 로 만들어지므로, 그 AI 의 목록을 보인다.
 	const [newOptions, setNewOptions] = useState<Partial<Record<SessionKind, IProviderOptions>>>({});
 	const [newSettings, setNewSettings] = useState<Partial<Record<SessionKind, INewSessionSettings>>>({});
@@ -119,17 +120,22 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 			void hub.planDispatch(text).then(value => { if (active) { setPlan(value); } }, () => undefined);
 		}, 350);
 		return () => { active = false; clearTimeout(timer); };
-	}, [text, selected.length, routingKey]);
+	}, [text, selected.length, routingKey, defaultsKey]);
+
+	useEffect(() => { setNewOptions({}); setNewSettings({}); }, [defaultsKey]);
 
 	useEffect(() => {
 		if (!makesNew || kindOptions) {
 			return;
 		}
+		let active = true;
 		void hub.getProviderOptions(newKind).then(options => {
+			if (!active) { return; }
 			setNewOptions(current => ({ ...current, [newKind]: options }));
 			setNewSettings(current => current[newKind] ? current : { ...current, [newKind]: defaultNewSettings(options) });
 		}, () => undefined);
-	}, [makesNew, newKind, kindOptions]);
+		return () => { active = false; };
+	}, [makesNew, newKind, kindOptions, defaultsKey]);
 
 	useEffect(() => {
 		const element = input.current;
@@ -170,6 +176,8 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 			if (result) {
 				clear();
 				clearAttachments();
+				setNewSettings({});
+				setNewOptions({});
 				setChosen(undefined);
 				toast(`${result.sessionName}에게 맡겼습니다${result.settingsNote ? ` · ${result.settingsNote}` : ''}`, 'ok');
 			}
