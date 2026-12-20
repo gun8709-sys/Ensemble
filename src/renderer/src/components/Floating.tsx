@@ -90,7 +90,7 @@ function FloatingLayer({ anchor, placement, open, children, onPointerEnter, onPo
 						}
 					}}
 					className={className}
-					style={{ position: 'fixed', left: position?.left ?? -9999, top: position?.top ?? -9999, transformOrigin: position?.origin, zIndex: 60 }}
+					style={{ position: 'fixed', left: position?.left ?? -9999, top: position?.top ?? -9999, transformOrigin: position?.origin, zIndex: anchor?.closest('[data-media-viewer]') ? 81 : 60 }}
 					initial={{ opacity: 0, scale: 0.96 }}
 					animate={{ opacity: position ? 1 : 0, scale: 1 }}
 					exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.1 } }}

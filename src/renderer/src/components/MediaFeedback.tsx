@@ -46,11 +46,12 @@ function Editor({ item }: { item: Frame }) {
 	const session = sessions.find(s => s.id === target);
 	const reviewing = useStore(state => state.tasks.some(task => task.issueKey === session?.issueKey && task.status === 'review'));
 	return <FeedbackEditor source={item.source} onCancel={() => update()} recipient={<>
-		{reviewing && <small>일감 상세에서 전송 확인 · </small>}<select aria-label="피드백 받을 세션" className="no-drag max-w-52 truncate rounded-lg border border-line bg-sunken px-2 py-1 text-sm text-fg"
+		<select aria-label="피드백 받을 세션" className="no-drag"
 			value={session?.id ?? ''} onChange={event => select(event.target.value)}>
 			<option value="">받을 세션 선택</option>
 			{sessions.map(s => <option key={s.id} value={s.id}>{s.name} · {s.issueKey ?? s.id.slice(0, 6)}</option>)}
-		</select></>
+		</select>
+		{reviewing && <small>일감 상세에서 전송 확인</small>}</>
 	} onSend={async (file, text) => {
 		if (!session) throw new Error('피드백을 받을 세션을 선택하세요.');
 		const media = item.time === undefined ? '이미지' : '영상 ' + item.time.toFixed(3) + '초 장면';

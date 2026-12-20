@@ -136,6 +136,13 @@ export function FeedbackEditor({ source, recipient, onCancel, onSend }: {
 				.feedback-tools button:hover:enabled { background:#41495c }
 				.feedback-tools button[aria-pressed=true] { border-color:#fff; background:#41495c }
 				.feedback-tools button:disabled { opacity:.4; cursor:default }
+				.feedback-compose { width:100%; max-width:1200px; margin-inline:auto; display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:8px 12px; padding:12px; border:1px solid #383f50; border-radius:14px; background:#191d26; color-scheme:dark }
+				.feedback-compose fieldset { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px }
+				.feedback-compose select { width:min(100%, 360px); min-width:0; text-overflow:ellipsis; padding:7px 10px; border-radius:8px; border:1px solid #647087; background:#282f3e; color:#f5f7ff; font-size:14px }
+				.feedback-compose small { color:#bcd6ff; font-size:13px }
+				.feedback-compose textarea::placeholder { color:#c2cada; opacity:1 }
+				.feedback-compose :focus-visible { outline:2px solid #91baff; outline-offset:2px }
+				.feedback-compose button { width:42px; height:42px }
 				.feedback-tools span { display:block; border-radius:50% }
 			`}</style>
 			<div className="feedback-tools">
@@ -156,10 +163,10 @@ export function FeedbackEditor({ source, recipient, onCancel, onSend }: {
 					onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} />
 			</div>
 			{error && <div role="alert" style={{ color: '#ff9595', maxHeight: '15vh', overflow: 'auto', overflowWrap: 'anywhere' }}>{error}</div>}
-			<div className="feedback-tools">
+			<div className="feedback-tools feedback-compose">
 				<fieldset disabled={busy} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>{recipient}</fieldset>
 				<textarea aria-label="수정 지시" placeholder="수정할 내용을 입력하세요 (Ctrl+Enter로 전송)" rows={2} readOnly={busy} value={text} onChange={e => setText(e.target.value)}
-					style={{ flex: 1, minWidth: 0, maxWidth: 900, padding: 10, resize: 'none', borderRadius: 8, background: '#20242d', color: 'white', border: '1px solid #485062', font: 'inherit' }} />
+					style={{ width: '100%', minWidth: 0, padding: 10, resize: 'none', borderRadius: 8, background: '#20242d', color: 'white', border: '1px solid #485062', fontFamily: 'inherit', fontSize: 15, lineHeight: 1.5 }} />
 				<button title="전송 (Ctrl+Enter)" aria-label="전송" disabled={drawing || busy} style={{ background: '#326be4' }} onClick={() => void send()}><Send size={18} /></button>
 			</div>
 		</dialog>, document.body

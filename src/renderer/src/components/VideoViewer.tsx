@@ -76,7 +76,7 @@ function Viewer({ src, path, sessionId }: VideoSource) {
 	}
 
 	return (
-		<div role="dialog" aria-modal="true" aria-label="영상 보기"
+		<div role="dialog" aria-modal="true" data-media-viewer="" aria-label="영상 보기"
 			className="no-drag fixed inset-x-0 bottom-0 top-[var(--status-bar-height)] z-[80] flex flex-col bg-black/95 text-white"
 			onKeyDown={event => {
 				if (isMediaFeedbackOpen()) {
