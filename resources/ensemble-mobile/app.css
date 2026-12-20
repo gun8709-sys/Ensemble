@@ -3145,7 +3145,16 @@ a.agent-main:active {
 
 /* 보고 화면 */
 
+.report-page > * {
+	flex: none;
+	min-width: 0;
+}
+
 .report-page {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
