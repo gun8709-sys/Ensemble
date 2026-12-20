@@ -7,13 +7,21 @@ export function isHelperSession(session: ISessionHubSession): boolean {
 	return !!session.helperOf || session.origin === 'helper';
 }
 
+const STATE_RANK: Record<string, number> = { busy: 1, awake: 2, error: 3, idle: 4 };
+
+function rank(session: ISessionHubSession): number {
+	return session.pendingQuestions > 0 ? 0 : STATE_RANK[session.state] ?? 5;
+}
+
+export const boardSortLabels = { priority: '상태 우선순', ...sortLabels };
+
 const names = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 
 export function sessionSections(
 	sessions: readonly ISessionHubSession[],
 	groups: readonly { id: string; name: string; order: number }[],
 	tasks: readonly ITask[],
-	sort: keyof typeof sortLabels,
+	sort: keyof typeof boardSortLabels,
 	grouping: keyof typeof groupLabels,
 	query: string,
 ) {
@@ -30,6 +38,7 @@ export function sessionSections(
 		}
 	}
 	filtered.sort((a, b) => {
+		if (sort === 'priority') return rank(a) - rank(b) || a.order - b.order;
 		const primary = sort === 'name' ? names.compare(a.name, b.name)
 			: sort === 'created' ? b.createdAt - a.createdAt
 			: sort === 'closed' ? (closed.get(b.id) ?? 0) - (closed.get(a.id) ?? 0)

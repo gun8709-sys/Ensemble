@@ -33,3 +33,11 @@ test('도우미는 종류보다 우선하고 검색 후 빈 그룹은 생략한�
 test('기존 그룹과 삭제된 그룹의 세션도 보존한다', () => {
 	assert.deepEqual(list('recent', 'custom'), [['팀', 'b'], ['그룹 없음', 'dca']]);
 });
+
+test('관리창 기본 정렬은 질문, 상태, 기존 순서 순이며 직접 고른 기준이 우선한다', () => {
+	const cards = sessions.map((s, i) => ({ ...s, state: i === 0 ? 'idle' : 'busy', pendingQuestions: i === 1 ? 1 : 0, order: -i }));
+	const ids = sort => sessionSections(cards, [], tasks, sort, 'all', '')[0].items.map(s => s.id).join('');
+	assert.equal(ids('priority'), 'bdca');
+	assert.equal(ids('name'), 'cdba');
+	assert.equal(ids('closed'), 'badc');
+});

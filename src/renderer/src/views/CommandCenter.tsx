@@ -17,6 +17,8 @@ import { hub } from '../lib/engine';
 import { cx, oneLine } from '../lib/format';
 import { useSessions } from '../lib/hooks';
 import { attempt, toast, useStore } from '../lib/store';
+import { useListChoice } from '../components/useListChoice';
+import { boardSortLabels, groupLabels, sessionSections } from '../lib/sessionListSort';
 import { AgentCard, DELETE_HISTORY_OPTION, isHelperSession } from './AgentCard';
 import { openNewSession } from './NewSession';
 import { QuestionCard } from './Question';
@@ -25,12 +27,6 @@ import { ReportFeed } from './Reports';
 
 function canAssign(session: ISessionHubSession): boolean {
 	return !session.reviewer && !isHelperSession(session);
-}
-
-const STATE_RANK: Record<string, number> = { busy: 1, awake: 2, error: 3, idle: 4 };
-
-function rank(session: ISessionHubSession): number {
-	return session.pendingQuestions > 0 ? 0 : STATE_RANK[session.state] ?? 5;
 }
 
 type Filter = 'all' | 'busy' | 'resting';
@@ -50,7 +46,7 @@ async function deleteSessions(targets: readonly ISessionHubSession[], done: () =
 }
 
 // 일하는 세션·질문·프로세스·세션 버스·멈춘 일·AI 사용량은 모든 화면 위에 고정된 상태 띠(components/StatusBar)에 있다.
-function Header({ counts, query, setQuery, filter, setFilter, showHidden, setShowHidden }: { counts: Record<Filter, number>; query: string; setQuery: (value: string) => void; filter: Filter; setFilter: (filter: Filter) => void; showHidden: boolean; setShowHidden: (value: boolean) => void }) {
+function Header({ children, counts, query, setQuery, filter, setFilter, showHidden, setShowHidden }: { children: React.ReactNode; counts: Record<Filter, number>; query: string; setQuery: (value: string) => void; filter: Filter; setFilter: (filter: Filter) => void; showHidden: boolean; setShowHidden: (value: boolean) => void }) {
 	return (
 		<div className="drag @container flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
 			<div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[15px] font-semibold"><LayoutGrid size={17} className="text-accent" />관리창</div>
@@ -67,6 +63,7 @@ function Header({ counts, query, setQuery, filter, setFilter, showHidden, setSho
 					className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-muted" />
 				{query && <IconButton icon={X} size="xs" label="검색어 지우기" onClick={() => setQuery('')} />}
 			</div>
+			<div className="no-drag flex items-center gap-2">{children}</div>
 			<Segmented<Filter> value={filter} onChange={setFilter} options={[
 				{ value: 'all', label: <><Users size={13} /><span className="hidden @min-[620px]:inline">전체</span>{counts.all}</>, tip: '모든 세션' },
 				{ value: 'busy', label: <><Activity size={13} /><span className="hidden @min-[620px]:inline">진행·대기</span>{counts.busy}</>, tip: '일하거나 답을 기다리는 세션' },
@@ -259,6 +256,9 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 export function CommandCenter() {
 	const panel = usePanelWidth('reports');
 	const sessions = useSessions();
+	const tasks = useStore(state => state.tasks);
+	const [sort, sortSelect] = useListChoice('board.sessionSort', boardSortLabels, 'priority', '관리창 세션 정렬');
+	const [grouping, groupSelect] = useListChoice('board.sessionGrouping', groupLabels, 'custom', '관리창 세션 묶기');
 	const groups = useStore(state => state.snapshot?.groups);
 	const ready = useStore(state => state.ready);
 	const [query, setQuery] = useState('');
@@ -287,20 +287,16 @@ export function CommandCenter() {
 			counts.all++;
 			counts[category]++;
 			return filter === 'all' || category === filter;
-		}).toSorted((a, b) => rank(a) - rank(b) || a.order - b.order);
+		});
 		return { shown, counts };
 	}, [sessions, filter, showHidden, query]);
 
-	const sections = useMemo(() => {
-		const known = new Set((groups ?? []).map(group => group.id));
-		const list = (groups ?? []).toSorted((a, b) => a.order - b.order).map(group => ({ id: group.id, name: group.name, sessions: shown.filter(session => session.groupId === group.id) }));
-		const loose = shown.filter(session => !session.groupId || !known.has(session.groupId));
-		return [...list.filter(section => section.sessions.length), ...(loose.length ? [{ id: '', name: list.some(section => section.sessions.length) ? '그룹 없음' : '', sessions: loose }] : [])];
-	}, [groups, shown]);
+	const sections = useMemo(() => sessionSections(shown, groups ?? [], tasks, sort, grouping, ''),
+		[shown, groups, tasks, sort, grouping]);
 
 	const scroller = useRef<HTMLDivElement>(null);
 	// 묶음마다 아래 여백(mb-5 = 20px)이 있다. 카드 사이 간격 gap-3 = 12px.
-	const grid = useFillGrid(scroller, sections.map(section => section.sessions.length), 12, sections.length * 20);
+	const grid = useFillGrid(scroller, sections.map(section => section.items.length), 12, sections.length * 20);
 
 	const toggle = (id: string) => {
 		const session = sessions.find(item => item.id === id);
@@ -314,14 +310,16 @@ export function CommandCenter() {
 	return (
 		<div className="flex h-full min-w-0">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<Header counts={counts} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} showHidden={showHidden} setShowHidden={setShowHidden} />
+				<Header counts={counts} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} showHidden={showHidden} setShowHidden={setShowHidden}>
+					{sortSelect}{groupSelect}
+				</Header>
 				<div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 [scrollbar-gutter:stable]">
 					{/* 질문함 높이만큼 카드 자리에서 뺀다. flow-root 로 안쪽 여백까지 잰다. */}
 					<div data-fill-extra className="flow-root"><QuestionInbox /></div>
 					<LayoutGroup>
 						{sections.map(section => (
 							<section key={section.id || 'loose'} className="mb-5">
-								{section.name && <div data-fill-extra className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-faint">{section.name} <span className="font-normal">{section.sessions.length}</span></div>}
+								{section.name && <div data-fill-extra className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-faint">{section.name} <span className="font-normal">{section.items.length}</span></div>}
 								<motion.div
 									layout
 									className="grid gap-3"
@@ -332,7 +330,7 @@ export function CommandCenter() {
 									}}
 								>
 									<AnimatePresence initial={false} mode="popLayout">
-										{section.sessions.map(session => (
+										{section.items.map(session => (
 											<AgentCard key={session.id} session={session} selected={selected.includes(session.id)} selecting={selected.length > 0} onToggleSelect={() => toggle(session.id)} />
 										))}
 									</AnimatePresence>
