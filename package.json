@@ -1,7 +1,7 @@
 {
 	"name": "ensemble",
 	"productName": "Ensemble",
-	"version": "0.2.31",
+	"version": "0.2.32",
 	"versionScheme": 2,
 	"description": "여러 AI 에이전트 세션을 한 화면에서 맡기고 지켜보는 앙상블",
 	"private": true,
