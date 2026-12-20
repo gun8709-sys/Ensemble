@@ -15,6 +15,7 @@ import { Markdown } from '../components/Markdown';
 import { AwakeSun, KeepAwakeToggle, MoonZzz } from '../components/SleepIcons';
 import { Bar, Chip, EASE, IconButton, KindGlyph, StateDot } from '../components/ui';
 import { ContextMeter } from '../components/Usage';
+import { queueLabel, quickLabel, useQuickReplyDefault } from '../lib/quickReply';
 import { useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
@@ -95,7 +96,8 @@ export function sessionMenu(session: ISessionHubSession) {
 function CardCompose({ session, onDone }: { session: ISessionHubSession; onDone: () => void }) {
 	const [text, setText, clear] = useDraft(`card:${session.id}`);
 	const busy = session.state === 'busy';
-	const send = async (now: boolean) => {
+	const quick = useQuickReplyDefault() && busy;
+	const send = async (now = quick) => {
 		const value = text.trim();
 		if (!value) {
 			return;
@@ -119,16 +121,16 @@ function CardCompose({ session, onDone }: { session: ISessionHubSession; onDone:
 					onKeyDown={event => {
 						if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
 							event.preventDefault();
-							void send(false);
+							void send();
 						} else if (event.key === 'Escape') {
 							onDone();
 						}
 					}}
-					placeholder={busy ? '하던 일 뒤에 읽습니다' : `${session.name}에게`}
+					placeholder={quick ? '바로 답 받기 · 하던 일은 계속합니다' : busy ? '하던 일 뒤에 읽습니다' : `${session.name}에게`}
 					className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1 text-[12.5px] outline-none placeholder:text-faint"
 				/>
-				{busy && <IconButton icon={MessageCircleQuestion} label="지금 바로 답 받기 (하던 일은 계속)" onClick={() => void send(true)} disabled={!text.trim()} />}
-				<IconButton icon={Send} label={busy ? '하던 일 뒤에 읽게 보내기' : '보내기'} tone="accent" onClick={() => void send(false)} disabled={!text.trim()} />
+				{busy && <IconButton icon={quick ? Send : Zap} label={quick ? queueLabel : quickLabel} onClick={() => void send(!quick)} disabled={!text.trim()} />}
+				<IconButton icon={quick ? Zap : Send} label={quick ? quickLabel : busy ? queueLabel : '보내기'} tone="accent" onClick={() => void send()} disabled={!text.trim()} />
 			</div>
 		</motion.div>
 	);

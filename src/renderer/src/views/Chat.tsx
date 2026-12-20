@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from 'motion/react';
 import {
-	ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, MessageCircleQuestion, MessagesSquare,
+	ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, Zap, MessagesSquare,
 	MoreHorizontal, Paperclip, Pencil, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -16,6 +16,7 @@ import { attachmentImage, type IViewerImage, ZoomableImage } from '../components
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
 import { ContextMeter, openLoginGuide, ProviderBadge, useProvider } from '../components/Usage';
+import { queueLabel, quickLabel, useQuickReplyDefault } from '../lib/quickReply';
 import { useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
@@ -149,7 +150,7 @@ function Thinking({ text, streaming }: { text: string; streaming?: boolean }) {
 	);
 }
 
-function WaitingActions({ sessionId, entryId, hasText }: { sessionId: string; entryId: string; hasText: boolean }) {
+function WaitingActions({ sessionId, entryId, canAskNow }: { sessionId: string; entryId: string; canAskNow: boolean }) {
 	const session = useSession(sessionId);
 	const [pending, setPending] = useState(false);
 	if (session?.state !== 'busy') {
@@ -169,7 +170,7 @@ function WaitingActions({ sessionId, entryId, hasText }: { sessionId: string; en
 	return (
 		<span className="inline-flex items-center gap-0.5">
 			<Clock size={11} />안 읽음
-			{hasText && <IconButton size="xs" icon={MessageCircleQuestion} label="이 글에 바로 답 받기 (하던 일은 계속)" className="text-accent" disabled={pending} onClick={() => void read(false)} />}
+			{canAskNow && <IconButton size="xs" icon={Zap} label="이 글에 바로 답 받기 (하던 일은 계속)" className="text-accent" disabled={pending} onClick={() => void read(false)} />}
 			<IconButton size="xs" icon={Square} tone="danger" label="하던 일을 멈추고 대기 중인 메시지 순서대로 읽기" disabled={pending} onClick={() => void read(true)} />
 		</span>
 	);
@@ -184,7 +185,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 						{entry.from && <span className="inline-flex items-center gap-1 text-accent"><ArrowRightLeft size={11} />{entry.from.name}</span>}
 						{entry.broadcast && <Chip tone="accent">관리창 지시</Chip>}
 						{entry.quick && <Chip tone="accent">바로 묻기</Chip>}
-						{entry.waiting && <WaitingActions key={entry.id} sessionId={sessionId} entryId={entry.id} hasText={!!entry.text.trim()} />}
+						{entry.waiting && <WaitingActions key={entry.id} sessionId={sessionId} entryId={entry.id} canAskNow={!!entry.text.trim() && !entry.attachments?.length} />}
 						<span>{formatClock(entry.ts)}</span>
 					</div>
 					<div className={cx('selectable max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md px-3.5 py-2 text-[13px]', entry.from ? 'bg-accent-soft' : 'grad-soft ring-1 ring-[color-mix(in_srgb,var(--g2)_22%,transparent)]')}>
@@ -276,7 +277,10 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 		? (options?.slashCommands ?? []).filter(command => `/${command}`.startsWith(text)).slice(0, 8)
 		: [];
 
-	const send = async (quick = false) => {
+	const preferQuick = useQuickReplyDefault();
+	const canAsk = busy && attachments.length === 0;
+	const quick = canAsk && preferQuick;
+	const send = async (now = quick) => {
 		const value = text.trim();
 		if (!value && !attachments.length) {
 			return;
@@ -284,7 +288,7 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 		const files = attachments;
 		clear();
 		setAttachments([]);
-		if (quick) {
+		if (now && canAsk) {
 			await attempt(hub.askNow(session.id, value), '묻지 못했습니다');
 		} else {
 			await attempt(hub.sendMessage(session.id, value, files), '보내지 못했습니다');
@@ -335,10 +339,10 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 									void send();
 								}
 							}}
-							placeholder={busy ? '일하는 중 · 보내면 하던 일 뒤에 읽습니다' : `${session.name}에게 메시지`}
+							placeholder={quick ? '바로 답 받기 · 하던 일은 계속합니다' : busy ? '일하는 중 · 보내면 하던 일 뒤에 읽습니다' : `${session.name}에게 메시지`}
 							className="selectable max-h-64 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13.5px] outline-none placeholder:text-faint"
 						/>
-						{busy && !empty && <IconButton icon={MessageCircleQuestion} label="지금 바로 답 받기 (하던 일은 계속)" onClick={() => void send(true)} />}
+						{canAsk && !empty && <IconButton icon={quick ? Send : Zap} label={quick ? queueLabel : quickLabel} onClick={() => void send(!quick)} />}
 						<AnimatePresence mode="wait" initial={false}>
 							{empty && busy ? (
 								<motion.span key="stop" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={{ duration: 0.14 }}>
@@ -346,7 +350,7 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 								</motion.span>
 							) : (
 								<motion.span key="send" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={{ duration: 0.14 }}>
-									<IconButton icon={Send} label={busy ? '하던 일 뒤에 읽게 보내기' : '보내기'} tone="accent" size="md" disabled={empty} onClick={() => void send()} />
+									<IconButton icon={quick ? Zap : Send} label={quick ? quickLabel : busy ? queueLabel : '보내기'} tone="accent" size="md" disabled={empty} onClick={() => void send()} />
 								</motion.span>
 							)}
 						</AnimatePresence>

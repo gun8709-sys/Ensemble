@@ -19,6 +19,7 @@ import { openLoginGuide, ProviderDetail, refreshUsage, useUsageRefreshing } from
 import { hub, mobile, native, transport, updater } from '../lib/engine';
 import { formatAgo, formatDuration } from '../lib/format';
 import { attempt, toast, useStore } from '../lib/store';
+import { setQuickReplyDefault, useQuickReplyDefault } from '../lib/quickReply';
 import { GRADIENTS, setGradient, setTheme, ThemeChoice, useGradient, useTheme } from '../lib/theme';
 
 const CLI_UPDATE_MODES: readonly { readonly mode: CliUpdateMode; readonly label: string }[] = [
@@ -703,6 +704,7 @@ function GradientPicker() {
 export function SettingsView() {
 	const providers = useStore(state => state.providers);
 	const snapshot = useStore(state => state.snapshot);
+	const quickReply = useQuickReplyDefault();
 	const theme = useTheme();
 	const checking = useUsageRefreshing();
 	const bus = snapshot?.bus;
@@ -745,6 +747,14 @@ export function SettingsView() {
 
 				<Section icon={Radio} title="세션">
 					<div className="space-y-3 text-[12.5px]">
+						<div className="flex items-center gap-3">
+							<Zap size={15} className="text-accent" />
+							<div className="flex-1">
+								<div>바로 답 받기를 기본으로 사용</div>
+								<div className="text-faint">작업 중 Enter를 누르면 하던 일을 계속하면서 답합니다. 첨부 파일이 있으면 작업 뒤에 읽습니다.</div>
+							</div>
+							<Toggle on={quickReply} onChange={setQuickReplyDefault} label="바로 답 받기를 기본으로 사용" />
+						</div>
 						<div className="flex items-center gap-3">
 							<span className="flex-1">오래 쉰 세션 정리 <span className="text-faint">(프로세스만 끄고 대화는 남김, 늘 깨어 있는 세션은 빼고)</span></span>
 							<select value={snapshot?.idleCleanupMs ?? 0} onChange={event => void attempt(hub.setIdleCleanup(Number(event.target.value)))} className="h-8 rounded-lg border border-line bg-sunken px-2 outline-none">
