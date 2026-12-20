@@ -405,7 +405,7 @@ export interface ISessionPlacement {
 // ---- AI일감 ----
 
 /** 예정, 진행 중, 완료, 보류. 보류는 기록과 맞추려고 값을 'unknown' 으로 둔다 (상태를 정하지 않은 일감도 보류다). */
-export type TaskStatus = 'todo' | 'doing' | 'done' | 'unknown';
+export type TaskStatus = 'unknown' | 'todo' | 'doing' | 'review' | 'done';
 
 /**
  * 일감의 사건 하나. 사건의 종류와 일감이 생기고 끝나는 규칙은 common/taskFlow.ts 첫머리에 있다.

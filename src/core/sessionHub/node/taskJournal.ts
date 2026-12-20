@@ -131,7 +131,7 @@ interface ITaskOverrides {
 	deleted?: boolean;
 }
 
-const VALID_STATUS = new Set<TaskStatus>(['todo', 'doing', 'done', 'unknown']);
+const VALID_STATUS = new Set<TaskStatus>(['unknown', 'todo', 'doing', 'review', 'done']);
 
 /** 사건이 마지막으로 남긴 상태와 그 시각. 화면에서 바꾼 상태가 더 새것이면 그것을 쓴다. */
 function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides | undefined): TaskStatus {
@@ -139,11 +139,13 @@ function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides |
 	let statusAt = 0;
 	for (const event of events) {
 		if (event.status && VALID_STATUS.has(event.status)) {
+			// 검토 중에 늦게 도착한 작업 기록이 잠금을 풀지 못하게 한다.
+			if (status === 'review' && !(event.status === 'done' && event.kind === 'status' && event.actor === 'user')) { continue; }
 			status = event.status;
 			statusAt = event.ts;
 		}
 	}
-	if (override?.status && (override.statusAt ?? 0) >= statusAt) {
+	if (status !== 'review' && override?.status && (override.statusAt ?? 0) >= statusAt) {
 		status = override.status;
 	}
 	return status;
@@ -161,6 +163,7 @@ export class TaskJournal {
 	private events: ITaskEvent[] | undefined;
 	private overrides: Record<string, ITaskOverrides> | undefined;
 	private loadedSize = -1;
+	private legacyBytes = 0;
 	private watcher: fs.FSWatcher | undefined;
 	private readonly changeScheduler = this.teardown.hold(new DelayedTask(() => this.onFileChanged(), 250));
 	/** 일감 키 → 상태. 기록이 바뀌면 다시 셈한다. */
@@ -190,6 +193,14 @@ export class TaskJournal {
 
 	private async load(): Promise<void> {
 		await fs.promises.mkdir(this.dir, { recursive: true });
+		// 처음 적용하기 전 기록만 예전 자동 완료를 인정한다. 구버전 스크립트가 나중에 쓴 done도 검토 대상이다.
+		const marker = join(this.dir, 'review-start.offset');
+		if (!fs.existsSync(marker)) {
+			const size = fs.existsSync(this.eventsPath) ? fs.statSync(this.eventsPath).size : 0;
+			try { fs.writeFileSync(marker, String(size), { flag: 'wx' }); }
+			catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
+		}
+		this.legacyBytes = Number(fs.readFileSync(marker, 'utf8')) || 0;
 		this.reload();
 		if (this.disposed) {
 			return;
@@ -213,14 +224,17 @@ export class TaskJournal {
 			const bytes = fs.readFileSync(this.eventsPath);
 			this.loadedSize = bytes.length;
 			const raw = bytes.toString('utf8').replace(/^﻿/, '');
+			let offset = bytes.length - Buffer.byteLength(raw);
 			for (const line of raw.split('\n')) {
+				offset += Buffer.byteLength(line) + 1;
 				if (!line.trim()) {
 					continue;
 				}
 				try {
 					const event = JSON.parse(line) as ITaskEvent;
 					if (event && typeof event.issueKey === 'string' && typeof event.kind === 'string') {
-						events.push({ ...event, id: event.id ?? randomUUID(), ts: event.ts ?? 0, summary: String(event.summary ?? '') });
+						const status = offset - 1 > this.legacyBytes && event.status === 'done' && !(event.kind === 'status' && event.actor === 'user') ? 'review' : event.status;
+						events.push({ ...event, status, id: event.id ?? randomUUID(), ts: event.ts ?? 0, summary: String(event.summary ?? '') });
 					}
 				} catch {
 					// 깨진 줄은 건너뛴다.

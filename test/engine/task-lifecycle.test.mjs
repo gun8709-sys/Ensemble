@@ -1,5 +1,5 @@
 // AI일감의 일생: 에이전트가 일을 시작하면 생기고, 단계·지시·도우미 갈래·커밋을 사건으로 남기며,
-// 단계를 다 끝내고 보고하면 끝난다. 흐름 그래프는 도우미에서 갈라졌다가 결과에서 합쳐진다.
+// 단계를 다 끝내고 보고하면 검토로 넘어간다. 흐름 그래프는 도우미에서 갈라졌다가 결과에서 합쳐진다.
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -177,7 +177,7 @@ describe('일감 규칙', () => {
 
 describe('일감의 일생 (세션 허브)', () => {
 
-	test('일을 알리면 일감이 생기고, 단계·커밋·보고를 남긴 뒤 단계를 다 끝내면 완료된다', async () => {
+	test('일을 알리면 일감이 생기고, 단계·커밋·보고를 남긴 뒤 단계를 다 끝내면 검토로 넘어간다', async () => {
 		const hub = await openHub();
 		try {
 			const { core } = hub;
@@ -206,18 +206,18 @@ describe('일감의 일생 (세션 허브)', () => {
 			await agent.reply('토큰이 만료되면 갱신하도록 고쳤습니다.');
 			await untilSettled(core, session.id);
 
-			const task = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'done'), '일감 완료');
+			const task = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'review'), '일감 검토');
 			const events = await core.getTaskEvents('AI-1');
 			const snapshot = (await core.getSnapshot()).sessions;
 			assert.deepStrictEqual({
 				events: events.map(item => [item.kind, item.summary, item.progress, item.actor, item.cl, item.status]),
-				task: [task.title, task.purpose, task.progress, task.changes, task.sessionIds, task.closedAt >= task.createdAt],
+				task: [task.title, task.purpose, task.progress, task.changes, task.sessionIds, task.closedAt === undefined],
 				born: [events[0].origin, events[0].sessionName],
 				commit: [events[3].vcs, events[3].branch, events[3].repo],
 				// 앙상블이 지은 키는 세션 이름 앞에 붙이지 않는다. 짧은 대화 세션에는 일감이 없다.
 				sessions: snapshot.map(item => [item.name, item.issueKey]).sort(),
 				keys: (await core.getTasks()).map(item => item.issueKey),
-				// 보고에는 그 차례에 일한 시간이, 완료 사건에는 끝날 때의 총합이 실린다.
+				// 보고에는 그 차례에 일한 시간이, 검토 사건에는 끝날 때의 총합이 실린다.
 				effort: [events[5].durationMs, events[6].agentMs, events[6].agentCount, events[6].workMs === task.workMs, task.agentMs, task.agentCount],
 			}, {
 				events: [
@@ -227,7 +227,7 @@ describe('일감의 일생 (세션 허브)', () => {
 					['commit', '토큰 만료 시 갱신', undefined, 'agent', '4f2a1c9', undefined],
 					['step', '고치기', 100, 'agent', undefined, undefined],
 					['report', '토큰이 만료되면 갱신하도록 고쳤습니다.', 100, 'agent', undefined, undefined],
-					['status', '알린 단계를 모두 끝내고 보고함', 100, 'system', undefined, 'done'],
+					['status', '알린 단계를 모두 끝내고 보고함', 100, 'system', undefined, 'review'],
 				],
 				task: ['토큰 만료 처리 고치기', '로그인 토큰이 만료되면 튕기는 버그 고쳐줘', 100, ['4f2a1c9'], [session.id], true],
 				born: ['chat', '로그인'],
@@ -236,6 +236,10 @@ describe('일감의 일생 (세션 허브)', () => {
 				keys: ['AI-1'],
 				effort: [12, 12, 1, true, 12, 1],
 			});
+
+			await assert.rejects(core.sendMessage(session.id, '검토 중 추가 지시', []), /검토/);
+			assert.deepStrictEqual(await core.getTaskEvents('AI-1'), events);
+			await core.setTaskStatus('AI-1', 'done');
 
 			// 끝난 일감의 세션에 일감 키 없이 다시 지시하면, 끝난 일감을 다시 열지 않고 새 일감으로 남긴다.
 			await core.sendMessage(session.id, '만료 직전에도 미리 갱신해줘', []);
@@ -257,6 +261,9 @@ describe('일감의 일생 (세션 허브)', () => {
 			});
 
 			// 보드에서 옮기면 사용자의 상태 사건이 남는다.
+			await assert.rejects(core.setTaskStatus('AI-2', 'done'), /검토/);
+			assert.equal((await core.getTasks()).find(item => item.issueKey === 'AI-2').status, 'doing');
+			await core.setTaskStatus('AI-2', 'review');
 			await core.setTaskStatus('AI-2', 'done');
 			const moved = (await core.getTaskEvents('AI-2')).at(-1);
 			assert.deepStrictEqual([moved.kind, moved.status, moved.actor, moved.summary, moved.agentCount], ['status', 'done', 'user', '사용자가 완료(으)로 옮김', 1]);
@@ -388,7 +395,8 @@ describe('일감의 일생 (세션 허브)', () => {
 			agent.emit({ type: 'tool-start', id: 't1', name: 'TodoWrite', title: '할 일', rawInput: { todos: [{ content: '원인 찾기', status: 'completed', activeForm: '원인 찾는 중' }, { content: '고치기', status: 'completed', activeForm: '고치는 중' }] } });
 			await agent.reply('고쳤습니다.');
 			await untilSettled(core, session.id);
-			await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status === 'done', 'AI-1 완료');
+			await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status === 'review', 'AI-1 검토');
+			await core.setTaskStatus('AI-1', 'done');
 
 			// 6시간 보호 뒤에는 끝난 일감의 세션에 새 일을 맡겨도 된다.
 			assert.equal((await core.planDispatch('결제 문서 정리해줘')).route, 'new');
@@ -424,7 +432,7 @@ describe('일감의 일생 (세션 허브)', () => {
 				plan: ['idle', true, 'idle', undefined],
 				restarted: [true, false, undefined],
 				bound: 'AI-1',
-				first: ['born', 'work', 'step', 'step', 'report', 'status', 'assign', 'message', 'report'],
+				first: ['born', 'work', 'step', 'step', 'report', 'status', 'status', 'assign', 'message', 'report'],
 				second: ['born', 'dispatch', '결제 문서 정리해줘', ['born', 'work', 'report']],
 				status: [['AI-1', 'doing'], ['AI-2', 'doing']],
 			});
@@ -434,7 +442,7 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
-	test('보고를 마친 세션이 끝나지 않은 일감에서 새 일을 받아 새 이름을 알리면 새 일감으로 나뉜다. 이어지는 지시·단계가 남은 보고는 나누지 않는다', async () => {
+	test('보고 뒤 새 이름을 알려도 단계 유무와 관계없이 같은 일감에 남는다', async () => {
 		const hub = await openHub();
 		try {
 			const { core } = hub;
@@ -453,15 +461,11 @@ describe('일감의 일생 (세션 허브)', () => {
 			await hub.agentFor(session.id).reply('설명을 붙였습니다.');
 			await untilSettled(core, session.id);
 			const kept = [await keyOf(session.id), (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status];
-			// 상관없는 새 일: 새 이름을 알리면 앞 일감은 끝나고 새 일감이 생긴다
 			await core.sendMessage(session.id, '휴대폰 입력창이 너무 커요', []);
 			work('w3', '입력창 높이 오류 찾는 중', '입력창 높이 수정');
-			await until(async () => await keyOf(session.id) === 'AI-2', '새 일감 AI-2');
 			await hub.agentFor(session.id).reply('입력창 높이를 고쳤습니다.');
 			await untilSettled(core, session.id);
 			const first = await core.getTaskEvents('AI-1');
-			const second = await core.getTaskEvents('AI-2');
-			const closed = first.at(-1);
 
 			// 알린 단계가 남은 채 보고한 세션(리뷰를 기다리는 중 등)은 새 이름을 알려도 나누지 않는다
 			const waiting = await core.createSession({ kind: 'claude', cwd: hub.dir });
@@ -477,18 +481,15 @@ describe('일감의 일생 (세션 허브)', () => {
 
 			assert.deepStrictEqual({
 				kept,
-				closed: [closed.kind, closed.status, closed.actor, closed.progress, closed.summary, closed.agentCount],
+				key: await keyOf(session.id),
 				first: first.map(item => item.kind),
-				second: [second[0].kind, second[0].evidence, second[0].purpose, second.map(item => item.kind)],
 				status: (await core.getTasks()).filter(item => item.issueKey !== waitingKey).map(item => [item.issueKey, item.status]).sort(),
 				waiting: [await keyOf(waiting.id), (await core.getTasks()).find(item => item.issueKey === waitingKey)?.status],
 			}, {
 				kept: ['AI-1', 'doing'],
-				closed: ['status', 'done', 'system', 100, '보고를 마친 뒤 새 일("입력창 높이 수정")을 받아 끝난 것으로 봄', 1],
-				// 새 일의 지시는 받은 때 아직 앞 일감에 묶여 있어 앞 일감에 남고, 새 일감의 목적이 된다.
-				first: ['born', 'work', 'report', 'message', 'work', 'report', 'message', 'status'],
-				second: ['born', 'AI-1 다음 일', '휴대폰 입력창이 너무 커요', ['born', 'work', 'report']],
-				status: [['AI-1', 'done'], ['AI-2', 'doing']],
+				key: 'AI-1',
+				first: ['born', 'work', 'report', 'message', 'work', 'report', 'message', 'work', 'report'],
+				status: [['AI-1', 'doing']],
 				waiting: [waitingKey, 'doing'],
 			});
 		} finally {
@@ -497,13 +498,12 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
-	test('이름을 고정한 세션은 앞서 알린 작업 이름과 견주고, 새 일 지시 뒤 일하는 중에 덧붙인 말은 나누기를 막지 않는다', async () => {
+	test('세션 이름을 고정하거나 작업 중 지시를 덧붙여도 이름 변경으로 일감이 나뉘지 않는다', async () => {
 		const hub = await openHub();
 		try {
 			const { core } = hub;
 			const keyOf = async id => (await core.getSnapshot()).sessions.find(item => item.id === id)?.issueKey;
 			const statusOf = async key => (await core.getTasks()).find(item => item.issueKey === key)?.status;
-			// 사용자가 이름을 고정한 세션: 같은 alias 로 이어지면 남고, 다른 alias 로 새 일을 하면 나뉜다
 			const locked = await core.createSession({ kind: 'claude', cwd: hub.dir });
 			await core.updateSession(locked.id, { name: '내가 지은 이름' });
 			const work = (id, task, alias) => hub.agentFor(locked.id).emit({ type: 'tool-start', id, name: WORK_STATUS, title: '작업 알림', rawInput: { task, alias } });
@@ -519,12 +519,10 @@ describe('일감의 일생 (세션 허브)', () => {
 			const kept = [await keyOf(locked.id) === lockedKey, await statusOf(lockedKey)];
 			await core.sendMessage(locked.id, '결제 문서 정리해줘', []);
 			work('w3', '결제 문서 정리 중', '결제 문서');
-			await until(async () => (await keyOf(locked.id)) !== lockedKey && !!(await keyOf(locked.id)), '고정 이름 세션의 새 일감');
 			await hub.agentFor(locked.id).reply('정리했습니다.');
 			await untilSettled(core, locked.id);
-			const lockedSplit = [await statusOf(lockedKey), (await core.getTaskEvents(lockedKey)).at(-1).sessionName, (await core.getSnapshot()).sessions.find(item => item.id === locked.id).name];
+			const lockedState = [await keyOf(locked.id), await statusOf(lockedKey), (await core.getTaskEvents(lockedKey)).at(-1).sessionName, (await core.getSnapshot()).sessions.find(item => item.id === locked.id).name];
 
-			// 새 일을 지시한 뒤 일하는 중에 한마디 덧붙여도, 새 이름을 알리면 나뉜다
 			const plain = await core.createSession({ kind: 'claude', cwd: hub.dir });
 			const emit = (id, task, alias) => hub.agentFor(plain.id).emit({ type: 'tool-start', id, name: WORK_STATUS, title: '작업 알림', rawInput: { task, alias } });
 			await core.sendMessage(plain.id, '로그인 오류 고쳐줘', []);
@@ -536,19 +534,17 @@ describe('일감의 일생 (세션 허브)', () => {
 			const busy = (await core.getSnapshot()).sessions.find(item => item.id === plain.id).state;
 			await core.sendMessage(plain.id, '참고로 관리창 입력창도요', []);
 			emit('p2', '입력창 높이 오류 찾는 중', '입력창 높이 수정');
-			await until(async () => (await keyOf(plain.id)) !== plainKey && !!(await keyOf(plain.id)), '입력창 새 일감');
 			await hub.agentFor(plain.id).reply('입력창 높이를 고쳤습니다.');
 			await untilSettled(core, plain.id);
 
 			assert.deepStrictEqual({
 				kept,
-				lockedSplit,
-				plain: [busy, await statusOf(plainKey), (await core.getTaskEvents(plainKey)).at(-1).summary],
+				lockedState,
+				plain: [busy, await keyOf(plain.id), await statusOf(plainKey), (await core.getTaskEvents(plainKey)).at(-1).summary],
 			}, {
 				kept: [true, 'doing'],
-				// 옛 일감의 끝 사건에는 옛 이름이 남고, 고정한 세션 이름은 바뀌지 않는다
-				lockedSplit: ['done', '내가 지은 이름', '내가 지은 이름'],
-				plain: ['busy', 'done', '보고를 마친 뒤 새 일("입력창 높이 수정")을 받아 끝난 것으로 봄'],
+				lockedState: [lockedKey, 'doing', '내가 지은 이름', '내가 지은 이름'],
+				plain: ['busy', plainKey, 'doing', '입력창 높이를 고쳤습니다.'],
 			});
 		} finally {
 			await hub.close();
@@ -590,7 +586,7 @@ describe('일감의 일생 (세션 허브)', () => {
 			const { stdout } = await promisify(execFile)(process.execPath, [
 				join(repoRoot, 'scripts', 'task-event.mjs'), '--kind', 'status', '--summary', '검토 끝', '--status', 'done', '--progress', '100',
 			], { env: { ...process.env, ENSEMBLE_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: session.id, ENSEMBLE_ISSUE_KEY: '' } });
-			const done = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'done'), '스크립트로 완료');
+			const done = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'review'), '스크립트로 검토');
 			assert.deepStrictEqual([stdout.startsWith('기록했습니다: AI-1 status'), done.progress], [true, 100]);
 		} finally {
 			await hub.close();
@@ -598,7 +594,7 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
-	test('단계를 알리지 않고 보고한 뒤 오래 쉬면 일감이 끝나고, 남은 단계가 있으면 끝나지 않는다', async () => {
+	test('단계 없이 보고한 뒤 30분이 지나면 검토로 넘어가고 남은 단계가 있으면 진행 중으로 유지한다', async () => {
 		const hub = await openHub();
 		try {
 			const { core } = hub;
@@ -621,7 +617,7 @@ describe('일감의 일생 (세션 허브)', () => {
 			await untilSettled(core, waiting.id);
 
 			// 아직 오래 쉬지 않았으면 끝내지 않는다
-			assert.deepStrictEqual(await core.finishIdleTasks(Date.now()), []);
+			assert.deepStrictEqual(await core.finishIdleTasks(Date.now() + 29 * 60_000), []);
 			assert.deepStrictEqual(await core.finishIdleTasks(later()), ['AI-1']);
 			const tasks = await core.getTasks();
 			const last = (await core.getTaskEvents('AI-1')).at(-1);
@@ -630,16 +626,14 @@ describe('일감의 일생 (세션 허브)', () => {
 				last: [last.kind, last.status, last.actor, last.progress, last.summary],
 				again: await core.finishIdleTasks(later()),
 			}, {
-				status: ['done', 'doing'],
-				last: ['status', 'done', 'system', 100, '보고를 마치고 30분 동안 다음 지시가 없어 끝난 것으로 봄'],
+				status: ['review', 'doing'],
+				last: ['status', 'review', 'system', 100, '보고를 마치고 30분 동안 다음 지시가 없어 검토로 옮김'],
 				again: [],
 			});
 
-			// 지시 없이 일이 이어지면(스스로 깨어남 등) 끝남을 거두고 다시 연다
-			await agent.reply('이어서 마무리했습니다.');
-			await untilSettled(core, plain.id);
-			await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status === 'doing', 'AI-1 다시 열림');
-			assert.equal((await core.getTaskEvents('AI-1')).at(-2).summary, '끝난 것으로 본 뒤 일이 이어져 다시 엶');
+			await assert.rejects(core.sendMessage(plain.id, '이어서 마무리해줘', []), /검토/);
+			await assert.rejects(core.setTaskStatus('AI-1', 'doing'), /검토/);
+			assert.equal((await core.getTasks()).find(item => item.issueKey === 'AI-1').status, 'review');
 
 			// 다른 세션에 보내고 답을 기다리는 세션은 오래 쉬어도 끝내지 않는다
 			const asking = await core.createSession({ kind: 'claude', name: '리뷰 기다림', cwd: hub.dir });

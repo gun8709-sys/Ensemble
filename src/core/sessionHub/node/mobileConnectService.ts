@@ -60,6 +60,7 @@ interface IMobileHub {
 	setIdleCleanup(ms: number): Promise<void>;
 	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
 	deleteTask(issueKey: string): Promise<void>;
+	setTaskStatus(issueKey: string, status: 'done'): Promise<void>;
 	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
 	resumeStalled(): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
@@ -1315,11 +1316,11 @@ export class MobileConnectCore implements IMobileConnectService {
 		const sessions = new Map(snapshot.sessions.map(session => [session.id, session]));
 		const layout = layoutTaskFlow(events);
 		const work = measureTaskWork(events, task?.status ?? 'unknown');
-		// 보고서: 보고 사건마다 이어진 보고, 그리고 끝난 일감이면 마지막 보고 (새것부터 고른다).
+		// 보고서: 보고 사건마다 이어진 보고, 그리고 검토 중이거나 끝난 일감이면 마지막 보고 (새것부터 고른다).
 		const reports = taskReportEvents(events).length ? await hub.getReports(TASK_REPORT_LOOKUP) : [];
 		const reported = taskReports(events, reports);
 		const reportIds = new Map(reported.flatMap(item => item.report ? [[item.event.id, item.report.id] as const] : []));
-		const latest = task?.status === 'done' ? reported.find(item => item.report)?.report : undefined;
+		const latest = task?.status === 'review' || task?.status === 'done' ? reported.find(item => item.report)?.report : undefined;
 		// 세션 이름: 지금 이름이 있으면 그것, 없으면 기록에 남은 이름.
 		const names = new Map<string, string>();
 		for (const lane of layout.lanes) {
@@ -1594,6 +1595,18 @@ export class MobileConnectCore implements IMobileConnectService {
 				}
 				await hub.deleteTask(text('issueKey'));
 				return { ok: true };
+			case '/api/approve-task': {
+				const issueKey = text('issueKey').trim();
+				if (!issueKey) {
+					throw new RequestError(400, '완료할 일감을 고르세요.');
+				}
+				const task = (await hub.getTasks()).find(item => item.issueKey === issueKey);
+				if (task?.status !== 'review') {
+					throw new RequestError(409, '검토 중인 일감만 완료로 옮길 수 있습니다.');
+				}
+				await hub.setTaskStatus(issueKey, 'done');
+				return { ok: true };
+			}
 			case '/api/finish-task':
 			case '/api/finish-task-with-claude':
 				// 클로드 요청은 이름이 다른 경로로 받는다. 옛 PC 에서 기존 담당 세션으로 잘못 보내는 일을 막는다.

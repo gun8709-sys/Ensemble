@@ -3990,6 +3990,7 @@ a.agent-main:active {
 }
 
 .stat.doing .stat-count { color: var(--busy); }
+.stat.review .stat-count { color: var(--question); }
 .stat.done .stat-count { color: var(--awake); }
 .stat.unknown .stat-count { color: var(--muted); }
 
@@ -4027,6 +4028,7 @@ a.agent-main:active {
 }
 
 .task-col.doing .task-col-mark { color: var(--busy); }
+.task-col.review .task-col-mark { color: var(--question); }
 .task-col.done .task-col-mark { color: var(--awake); }
 
 .task-col-count {
@@ -4059,6 +4061,7 @@ a.agent-main:active {
 }
 
 .task-card.doing { border-left-color: var(--busy); }
+.task-card.review { border-left-color: var(--question); }
 .task-card.done { border-left-color: var(--awake); }
 .task-card.unknown { border-left-style: dashed; }
 
@@ -4278,6 +4281,7 @@ a.agent-main:active {
 }
 
 .pill.task-status.doing { color: var(--busy); }
+.pill.task-status.review { color: var(--question); }
 .pill.task-status.done { color: var(--awake); }
 
 .task-purpose-line {
@@ -4854,7 +4858,7 @@ a.agent-main:active {
 
 	.task-board:not(.single) {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(170px, 1fr));
+		grid-template-columns: repeat(5, minmax(170px, 1fr));
 		gap: 12px;
 		align-items: start;
 	}

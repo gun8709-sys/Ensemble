@@ -817,6 +817,19 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal((await api(mobile, phone.token, '/api/overview')).json.sessions.length, before, '거절하면 세션을 만들지 않는다');
 	});
 
+	test('휴대폰 사용자는 검토 중인 일감만 완료로 옮긴다', async () => {
+		const issueKey = 'MOB-141';
+		const approve = () => api(mobile, phone.token, '/api/approve-task', { issueKey });
+		await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '검토 시험', status: 'doing' });
+		assert.equal((await approve()).status, 409);
+		await hub.core.setTaskStatus(issueKey, 'review');
+		const tasks = (await api(mobile, phone.token, '/api/tasks')).json.tasks;
+		assert.equal(tasks.find(task => task.issueKey === issueKey).status, 'review');
+		assert.equal((await approve()).status, 200);
+		assert.equal((await hub.core.getTasks()).find(task => task.issueKey === issueKey).status, 'done');
+		assert.equal((await approve()).status, 409);
+	});
+
 	test('휴대폰에서 코덱스 일감을 클로드에 넘겨 완료를 요청한다', async () => {
 		const issueKey = 'MOB-2';
 		const source = await hub.core.createSession({ kind: 'codex', issueKey });

@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // unknown 은 화면에 "보류"로 보인다. hold 로 적어도 unknown 으로 남긴다.
-const STATUSES = ['todo', 'doing', 'done', 'unknown', 'hold'];
+const STATUSES = ['todo', 'doing', 'review', 'done', 'unknown', 'hold'];
 const KINDS = ['born', 'assign', 'work', 'step', 'message', 'handoff', 'question', 'answer', 'feedback', 'fork', 'join', 'status', 'commit', 'push', 'note', 'report'];
 const FIELDS = ['issue', 'kind', 'summary', 'title', 'status', 'repo', 'worktree', 'cl', 'evidence', 'cause', 'session', 'session-name', 'from', 'to', 'progress', 'purpose', 'vcs', 'branch'];
 const KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
@@ -33,7 +33,7 @@ function usage(message) {
 		`  --kind <종류>       ${KINDS.join(', ')}`,
 		'  --summary <글>      한 줄 요약',
 		'  --title <글>        일감 제목 (보드 카드에 표시)',
-		'  --status <상태>     todo(예정) | doing(진행 중) | done(완료) | hold(보류, unknown 과 같음)',
+		'  --status <상태>     todo(예정) | doing(진행 중) | review(검토, done 과 같음) | hold(보류, unknown 과 같음)',
 		'  --repo <이름>       저장소',
 		'  --worktree <경로>   작업 폴더',
 		'  --cl <번호>         커밋 해시 또는 변경 목록 번호',
@@ -147,6 +147,7 @@ if (!values.summary) {
 if (values.status && !STATUSES.includes(values.status)) {
 	usage(`--status 는 ${STATUSES.join(', ')} 중 하나여야 합니다.`);
 }
+if (values.status === 'done') { values.status = 'review'; }
 if (values.status === 'hold') {
 	values.status = 'unknown';
 }

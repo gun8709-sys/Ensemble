@@ -309,6 +309,7 @@
 		status: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16z',
 		note: 'M9 3h6l-1 6 3 3H7l3-3zM12 12v9',
 		todo: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16z',
+		review: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
 		doing: 'M7 5l12 7-12 7z',
 		done: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM8 12l3 3 5-6',
 		unknown: 'M9 6v12M15 6v12',
@@ -5108,7 +5109,7 @@
 	// PC 의 AI일감 보드와 일감 흐름을 휴대폰에서 본다.
 	// 흐름의 배치(줄·칸)와 작업 시간은 PC 가 흐름 그래프와 같은 코드로 계산해 내려주므로 PC 와 같은 그림이 된다.
 
-	const TASK_COLUMNS = [['todo', '예정'], ['doing', '진행 중'], ['done', '완료'], ['unknown', '보류']];
+	const TASK_COLUMNS = [['unknown', '보류'], ['todo', '예정'], ['doing', '진행'], ['review', '검토'], ['done', '완료']];
 	const TASK_KIND_LABEL = {
 		born: '일감 생김', assign: '배정', start: '시작', work: '작업 시작', step: '단계 끝', message: '메시지', handoff: '인계', question: '질문', answer: '답변',
 		feedback: '피드백', fork: '나눔 (도우미)', join: '합침 (도우미 결과)', status: '상태', commit: '커밋', push: '올림', note: '메모', report: '보고',
@@ -5256,7 +5257,7 @@
 					continue;
 				}
 				const list = tasks.filter(task => task.status === status).sort((a, b) => b.updatedAt - a.updatedAt);
-				// 휴대폰에서 전체를 볼 때는 빈 칸을 감춘다. 넓은 화면에서는 PC 보드처럼 네 칸을 다 둔다 (CSS).
+				// 휴대폰에서 전체를 볼 때는 빈 칸을 감춘다. 넓은 화면에서는 PC 보드처럼 다섯 칸을 다 둔다 (CSS).
 				const column = el('section', 'task-col ' + status + (list.length ? '' : ' is-empty'));
 				const head = el('div', 'task-col-head');
 				const mark = el('span', 'task-col-mark');
@@ -5416,7 +5417,7 @@
 		root.textContent = '';
 		const bar = header(issueKey, '', {
 			back: '#/tasks',
-			actions: [{ icon: 'trash', label: '일감 지우기', run: () => deleteTaskFromPhone(issueKey) }],
+			actions: [{ node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
 		});
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
@@ -5487,6 +5488,7 @@
 		const task = data.task;
 		const page = view.page;
 		const titles = view.bar.querySelector('.bar-titles');
+		view.bar.querySelector('.task-delete').hidden = task?.status === 'review';
 		titles.textContent = '';
 		titles.appendChild(el('div', 'bar-title', task && task.title ? task.title : view.issueKey));
 		titles.appendChild(el('div', 'bar-sub', view.issueKey + (task ? ' · ' + taskStatusLabel(task.status) : '')));
@@ -5847,7 +5849,7 @@
 		const icon = el('span', 'tf-icon');
 		icon.appendChild(svgIcon(done ? 'done' : 'open'));
 		head.appendChild(icon);
-		head.appendChild(el('span', 'tf-who', done ? '끝' : '진행 중'));
+		head.appendChild(el('span', 'tf-who', done ? '끝' : task ? taskStatusLabel(task.status) : '진행 중'));
 		if (done && task.closedAt) {
 			head.appendChild(el('span', 'tf-at', clockText(task.closedAt)));
 		}
@@ -5882,26 +5884,42 @@
 				}
 			});
 		}
-		if (!done && task) {
-			// 멈춘 일감: 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킨다 (PC 일감 화면의 완료까지 하기와 같다).
+		if (task && task.status === 'review') {
+			const approve = button('tf-report tf-finish', null, async domEvent => {
+				domEvent.stopPropagation();
+				if (!await ask('검토 완료', task.issueKey + ' ' + (task.title || '') + ' 일감을 완료로 옮길까요?', '완료로 이동')) {
+					return;
+				}
+				try {
+					await api('/api/approve-task', { issueKey: task.issueKey });
+					toast(task.issueKey + ' 일감을 완료로 옮겼습니다.');
+				} catch (error) {
+					toast(error instanceof NetworkError ? 'PC에 닿지 않아 완료 여부를 확인하지 못했습니다.' : (error.message || '완료로 옮기지 못했습니다.'));
+				}
+				refreshTask();
+			});
+			approve.appendChild(svgIcon('done'));
+			approve.appendChild(el('span', null, '완료로 이동'));
+			card.appendChild(approve);
+		} else if (!done && task) {
 			const actions = el('div', 'tf-finish-actions');
 			const finish = button('tf-report tf-finish', null, domEvent => {
 				domEvent.stopPropagation();
 				finishTaskFromPhone(task);
 			});
 			finish.appendChild(svgIcon('done'));
-			finish.appendChild(el('span', null, '완료까지 하기'));
-			actions.appendChild(tip(finish, '완료까지 하기 · 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킵니다'));
+			finish.appendChild(el('span', null, '남은 작업 요청'));
+			actions.appendChild(tip(finish, '남은 작업 요청 · 이 일감을 하던 세션에 남은 일을 끝내고 검토로 옮기라고 시킵니다'));
 			const handoff = button('tf-report tf-finish', null, domEvent => {
 				domEvent.stopPropagation();
 				finishTaskFromPhone(task, true);
 			});
 			handoff.appendChild(svgIcon('handoff'));
-			handoff.appendChild(el('span', null, '클로드에게 완료 요청'));
+			handoff.appendChild(el('span', null, '클로드에게 남은 작업 요청'));
 			actions.appendChild(handoff);
 			card.appendChild(actions);
 		}
-		if (done && report) {
+		if ((done || task?.status === 'review') && report) {
 			const link = reportLink(report.id, '보고서' + (report.files ? ' · 파일 ' + report.files + '개' : ''));
 			tip(link, (report.sessionName ? report.sessionName + '의 ' : '') + '마지막 보고 · ' + clockText(report.ts));
 			card.appendChild(link);
@@ -5918,18 +5936,18 @@
 		return card;
 	}
 
-	/** 멈춘 일감을 완료까지 하라고 시킨다. 맡길 세션은 PC 가 고르고, 맡길 수 없으면 까닭을 알린다. */
+	/** 멈춘 일감을 검토 단계까지 진행하도록 요청한다. 맡길 세션은 PC 가 고르고, 맡길 수 없으면 까닭을 알린다. */
 	async function finishTaskFromPhone(task, toClaude = false) {
 		const progress = task.progress !== undefined && task.progress !== null ? ' (지금 ' + task.progress + '%)' : '';
-		const action = toClaude ? '클로드에게 완료 요청' : '완료까지 하기';
+		const action = toClaude ? '클로드에게 남은 작업 요청' : '남은 작업 요청';
 		const recipient = toClaude ? '클로드 세션' : '이 일감을 하던 세션';
-		if (!await ask(action, task.issueKey + (task.title ? ' ' + task.title : '') + ' 일감' + progress + '을 완료까지 끝내라고 ' + recipient + '에 보낼까요? 남은 리뷰·커밋·패치까지 마치고 완료로 기록하게 합니다.', '보내기')) {
+		if (!await ask(action, task.issueKey + (task.title ? ' ' + task.title : '') + ' 일감' + progress + '의 남은 작업을 마치도록 ' + recipient + '에 보낼까요? 남은 리뷰·커밋·패치까지 마치고 검토로 옮깁니다. 완료는 직접 확정하세요.', '보내기')) {
 			return;
 		}
 		try {
 			const path = toClaude ? '/api/finish-task-with-claude' : '/api/finish-task';
 			const result = await api(path, { issueKey: task.issueKey });
-			toast(result.sessionName + '에게 ' + task.issueKey + ' 을(를) 완료까지 하라고 보냈습니다.');
+			toast(result.sessionName + '에게 ' + task.issueKey + '의 남은 작업을 요청했습니다.');
 			refreshTask();
 		} catch (error) {
 			toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '보내지 못했습니다.'));

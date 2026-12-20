@@ -1,8 +1,8 @@
-// AI일감: 보드(예정·진행 중·보류·완료)와 일감 하나의 작업 흐름.
+// AI일감: 보드(보류·예정·진행·검토·완료)와 일감 하나의 작업 흐름.
 
 import { AnimatePresence, motion } from 'motion/react';
 import {
-	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
+	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, ClipboardCheck, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
 	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,11 +21,22 @@ import { attempt, toast, useStore } from '../lib/store';
 import { ReportItem } from './Reports';
 
 const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
-	{ status: 'todo', label: '예정', icon: CircleDashed, tone: 'text-muted' },
-	{ status: 'doing', label: '진행 중', icon: CircleDot, tone: 'text-accent' },
 	{ status: 'unknown', label: '보류', icon: PauseCircle, tone: 'text-warn' },
+	{ status: 'todo', label: '예정', icon: CircleDashed, tone: 'text-muted' },
+	{ status: 'doing', label: '진행', icon: CircleDot, tone: 'text-accent' },
+	{ status: 'review', label: '검토', icon: ClipboardCheck, tone: 'text-accent' },
 	{ status: 'done', label: '완료', icon: CheckCircle2, tone: 'text-ok' },
 ];
+
+function canMoveTask(from: TaskStatus, to: TaskStatus): boolean {
+	return from !== to && (from === 'review' ? to === 'done' : to !== 'done');
+}
+
+function moveTask(task: ITask, to: TaskStatus) {
+	if (canMoveTask(task.status, to)) {
+		void attempt(hub.setTaskStatus(task.issueKey, to), '상태를 바꾸지 못했습니다');
+	}
+}
 
 /** 일감의 지금 작업 세션과 그 세션 (PC·휴대폰이 같은 기준: taskWorkSession). */
 function useWorkSession(task: ITask) {
@@ -70,8 +81,8 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 			layoutId={`task-${task.issueKey}`}
 			type="button"
 			draggable
-			onDragStart={event => {
-				(event as unknown as React.DragEvent).dataTransfer.setData('text/task', task.issueKey);
+			onDragStartCapture={event => {
+				event.dataTransfer.setData('text/task', task.issueKey);
 			}}
 			onClick={onClick}
 			onDoubleClick={openWork}
@@ -112,6 +123,7 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 function Board({ activeKey }: { activeKey: string | undefined }) {
 	const tasks = useStore(state => state.tasks);
 	const [showRemoved, setShowRemoved] = useState(false);
+	const draggedKey = useRef<string | undefined>(undefined);
 	const [dropTarget, setDropTarget] = useState<TaskStatus | undefined>();
 	const shown = tasks.filter(task => showRemoved || !task.removedFromBoard);
 	return (
@@ -123,21 +135,33 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 				<IconButton icon={Trash2} label={showRemoved ? '보드에서 뺀 일감 감추기' : '보드에서 뺀 일감도 보기'} active={showRemoved} onClick={() => setShowRemoved(!showRemoved)} />
 			</div>
 			{/* 칸 너비에 상한을 둔다. 일감을 골라 오른쪽에 자세히가 열려도 자리가 남으면 칸이 줄지 않아 보드가 밀리지 않는다. */}
-			<div className="grid min-h-0 flex-1 grid-cols-[repeat(4,minmax(0,26rem))] gap-3 overflow-hidden p-4">
+			<div
+				className="grid min-h-0 flex-1 grid-cols-[repeat(5,minmax(12rem,26rem))] gap-3 overflow-x-auto p-4"
+				onDragStart={event => { draggedKey.current = event.dataTransfer.getData('text/task'); }}
+				onDragEnd={() => { draggedKey.current = undefined; setDropTarget(undefined); }}
+			>
 				{COLUMNS.map(column => {
 					const items = shown.filter(task => task.status === column.status).toSorted((a, b) => b.updatedAt - a.updatedAt);
 					return (
 						<div
 							key={column.status}
-							onDragOver={event => { event.preventDefault(); setDropTarget(column.status); }}
+							onDragOver={event => {
+								const task = tasks.find(item => item.issueKey === draggedKey.current);
+								if (task && canMoveTask(task.status, column.status)) {
+									event.preventDefault();
+									setDropTarget(column.status);
+								} else {
+									setDropTarget(undefined);
+								}
+							}}
 							onDragLeave={() => setDropTarget(current => current === column.status ? undefined : current)}
 							onDrop={event => {
 								event.preventDefault();
 								setDropTarget(undefined);
 								const key = event.dataTransfer.getData('text/task');
 								const task = tasks.find(item => item.issueKey === key);
-								if (task && task.status !== column.status) {
-									void attempt(hub.setTaskStatus(key, column.status), '상태를 바꾸지 못했습니다');
+								if (task) {
+									moveTask(task, column.status);
 								}
 							}}
 							className={cx('flex min-h-0 flex-col rounded-2xl bg-sunken/60 p-2 transition-colors', dropTarget === column.status && 'bg-accent-soft ring-1 ring-accent/40')}
@@ -372,17 +396,17 @@ function TaskReportEntry({ event, report }: { event: ITaskEvent; report: ISessio
 	);
 }
 
-/** 멈춘 일감을 완료까지 하라고 그 일감을 하던 세션에 시킨다 (맡길 세션은 엔진이 고른다). */
+/** 멈춘 일감을 검토 단계까지 진행하라고 그 일감을 하던 세션에 시킨다 (맡길 세션은 엔진이 고른다). */
 async function finishTask(task: ITask, toClaude = false): Promise<void> {
 	const progress = task.progress !== undefined ? ` (지금 ${task.progress}%)` : '';
-	const action = toClaude ? '클로드에게 완료 요청' : '완료까지 하기';
+	const action = toClaude ? '클로드에게 남은 작업 요청' : '남은 작업 요청';
 	const recipient = toClaude ? '클로드 세션' : '이 일감을 하던 세션';
-	if (!await confirmAction(action, `${task.issueKey} ${task.title || ''} 일감${progress}을 완료까지 끝내라고 ${recipient}에 보낼까요?\n남은 리뷰·커밋·패치까지 마치고 완료로 기록하게 합니다.`, '보내기')) {
+	if (!await confirmAction(action, `${task.issueKey} ${task.title || ''} 일감${progress}의 남은 작업을 마치도록 ${recipient}에 보낼까요?\n리뷰·커밋·패치를 마치면 검토로 옮깁니다. 검토 후 직접 완료로 옮겨 주세요.`, '보내기')) {
 		return;
 	}
 	const result = await attempt(hub.finishTask(task.issueKey, toClaude), '보내지 못했습니다');
 	if (result) {
-		toast(`${result.sessionName}에게 ${task.issueKey} 을(를) 완료까지 하라고 보냈습니다`, 'ok');
+		toast(`${result.sessionName}에게 ${task.issueKey} 남은 작업을 요청했습니다`, 'ok');
 	}
 }
 
@@ -420,6 +444,7 @@ function WorkSessionLink({ task }: { task: ITask }) {
 
 function TaskDetail({ task }: { task: ITask }) {
 	const [events, setEvents] = useState<ITaskEvent[] | undefined>();
+	const showReports = task.status === 'review' || task.status === 'done';
 	const tasksVersion = useStore(state => state.tasks);
 	useEffect(() => {
 		void hub.getTaskEvents(task.issueKey).then(setEvents, () => setEvents([]));
@@ -437,24 +462,24 @@ function TaskDetail({ task }: { task: ITask }) {
 			<div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
 				{task.purpose && <div className="rounded-xl bg-sunken px-3 py-2 text-[12.5px]"><div className="mb-0.5 text-[11px] font-medium text-faint">목적</div><Markdown text={task.purpose} /></div>}
 				<div className="flex flex-wrap items-center gap-2">
-					<select value={task.status} onChange={event => void attempt(hub.setTaskStatus(task.issueKey, event.target.value as TaskStatus))} className="h-7 rounded-lg border border-line bg-sunken px-2 text-[12px] outline-none">
-						{COLUMNS.map(column => <option key={column.status} value={column.status}>{column.label}</option>)}
+					<select aria-label="일감 상태" value={task.status} onChange={event => moveTask(task, event.target.value as TaskStatus)} className="h-7 rounded-lg border border-line bg-sunken px-2 text-[12px] outline-none">
+						{COLUMNS.map(column => <option disabled={column.status !== task.status && !canMoveTask(task.status, column.status)} key={column.status} value={column.status}>{column.label}</option>)}
 					</select>
 					{task.progress !== undefined && <Chip tone="accent">{task.progress}%</Chip>}
 					<Chip><Clock size={11} />{task.status === 'done' ? '총' : '지금까지'} {formatDuration(task.workMs)}</Chip>
 					<Chip><Users size={11} />에이전트 {task.agentCount}</Chip>
 					<Tip label="에이전트마다 일한 시간을 더한 값"><span><Chip><Bot size={11} />합계 {formatDuration(task.agentMs)}</Chip></span></Tip>
 					<span className="flex-1" />
-					{task.status !== 'done' && <IconButton icon={CheckCheck} tone="accent" label="완료까지 하기 · 이 일감을 하던 세션에 남은 일을 끝내고 완료로 기록하라고 시킴" onClick={() => void finishTask(task)} />}
-					{task.status !== 'done' && <IconButton icon={ArrowRightLeft} label="클로드에게 완료 요청" onClick={() => void finishTask(task, true)} />}
-					<IconButton
+					{!showReports && <IconButton icon={CheckCheck} tone="accent" label="이 일감을 하던 세션에 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task)} />}
+					{!showReports && <IconButton icon={ArrowRightLeft} label="클로드에게 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task, true)} />}
+					{(task.status !== 'review' || task.removedFromBoard) && <IconButton
 						icon={task.removedFromBoard ? Undo2 : Archive}
 						label={task.removedFromBoard ? '보드에 되돌리기' : '보드에서 빼기 (일감은 남김)'}
 						onClick={() => void attempt(hub.removeTaskFromBoard(task.issueKey, !task.removedFromBoard))}
-					/>
-					<IconButton icon={Trash2} label="일감 지우기 (잘못 만들어진 일감)" tone="danger" onClick={() => void deleteTask(task)} />
+					/>}
+					{task.status !== 'review' && <IconButton icon={Trash2} label="일감 지우기 (잘못 만들어진 일감)" tone="danger" onClick={() => void deleteTask(task)} />}
 				</div>
-				{task.status === 'done' && events && <TaskReports events={events} />}
+				{showReports && events && <TaskReports events={events} />}
 				<div className="flex flex-wrap gap-1">
 					{task.sessionIds.map(id => {
 						const session = sessions?.find(item => item.id === id);
@@ -467,7 +492,7 @@ function TaskDetail({ task }: { task: ITask }) {
 						return left ? <Tip key={id} label={`이 일감에서 떠남${session.issueKey ? ` · 지금 ${session.issueKey}` : ''}`}>{chip}</Tip> : chip;
 					})}
 				</div>
-				<Feedback task={task} />
+				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 후 완료로 옮기면 담당 세션에 새 일을 맡길 수 있습니다.</p> : <Feedback task={task} />}
 				<div>
 					<div className="mb-2 flex items-center gap-2">
 						<div className="text-[12px] font-semibold">작업 흐름</div>

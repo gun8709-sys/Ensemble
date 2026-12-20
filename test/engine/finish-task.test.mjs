@@ -37,6 +37,29 @@ describe('일감 완료까지 하기', () => {
 		return { session, agent, key };
 	}
 
+	test('검토 중에는 자동 배정과 수동 우회를 막고, 승인하면 대기한 지시를 새 일로 넘긴다', async () => {
+		const { core } = hub;
+		const { session, key } = await stalledTask('검토 게이트', '일감 상태 확인', 'codex');
+		await core.sendMessage(session.id, '작업 계속', []);
+		await core.sendMessage(session.id, '대기한 지시', []);
+		await core.setTaskStatus(key, 'review');
+		await hub.agentFor(session.id).reply('검토 요청');
+		await untilSettled(core, session.id);
+		assert.equal(core.runtimes.get(session.id).queued.length, 1);
+		assert.ok(!core.dispatchCandidates().some(item => item.id === session.id));
+		await assert.rejects(core.dispatch('다른 일', session.id), /검토/);
+		await assert.rejects(core.updateSession(session.id, { issueKey: 'AI-999' }), /검토/);
+		await assert.rejects(core.deleteTask(key), /검토/);
+		await assert.rejects(core.removeTaskFromBoard(key, true), /검토/);
+		await core.recordTaskEvent({ issueKey: key, kind: 'work', summary: '늦은 기록', status: 'doing' });
+		assert.equal((await taskOf(key)).status, 'review');
+		await core.setTaskStatus(key, 'done');
+		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '대기한 지시');
+		assert.equal((await sessionOf(session.id)).issueKey, undefined);
+		await hub.agentFor(session.id).reply('새 일 처리');
+		await untilSettled(core, session.id);
+	});
+
 	test('코덱스에서 멈춘 일감을 직접 클로드에 인계하고 같은 요청은 한 번만 보낸다', async () => {
 		const { session, agent, key } = await stalledTask('코덱스 작업', '충돌 수정 패치는 준비했습니다', 'codex');
 		const before = agent.sent.length;
@@ -52,12 +75,12 @@ describe('일감 완료까지 하기', () => {
 		assert.equal(agent.sent.length, before);
 		const prompt = hub.agentFor(created.sessionId).sent[0].text;
 		assert.match(prompt, /충돌 수정 패치는 준비했습니다/);
-		assert.match(prompt, /완료\(--status done\)로 기록하세요/);
+		assert.match(prompt, /검토\(--status review\)로 기록하세요/);
 		assert.ok((await hub.core.getTaskEvents(key)).some(event => event.kind === 'handoff' && event.toSessionId === created.sessionId));
 		await assert.rejects(hub.core.finishTask(key, true), /완료 요청을 이미 보냈습니다/);
 	});
 
-	test('든 세션에 남은 일을 끝내고 완료로 기록하라고 보낸다', async () => {
+	test('든 세션에 남은 일을 끝내고 검토로 기록하라고 보낸다', async () => {
 		const { session, agent, key } = await stalledTask('로그인', '로그인 토큰 만료 버그 고쳐줘');
 		assert.equal((await taskOf(key)).status, 'doing');
 		const before = agent.sent.length;
@@ -67,7 +90,7 @@ describe('일감 완료까지 하기', () => {
 		const sent = agent.sent.at(-1).text;
 		assert.match(sent, new RegExp(`^\\[${key} 완료 요청\\] 사용자가 일감 ${key}`));
 		assert.match(sent, /% 에서 멈춰 있습니다/);
-		assert.match(sent, /완료\(--status done\)로 기록하세요/);
+		assert.match(sent, /검토\(--status review\)로 기록하세요/);
 		const history = await hub.core.getHistory(session.id);
 		assert.equal(history.at(-1).broadcast, true, '열린 질문의 답으로 보지 않게 관리창 지시로 남는다');
 		const events = await hub.core.getTaskEvents(key);
@@ -79,18 +102,19 @@ describe('일감 완료까지 하기', () => {
 		await agent.reply('커밋까지 마쳤습니다.');
 		await untilSettled(hub.core, session.id);
 
+		await hub.core.setTaskStatus(key, 'review');
 		await hub.core.setTaskStatus(key, 'done');
 		await assert.rejects(hub.core.finishTask(key), /이미 완료되었습니다/);
 		await assert.rejects(hub.core.finishTask('AI-999'), /일감을 찾지 못했습니다/);
 	});
 
-	test('에이전트가 기록 스크립트로 방금 완료로 남긴 일감은 감시 알림을 기다리지 않고 거절한다 (다시 열지 않는다)', async () => {
+	test('에이전트가 기록 스크립트로 방금 검토로 남긴 일감은 감시 알림을 기다리지 않고 거절한다 (다시 열지 않는다)', async () => {
 		const { session, key } = await stalledTask('스크립트 완료', '검색 결과 정렬 고쳐줘');
 		// 다른 프로세스가 덧붙인 것처럼 파일에 바로 쓴다
-		const line = JSON.stringify({ id: `script-${Date.now()}`, ts: Date.now(), issueKey: key, kind: 'status', summary: '완료', sessionId: session.id, status: 'done' });
+		const line = JSON.stringify({ id: `script-${Date.now()}`, ts: Date.now(), issueKey: key, kind: 'status', summary: '구버전 스크립트 완료', sessionId: session.id, status: 'done' });
 		appendFileSync(join(hub.dir, 'tasks', 'events.jsonl'), line + '\n');
-		await assert.rejects(hub.core.finishTask(key), /이미 완료되었습니다/);
-		assert.equal((await taskOf(key)).status, 'done', '완료 요청이 일감을 다시 열지 않는다');
+		await assert.rejects(hub.core.finishTask(key), /검토/);
+		assert.equal((await taskOf(key)).status, 'review', '완료 요청이 일감을 다시 열지 않는다');
 	});
 
 	test('모두 떠난 일감은 마지막 세션을 되돌려 보내고, 그 세션이 다른 일을 하는 중이면 거절한다', async () => {
@@ -104,6 +128,7 @@ describe('일감 완료까지 하기', () => {
 		await assert.rejects(hub.core.finishTask(first.key), new RegExp(`다른 일\\(${second.key}\\)을 하고 있어 맡기지 않았습니다`));
 
 		// 옮겨 간 일감이 끝나면 결제 세션을 결제 일감으로 되돌려 보낸다
+		await hub.core.setTaskStatus(second.key, 'review');
 		await hub.core.setTaskStatus(second.key, 'done');
 		const before = first.agent.sent.length;
 		const result = await hub.core.finishTask(first.key);

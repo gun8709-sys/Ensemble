@@ -153,8 +153,11 @@ describe('멈춘 일 이어 하기', () => {
 			assert.equal((await sessionOf(hub, failed.session.id)).stalled, true);
 			const pushed = [];
 			const listener = hub.core.onSnapshot(snapshot => pushed.push(snapshot.sessions.find(session => session.id === failed.session.id)?.stalled));
-			await hub.core.setTaskStatus((await sessionOf(hub, failed.session.id)).issueKey, 'done');
-			await until(() => pushed.length && pushed.at(-1) === undefined, '완료한 일감의 세션은 멈춤이 아님을 알림');
+			const key = (await sessionOf(hub, failed.session.id)).issueKey;
+			await hub.core.setTaskStatus(key, 'review');
+			await until(() => pushed.length && pushed.at(-1) === undefined, '검토 중인 일감의 세션은 멈춤이 아님을 알림');
+			await hub.core.setTaskStatus(key, 'done');
+			assert.equal((await sessionOf(hub, failed.session.id)).stalled, undefined);
 			listener();
 		} finally {
 			await hub.close();
