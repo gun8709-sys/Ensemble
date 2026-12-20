@@ -47,6 +47,11 @@ function run(command, args, options = {}) {
 	}
 }
 
+const existing = fs.lstatSync(appDir, { throwIfNoEntry: false });
+if (existing && (!existing.isDirectory() || fs.readdirSync(appDir).some(name => /^(data$|\.sessions-)/i.test(name)))) {
+	throw new Error(`세션 자료가 있거나 실제 폴더가 아니어서 빌드를 중단했습니다. 설치본과 빌드 폴더를 분리하세요. ${appDir}`);
+}
+
 const tool = rcedit();
 const seq = Date.now();
 
