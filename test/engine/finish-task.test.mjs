@@ -57,7 +57,20 @@ describe('일감 완료까지 하기', () => {
 		assert.equal((await core.getHistory(session.id)).filter(entry => entry.type === 'user').at(-1).attachments[0].name, 'mark.png');
 		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '[' + key + '] 검토 피드백: 여백 수정');
 		await assert.rejects(core.sendBetweenSessions(undefined, session.id, '중복', key), /작업/);
-		await hub.agentFor(session.id).reply('여백 수정 완료');
+		const parent = hub.agentFor(session.id);
+		parent.emit({ type: 'tool-start', id: 'review-helper', name: 'mcp__session-chat__request_helpers', title: '도우미 요청',
+			rawInput: { tasks: [{ title: '여백 확인', instruction: '수정된 여백 확인' }] } });
+		const helper = await until(async () => (await core.getSnapshot()).sessions.find(s => s.helperOf === session.id), '검토 도우미 생성');
+		assert.equal(helper.issueKey, key);
+		await until(() => hub.agentFor(helper.id)?.sent.length, '도우미 지시 전달');
+		await assert.rejects(core.sendMessage(helper.id, '일반 지시', []), /검토/);
+		await parent.reply('도우미 확인 대기');
+		await untilSettled(core, session.id);
+		await hub.agentFor(helper.id).reply('여백 확인 완료');
+		await until(() => parent.sent.at(-1).text.startsWith('[도우미 결과]'), '검토 중 결과 전달');
+		assert.match(parent.sent.at(-1).text, /여백 확인 완료/);
+		assert.equal(parent.sent.some(item => item.text === '대기한 지시'), false);
+		await parent.reply('여백 수정 완료');
 		await untilSettled(core, session.id);
 		assert.equal((await taskOf(key)).status, 'review');
 		assert.equal(core.runtimes.get(session.id).queued.length, 1);

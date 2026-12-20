@@ -1498,7 +1498,10 @@ export class SessionHubCore implements ISessionHubService {
 			await fs.promises.mkdir(cwd, { recursive: true });
 		}
 		const issueKey = options.issueKey?.trim().toUpperCase() || predecessor?.record.issueKey;
-		this.assertAvailable(issueKey);
+		// 전용 도우미는 새 일감 배정 없이 요청 세션의 검토 작업을 이어 간다.
+		if (extra.origin !== 'helper' || !extra.helperOf || this.runtimes.get(extra.helperOf)?.record.issueKey !== issueKey) {
+			this.assertAvailable(issueKey);
+		}
 		const sameKind = [...this.runtimes.values()].filter(runtime => runtime.record.kind === options.kind).length;
 		const now = Date.now();
 		const record: IStoredSession = {
@@ -2399,7 +2402,12 @@ export class SessionHubCore implements ISessionHubService {
 	private async deliverNextQueued(runtime: IRuntime): Promise<void> {
 		if (!runtime.queued[0]?.helperId) { await runtime.taskQueue; }
 		this.journal.syncFromDisk();
-		if (this.inReview(runtime)) { return; }
+		if (this.inReview(runtime)) {
+			// 기존 일반 지시는 완료까지 보류하고 도우미 결과만 순서대로 전달한다.
+			const index = runtime.queued.findIndex(item => item.helperId);
+			if (index < 0 || runtime.state === 'busy') { return; }
+			if (index > 0) runtime.queued.unshift(...runtime.queued.splice(index, 1));
+		}
 		if (runtime.record.limitStop) {
 			return;
 		}
@@ -2559,14 +2567,16 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 에이전트에게 메시지를 넘긴다. 쉬고 있으면 깨우고, Codex 가 작업 중이면 줄을 세운다. */
-	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string): Promise<void> {
+	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime): Promise<void> {
 		// 그 AI 의 CLI 파일을 바꾸는 중이면 끝난 뒤 띄운다 (바뀌는 중인 파일을 띄우지 않게). 기다리는 동안 대화에 알린다.
 		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
 			this.touch(runtime, 'CLI 업데이트가 끝나면 넘깁니다');
 			await this.notice(runtime, 'info', `${runtime.record.kind === SessionKind.Codex ? 'Codex' : 'Claude'} CLI 를 새 버전으로 바꾸는 중입니다. 끝나면 이 메시지를 넘깁니다.`);
 			await this.cliUpdater.whenIdle(runtime.record.kind);
 		}
-		this.assertAvailable(runtime.record.issueKey);
+		if (!helperParent || runtime.record.helperOf !== helperParent.record.id || runtime.record.issueKey !== helperParent.record.issueKey) {
+			this.assertAvailable(runtime.record.issueKey);
+		}
 		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
 			runtime.queued.push({ text, attachments, noticeKey });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
@@ -4291,7 +4301,7 @@ export class SessionHubCore implements ISessionHubService {
 		await this.addEntry(runtime, { id: this.newEntryId(), ts: Date.now(), type: 'user', text: helper.text, from: { id: requester.record.id, name: requester.record.name } });
 		this.newInstruction(runtime, oneLine(`${runtime.record.helperTask}`, 160));
 		try {
-			await this.deliver(runtime, helper.text, []);
+			await this.deliver(runtime, helper.text, [], undefined, requester);
 		} catch (error) {
 			await this.onTurnEnd(runtime, false, 0, (error as Error).message);
 		}
@@ -4303,7 +4313,7 @@ export class SessionHubCore implements ISessionHubService {
 			if (runtime.state === 'busy' || runtime.record.openTurn || runtime.record.limitStop || runtime.joiningHelper) { continue; }
 			if (runtime.record.helperResult) {
 				void this.completeHelper(runtime, runtime.record.helperResult).catch(error => this.options.log(String(error)));
-			} else if (runtime.queued[0]?.helperId) {
+			} else if (runtime.queued[0]?.helperId || (this.inReview(runtime) && runtime.queued.some(item => item.helperId))) {
 				void this.deliverNextQueued(runtime).catch(error => this.options.log(String(error)));
 			}
 		}
@@ -4371,7 +4381,7 @@ export class SessionHubCore implements ISessionHubService {
 			record.helperDone = true;
 			await this.deleteSession(record.id, false);
 			this.changed(true, true);
-			if (parent.queued[0]?.helperId) { await this.deliverNextQueued(parent); }
+			if (parent.queued[0]?.helperId || this.inReview(parent)) { await this.deliverNextQueued(parent); }
 		} catch (error) {
 			await this.notice(parent, 'error', `도우미 "${record.name}"의 기록을 합치지 못했습니다. 원본을 보존합니다. ${error}`);
 		} finally {
