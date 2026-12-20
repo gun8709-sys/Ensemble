@@ -4,6 +4,8 @@
 
 /* 색은 밝은·어두운 테마에서 바뀌는 변수로 두고, 유틸리티(bg-panel 등)는 그 변수를 가리킨다. */
 @theme inline {
+	--color-white: var(--c-paper);
+	--color-black: var(--c-depth);
 	--color-bg: var(--c-bg);
 	--color-canvas: var(--c-base);
 	--color-panel: var(--c-panel);
@@ -32,17 +34,22 @@
 
 /* 바탕은 반투명으로 두고, 뒤에 깔린 그라데이션 빛(app-backdrop)이 비치게 한다. */
 :root {
-	--c-base: #f3f3f7;
-	--c-bg: rgb(247 247 251 / 0.55);
-	--c-panel: rgb(255 255 255 / 0.72);
-	--c-raised: rgb(255 255 255 / 0.94);
-	--c-sunken: rgb(24 24 40 / 0.05);
-	--c-line: rgb(24 24 40 / 0.09);
-	--c-line-strong: rgb(24 24 40 / 0.16);
-	--c-fg: #18181b;
-	--c-muted: #52525b;
-	--c-faint: #a1a1aa;
-	--c-accent: var(--accent-l);
+	--tone: 248;
+	--c-depth: hsl(var(--tone) 62% 10%);
+	--c-paper: hsl(var(--tone) 90% 97%);
+	--c-on-accent: var(--c-paper);
+	accent-color: var(--c-accent);
+	--c-base: hsl(var(--tone) 68% 93%);
+	--c-bg: hsl(var(--tone) 62% 88% / .75);
+	--c-panel: hsl(var(--tone) 76% 96% / .8);
+	--c-raised: hsl(var(--tone) 80% 97% / .98);
+	--c-sunken: hsl(var(--tone) 70% 35% / .09);
+	--c-line: hsl(var(--tone) 53% 36% / .22);
+	--c-line-strong: hsl(var(--tone) 53% 36% / .48);
+	--c-fg: hsl(var(--tone) 53% 15%);
+	--c-muted: hsl(var(--tone) 38% 28%);
+	--c-faint: hsl(var(--tone) 37% 36%);
+	--c-accent: hsl(var(--tone) 76% 29%);
 	--c-accent-soft: color-mix(in srgb, var(--c-accent) 12%, transparent);
 	--c-ok: #059669;
 	--c-ok-soft: #0596691a;
@@ -51,23 +58,24 @@
 	--c-bad: #e11d48;
 	--c-bad-soft: #e11d481a;
 	--c-claude: #d97757;
-	--c-codex: #0d0d0d;
+	--c-codex: var(--c-fg);
 	--glow: 34%;
 	color-scheme: light;
 }
 
 :root.dark {
-	--c-base: #0a0b0f;
-	--c-bg: rgb(10 11 15 / 0.45);
-	--c-panel: rgb(26 27 34 / 0.62);
-	--c-raised: rgb(30 31 39 / 0.95);
-	--c-sunken: rgb(0 0 0 / 0.26);
-	--c-line: rgb(255 255 255 / 0.08);
-	--c-line-strong: rgb(255 255 255 / 0.14);
-	--c-fg: #ececef;
-	--c-muted: #a1a1aa;
-	--c-faint: #6b6b74;
-	--c-accent: var(--accent-d);
+	--c-on-accent: var(--c-depth);
+	--c-base: hsl(var(--tone) 52% 9%);
+	--c-bg: hsl(var(--tone) 46% 13% / .77);
+	--c-panel: hsl(var(--tone) 42% 17% / .87);
+	--c-raised: hsl(var(--tone) 39% 20% / .98);
+	--c-sunken: hsl(var(--tone) 67% 6% / .42);
+	--c-line: hsl(var(--tone) 65% 71% / .22);
+	--c-line-strong: hsl(var(--tone) 65% 71% / .48);
+	--c-fg: hsl(var(--tone) 78% 94%);
+	--c-muted: hsl(var(--tone) 54% 79%);
+	--c-faint: hsl(var(--tone) 48% 70%);
+	--c-accent: hsl(var(--tone) 90% 80%);
 	--c-accent-soft: color-mix(in srgb, var(--c-accent) 16%, transparent);
 	--c-ok: #34d399;
 	--c-ok-soft: #34d3991f;
@@ -76,33 +84,31 @@
 	--c-bad: #fb7185;
 	--c-bad-soft: #fb71851f;
 	--c-claude: #e08a6b;
-	--c-codex: #f4f4f5;
+	--c-codex: var(--c-fg);
 	--glow: 46%;
 	color-scheme: dark;
 }
 
 /* ---- 그라데이션 테마 ----
-   g1·g2·g3 는 그라데이션의 세 색, accent-l·accent-d 는 밝은·어두운 테마의 강조색.
+   g1·g2·g3 는 그라데이션의 세 색, tone 은 바탕과 글자의 색상각.
    색을 등록해 두어 테마를 바꿀 때 부드럽게 넘어간다. 고르기 견본도 같은 규칙을 쓰도록 :root 에만 걸지 않는다. */
 @property --g1 { syntax: "<color>"; inherits: true; initial-value: #7c5cff; }
 @property --g2 { syntax: "<color>"; inherits: true; initial-value: #4f8cff; }
 @property --g3 { syntax: "<color>"; inherits: true; initial-value: #22c3b5; }
-@property --accent-l { syntax: "<color>"; inherits: true; initial-value: #6d5cf5; }
-@property --accent-d { syntax: "<color>"; inherits: true; initial-value: #9a8cff; }
 
 :root,
 [data-gradient] {
 	--grad: linear-gradient(135deg, var(--g1), var(--g2) 55%, var(--g3));
 	--glow-on: 1;
-	transition: --g1 0.6s ease, --g2 0.6s ease, --g3 0.6s ease, --accent-l 0.6s ease, --accent-d 0.6s ease;
+	transition: --g1 0.6s ease, --g2 0.6s ease, --g3 0.6s ease;
 }
-[data-gradient="aurora"] { --g1: #7c5cff; --g2: #4f8cff; --g3: #22c3b5; --accent-l: #6d5cf5; --accent-d: #9a8cff; }
-[data-gradient="sunset"] { --g1: #ff5e7e; --g2: #ff8a4c; --g3: #ffc145; --accent-l: #e5484d; --accent-d: #ff8a8f; }
-[data-gradient="ocean"] { --g1: #22d3ee; --g2: #3b82f6; --g3: #6366f1; --accent-l: #2563eb; --accent-d: #60a5fa; }
-[data-gradient="forest"] { --g1: #34d399; --g2: #14b8a6; --g3: #a3e635; --accent-l: #0f9f7a; --accent-d: #34d399; }
-[data-gradient="blossom"] { --g1: #f472b6; --g2: #e879f9; --g3: #a78bfa; --accent-l: #db2777; --accent-d: #f472b6; }
-[data-gradient="nebula"] { --g1: #6366f1; --g2: #a855f7; --g3: #ec4899; --accent-l: #7c3aed; --accent-d: #b794ff; }
-[data-gradient="plain"] { --g1: #7468f0; --g2: #7468f0; --g3: #7468f0; --accent-l: #6d5cf5; --accent-d: #8b7dff; --glow-on: 0; }
+[data-gradient="aurora"] { --tone: 248; --g1: #7c5cff; --g2: #4f8cff; --g3: #22c3b5; }
+[data-gradient="sunset"] { --tone: 10; --g1: #ff5e7e; --g2: #ff8a4c; --g3: #ffc145; }
+[data-gradient="ocean"] { --tone: 215; --g1: #22d3ee; --g2: #3b82f6; --g3: #6366f1; }
+[data-gradient="forest"] { --tone: 162; --g1: #34d399; --g2: #14b8a6; --g3: #a3e635; }
+[data-gradient="blossom"] { --tone: 330; --g1: #f472b6; --g2: #e879f9; --g3: #a78bfa; }
+[data-gradient="nebula"] { --tone: 273; --g1: #6366f1; --g2: #a855f7; --g3: #ec4899; }
+[data-gradient="plain"] { --tone: 235; --g1: #7468f0; --g2: #7468f0; --g3: #7468f0; --glow-on: 0; }
 
 /* 창 뒤에 깔린 빛. 화면은 이 위에 반투명하게 얹힌다. */
 .app-backdrop {
@@ -121,8 +127,19 @@
 
 /* 강조색 바탕(단추·스위치·표시)은 그라데이션으로 칠한다. */
 .bg-accent {
-	background-image: var(--grad);
+	background-image: linear-gradient(135deg,
+		color-mix(in srgb, var(--c-accent) 80%, var(--g1)),
+		color-mix(in srgb, var(--c-accent) 80%, var(--g2)) 55%,
+		color-mix(in srgb, var(--c-accent) 80%, var(--g3)));
 }
+.bg-accent.text-white, .bg-bad.text-white { color: var(--c-on-accent); }
+[role="switch"][aria-checked="true"] > span { background-color: var(--c-on-accent); }
+:root:not(.dark) .text-warn { color: #823e00; }
+:root:not(.dark) .text-bad { color: #a21039; }
+:root:not(.dark) .text-ok { color: #005839; }
+.bg-warn.text-white { color: var(--c-depth); }
+select option { background-color: var(--c-base); color: var(--c-fg); }
+:root:not(.dark)[data-gradient="forest"] { --c-accent: hsl(var(--tone) 76% 22%); }
 .grad-text {
 	background-image: var(--grad);
 	-webkit-background-clip: text;
@@ -178,7 +195,8 @@
 }
 
 ::selection {
-	background: color-mix(in srgb, var(--g2) 30%, transparent);
+	background: var(--c-accent);
+	color: var(--c-on-accent);
 }
 
 :root { --status-bar-height: 2.25rem; }

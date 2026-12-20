@@ -21,6 +21,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -41,17 +42,21 @@ final class Ui {
     static int[] GRAD;
     static { apply(false, "paper"); }
 
-    /** 색 테마의 강조색 {밝을 때, 어두울 때}. app.css 의 data-palette 와 같다. 종이는 아래 기본 색을 쓴다. */
-    private static String[] accentOf(String palette) {
+    /** 웹 화면과 같은 색상각으로 배경, 글자와 경계를 만든다. */
+    private static int toneOf(String palette) {
         switch (palette) {
-            case "aurora": return new String[]{"#6D5CF5", "#9A8CFF"};
-            case "ocean": return new String[]{"#2563EB", "#60A5FA"};
-            case "forest": return new String[]{"#0F9F7A", "#34D399"};
-            case "blossom": return new String[]{"#DB2777", "#F472B6"};
-            case "sunset": return new String[]{"#E5484D", "#FF8A8F"};
-            case "nebula": return new String[]{"#7C3AED", "#B794FF"};
-            default: return null;
+            case "aurora": return 248;
+            case "ocean": return 215;
+            case "forest": return 162;
+            case "blossom": return 330;
+            case "sunset": return 10;
+            case "nebula": return 273;
+            default: return 35;
         }
+    }
+
+    private static int hsl(int hue, int saturation, int lightness) {
+        return ColorUtils.HSLToColor(new float[]{hue, saturation / 100f, lightness / 100f});
     }
 
     /** 색 테마의 그라데이션 (app.js 의 THEME_PALETTES 와 같다). */
@@ -71,24 +76,14 @@ final class Ui {
         night = dark;
         String[] grad = gradOf(palette);
         GRAD = grad == null ? null : new int[]{Color.parseColor(grad[0]), Color.parseColor(grad[1]), Color.parseColor(grad[2])};
-        String[] accent = accentOf(palette);
-        if (accent == null) {
-            BG = Color.parseColor(dark ? "#1B1814" : "#FAF7EF");
-            PANEL = Color.parseColor(dark ? "#2A251F" : "#FFFDF7");
-            LINE = Color.parseColor(dark ? "#3D362D" : "#DDD4C2");
-            TEXT = Color.parseColor(dark ? "#EDE6D8" : "#3B3228");
-            MUTED = Color.parseColor(dark ? "#A89B87" : "#6B5E4E");
-            ACCENT = Color.parseColor(dark ? "#D2A566" : "#795323");
-            ACCENT_TEXT = Color.parseColor(dark ? "#1B1814" : "#FFFDF7");
-        } else {
-            BG = Color.parseColor(dark ? "#101114" : "#F7F7F9");
-            PANEL = Color.parseColor(dark ? "#1E1F25" : "#FFFFFF");
-            LINE = Color.parseColor(dark ? "#2E3038" : "#D9DBE2");
-            TEXT = Color.parseColor(dark ? "#ECECEF" : "#1E1F24");
-            MUTED = Color.parseColor(dark ? "#A1A1AA" : "#5C5F6B");
-            ACCENT = Color.parseColor(dark ? accent[1] : accent[0]);
-            ACCENT_TEXT = Color.parseColor(dark ? "#111216" : "#FFFFFF");
-        }
+        int hue = toneOf(palette);
+        BG = dark ? hsl(hue, 52, 9) : hsl(hue, 68, 93);
+        PANEL = dark ? hsl(hue, 42, 17) : hsl(hue, 80, 96);
+        LINE = dark ? hsl(hue, 38, 36) : hsl(hue, 42, 71);
+        TEXT = dark ? hsl(hue, 78, 94) : hsl(hue, 53, 15);
+        MUTED = dark ? hsl(hue, 54, 79) : hsl(hue, 38, 28);
+        ACCENT = dark ? hsl(hue, 90, 80) : hsl(hue, 76, "forest".equals(palette) ? 22 : 29);
+        ACCENT_TEXT = dark ? hsl(hue, 62, 10) : hsl(hue, 90, 97);
         OK = Color.parseColor(dark ? "#4CBF6C" : "#2E9E4F");
         BAD = Color.parseColor(dark ? "#F0705A" : "#C4432B");
     }
@@ -101,7 +96,7 @@ final class Ui {
     }
     static String themePalette(Context c) {
         String p = themePrefs(c).getString("palette", "paper");
-        return accentOf(p) != null ? p : "paper";
+        return gradOf(p) != null ? p : "paper";
     }
     /** 휴대폰 화면(메뉴 › 테마)에서 고른 테마를 저장한다. 모르는 값은 기본으로 둔다. */
     static void saveTheme(Context c, String mode, String palette) {
@@ -278,12 +273,14 @@ final class Ui {
         b.setGravity(Gravity.CENTER);
         b.setMinimumHeight(dp(a, 54));
         b.setPadding(dp(a, 20), 0, dp(a, 20), 0);
-        GradientDrawable bg = GRAD != null ? new GradientDrawable(GradientDrawable.Orientation.TL_BR, GRAD) : new GradientDrawable();
+        GradientDrawable bg = GRAD != null ? new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{
+                ColorUtils.blendARGB(GRAD[0], ACCENT, .8f), ColorUtils.blendARGB(GRAD[1], ACCENT, .8f),
+                ColorUtils.blendARGB(GRAD[2], ACCENT, .8f)}) : new GradientDrawable();
         if (GRAD == null) bg.setColor(ACCENT);
         bg.setCornerRadius(dp(a, 16));
         b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x40FFFFFF), bg, null));
         b.setElevation(dp(a, 3));
-        int color = GRAD != null ? Color.WHITE : ACCENT_TEXT;
+        int color = ACCENT_TEXT;
         b.addView(new Icon(a, icon, color), new LinearLayout.LayoutParams(dp(a, 21), dp(a, 21)));
         TextView t = new TextView(a);
         t.setText(label);
@@ -398,7 +395,7 @@ final class Ui {
                 paint.setColor(OK);
                 canvas.drawOval(box, paint);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setColor(Color.WHITE);
+                paint.setColor(ACCENT_TEXT);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
                 check.reset();

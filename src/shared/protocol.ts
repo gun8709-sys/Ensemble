@@ -99,7 +99,7 @@ export interface INativeApi {
 	/** 끌어다 놓거나 붙여넣은 파일의 PC 경로 (경로가 없는 파일이면 빈 글). 옛 다리에는 없을 수 있다. */
 	pathForFile?(file: File): string;
 	/** 창 단추(최소화·닫기) 색을 화면 테마에 맞춘다. */
-	setTheme(theme: 'system' | 'light' | 'dark'): void;
+	setTheme(theme: 'system' | 'light' | 'dark', background: string, symbol: string): void;
 	/** 앱을 다시 시작한다 (받아 둔 패치를 쓰려고). */
 	restart(): void;
 	/** 창 단추(최소화·최대화·닫기)를 켜거나 막는다. 그림·영상을 크게 보는 동안 막는다. 옛 다리에는 없을 수 있다. */

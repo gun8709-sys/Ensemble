@@ -54,10 +54,12 @@
 		html.style.colorScheme = dark ? 'dark' : 'light';
 		// 브라우저의 위 막대 색(휴대폰 앱에서는 앱이 따로 맞춘다).
 		const side = getComputedStyle(html).getPropertyValue('--side').trim();
+		const context = document.createElement('canvas').getContext('2d');
+		if (context && side) context.fillStyle = side;
 		document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
 			meta.removeAttribute('media');
 			if (side) {
-				meta.setAttribute('content', side);
+				meta.setAttribute('content', context?.fillStyle || side);
 			}
 		});
 	}

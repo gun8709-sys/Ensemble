@@ -30,22 +30,25 @@
 		html[data-mode="dark"] { background: #1B1814; }
 		html[data-mode="dark"] .splash { --s-bg: #1B1814; --s-text: #EDE6D8; --s-muted: #A89B87; --s-line: #3D362D; --s-accent: #D2A566; --s-ok: #4CBF6C; --s-bad: #F0705A; }
 		/* 종이 말고 다른 색 테마(theme.js 가 data-palette 를 붙인다): 앱의 로딩 화면(Ui.java)과 같은 차분한 바탕에 그 테마의 강조색. */
-		html[data-palette]:not([data-palette="paper"]) { background: #F7F7F9; }
-		html[data-palette]:not([data-palette="paper"]) .splash { --s-bg: #F7F7F9; --s-text: #1E1F24; --s-muted: #5C5F6B; --s-line: #D9DBE2; --s-ok: #2E9E4F; --s-bad: #C4432B; }
-		html[data-mode="dark"][data-palette]:not([data-palette="paper"]) { background: #101114; }
-		html[data-mode="dark"][data-palette]:not([data-palette="paper"]) .splash { --s-bg: #101114; --s-text: #ECECEF; --s-muted: #A1A1AA; --s-line: #2E3038; --s-ok: #4CBF6C; --s-bad: #F0705A; }
-		html[data-palette="aurora"] .splash { --s-accent: #6D5CF5; }
-		html[data-palette="ocean"] .splash { --s-accent: #2563EB; }
-		html[data-palette="forest"] .splash { --s-accent: #0F9F7A; }
-		html[data-palette="blossom"] .splash { --s-accent: #DB2777; }
-		html[data-palette="sunset"] .splash { --s-accent: #E5484D; }
-		html[data-palette="nebula"] .splash { --s-accent: #7C3AED; }
-		html[data-mode="dark"][data-palette="aurora"] .splash { --s-accent: #9A8CFF; }
-		html[data-mode="dark"][data-palette="ocean"] .splash { --s-accent: #60A5FA; }
-		html[data-mode="dark"][data-palette="forest"] .splash { --s-accent: #34D399; }
-		html[data-mode="dark"][data-palette="blossom"] .splash { --s-accent: #F472B6; }
-		html[data-mode="dark"][data-palette="sunset"] .splash { --s-accent: #FF8A8F; }
-		html[data-mode="dark"][data-palette="nebula"] .splash { --s-accent: #B794FF; }
+		:root { --tone: 35; }
+		:root[data-palette="aurora"] { --tone: 248; }
+		:root[data-palette="ocean"] { --tone: 215; }
+		:root[data-palette="forest"] { --tone: 162; }
+		:root[data-palette="blossom"] { --tone: 330; }
+		:root[data-palette="sunset"] { --tone: 10; }
+		:root[data-palette="nebula"] { --tone: 273; }
+		html[data-mode][data-palette] { background: hsl(var(--tone) 68% 93%); }
+		html[data-mode][data-palette] .splash {
+			--s-bg: hsl(var(--tone) 68% 93%); --s-text: hsl(var(--tone) 53% 15%);
+			--s-muted: hsl(var(--tone) 38% 28%); --s-line: hsl(var(--tone) 42% 71%);
+			--s-accent: hsl(var(--tone) 76% 29%);
+		}
+		html[data-mode="dark"][data-palette] { background: hsl(var(--tone) 52% 9%); }
+		html[data-mode="dark"][data-palette] .splash {
+			--s-bg: hsl(var(--tone) 52% 9%); --s-text: hsl(var(--tone) 78% 94%);
+			--s-muted: hsl(var(--tone) 54% 79%); --s-line: hsl(var(--tone) 38% 36%);
+			--s-accent: hsl(var(--tone) 90% 80%);
+		}
 		.splash.leaving { opacity: 0; pointer-events: none; }
 		.splash-mark { width: 68px; height: 68px; animation: splash-breathe 1.6s ease-in-out infinite; }
 		.splash-title { font-size: 20px; font-weight: 700; letter-spacing: 0.02em; }

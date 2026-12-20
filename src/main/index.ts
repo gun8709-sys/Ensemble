@@ -467,11 +467,12 @@ function start(): void {
 	/** 창 단추(최소화·최대화·닫기)를 막은 창. 그림·영상을 크게 볼 때 그 위에 떠 있는 창 단추가 잘못 눌리지 않게 한다. */
 	const lockedControls = new WeakSet<BrowserWindow>();
 
+	let themeSymbol = '';
 	function titleBarOverlay(window: BrowserWindow): Electron.TitleBarOverlayOptions {
 		const dark = nativeTheme.shouldUseDarkColors;
 		// 막은 동안은 단추 그림을 투명하게 해 숨긴다. 최소화·최대화 자리는 누르기가 화면으로 가지만,
 		// 닫기 자리(오른쪽 끝 46×36)는 막혀도 누르기를 먹으므로 그림 보기 창은 그 자리를 비워 둔다.
-		const symbolColor = lockedControls.has(window) ? '#00000000' : dark ? '#d4d4d8' : '#3f3f46';
+		const symbolColor = lockedControls.has(window) ? '#00000000' : themeSymbol || (dark ? '#e9e6ff' : '#291e56');
 		return { color: '#00000000', symbolColor, height: 36 };
 	}
 
@@ -500,9 +501,9 @@ function start(): void {
 			show: false,
 			title: '앙상블',
 			icon: appIcon(code.root),
-			backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0f12' : '#f7f7f8',
+			backgroundColor: nativeTheme.shouldUseDarkColors ? '#110b23' : '#e5e1fa',
 			titleBarStyle: 'hidden',
-			titleBarOverlay: { color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#d4d4d8' : '#3f3f46', height: 36 },
+			titleBarOverlay: { color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#e9e6ff' : '#291e56', height: 36 },
 			autoHideMenuBar: true,
 			webPreferences: {
 				preload: join(code.root, 'out', 'preload', 'index.js'),
@@ -684,9 +685,17 @@ function start(): void {
 			}
 		});
 		ipcMain.on('native:copyText', (_event, text: string) => clipboard.writeText(String(text)));
-		ipcMain.on('native:setTheme', (_event, theme: string) => {
+		ipcMain.on('native:setTheme', (event, theme: string, background: unknown, symbol: unknown) => {
 			if (theme === 'system' || theme === 'light' || theme === 'dark') {
 				nativeTheme.themeSource = theme;
+				const window = BrowserWindow.fromWebContents(event.sender);
+				const validColor = /^#[a-f0-9]{6}$/i;
+				if (window && !window.isDestroyed() && typeof background === 'string' && validColor.test(background)
+					&& typeof symbol === 'string' && validColor.test(symbol)) {
+					themeSymbol = symbol;
+					window.setBackgroundColor(background);
+					window.setTitleBarOverlay(titleBarOverlay(window));
+				}
 			}
 		});
 		ipcMain.on('native:restart', () => relaunch());

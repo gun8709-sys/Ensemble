@@ -34,7 +34,15 @@ function apply(): void {
 	const dark = choice === 'dark' || (choice === 'system' && media.matches);
 	root.classList.toggle('dark', dark);
 	root.dataset['gradient'] = gradient;
-	window.ensemble?.native.setTheme(choice);
+	// Electron 창과 제목 표시줄에도 현재 CSS 색을 그대로 전달한다.
+	const styles = getComputedStyle(root);
+	const context = document.createElement('canvas').getContext('2d');
+	if (context) {
+		context.fillStyle = styles.getPropertyValue('--c-base').trim();
+		const background = context.fillStyle;
+		context.fillStyle = styles.getPropertyValue('--c-fg').trim();
+		window.ensemble?.native.setTheme(choice, background, context.fillStyle);
+	}
 }
 
 function notify(): void {
