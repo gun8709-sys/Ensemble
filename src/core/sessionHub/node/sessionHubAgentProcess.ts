@@ -1221,6 +1221,8 @@ interface IQuickAnswerOptions {
 /** 즉시 답을 받는다. 글이 오는 대로 onDelta 로 알리고, 끝나면 전체 글을 돌려준다. */
 export type QuickAnswerRunner = (options: IQuickAnswerOptions, onDelta: (delta: string) => void) => Promise<string>;
 
+export const CONCISE_STYLE = '존댓말, 인사, 군더더기를 빼고 핵심만 짧게 쓰세요. 반말로 바꾸는 대신 문장을 명사형으로 끝내세요. “할게”, “했어”, “하겠습니다” 같은 어미는 쓰지 마세요. 예정·진행·완료를 구분하세요. 예시 “승인 확인. GitHub와 NAS의 최신 상태를 대조한 뒤 누락된 변경만 배포.”, “테스트 진행 중.”, “설정 저장 완료.”';
+
 const QUICK_RULES = [
 	'도구를 쓰지 말고, 지금까지 아는 것만으로 한국어로 짧게(1~4문장) 답하세요. 작업을 이어서 하지 마세요.',
 	`메시지가 하던 일을 바꾸거나 더하라는 지시라면, 무엇을 반영할지 답한 뒤 맨 끝 줄에 ${QUICK_FORWARD_MARK} 라고만 쓰세요. 지시가 아니면 반영 여부는 말하지 마세요.`,
@@ -1240,7 +1242,7 @@ export function quickPrompt(options: IQuickAnswerOptions, forked: boolean): stri
 		// 사본 끝의 결과 없는 도구 호출을 "끊겼다"로 읽지 않게, 질문 바로 앞에서 한 번 더 일러 둔다.
 		...(forked ? ['결과가 아직 없는 도구는 지금 실행 중이거나 허용을 기다리는 중입니다. 끊겼다·기록되지 않았다·다시 실행해야 한다고 말하지 마세요.'] : []),
 	];
-	return [...head, ...live, '', ...rules, ...(options.concise ? ['존댓말과 인사를 빼고 핵심만 답하세요.'] : []), '', '사용자 메시지:', options.question].join('\n');
+	return [...head, ...live, '', ...rules, ...(options.concise ? [CONCISE_STYLE] : []), '', '사용자 메시지:', options.question].join('\n');
 }
 
 /** 원래 작업과 같은 공급자로 별도 요청을 보낸다. */
