@@ -523,6 +523,8 @@ export class SessionHubCore implements ISessionHubService {
 				.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
 				.slice(0, MAX_ENTRIES);
 			for (const record of sessions) {
+				// 예전 버전에서 리뷰어에 연결된 일감은 기록을 보존하고 담당 연결만 해제한다.
+				if (record.reviewer) { record.issueKey = undefined; }
 				// 없앤 종류(예전 Claude PageCmd)로 저장된 세션은 Claude 세션으로 연다.
 				if (record.kind !== SessionKind.Codex && record.kind !== SessionKind.Claude) {
 					(record as { kind: SessionKind }).kind = SessionKind.Claude;
@@ -1106,6 +1108,7 @@ export class SessionHubCore implements ISessionHubService {
 	 */
 	private recordTask(runtime: IRuntime, title: string, make: (issueKey: string) => readonly TaskEventInit[] | Promise<readonly TaskEventInit[]>, create = true): Promise<void> {
 		runtime.taskQueue = runtime.taskQueue.then(async () => {
+			if (runtime.record.reviewer) { return; }
 			const issueKey = create ? await this.ensureTask(runtime, title) : runtime.record.issueKey;
 			if (issueKey) {
 				for (const event of await make(issueKey)) {
@@ -1221,6 +1224,7 @@ export class SessionHubCore implements ISessionHubService {
 		}
 		// 키를 고른 뒤 기록하기 전에 다른 세션이 같은 키를 고르지 않도록 맡아 둔다.
 		const issueKey = nextLocalTaskKey([...await this.journal.keys(), ...this.reservedTaskKeys]);
+		if (record.reviewer) { return undefined; }
 		this.reservedTaskKeys.add(issueKey);
 		record.issueKey = issueKey;
 		this.changed(true, true); // 맡은 일감은 바로 적어, 에이전트가 곧 부를 기록 스크립트가 새 일감을 보게 한다.
@@ -1280,6 +1284,7 @@ export class SessionHubCore implements ISessionHubService {
 	 */
 	private adoptMentionedTask(runtime: IRuntime, text: string): boolean {
 		const record = runtime.record;
+		if (record.reviewer) { return false; }
 		const key = mentionedTaskKeys(text).find(candidate => candidate !== record.issueKey && this.journal.statusOf(candidate) !== undefined);
 		if (!key) {
 			return false;
@@ -1567,6 +1572,9 @@ export class SessionHubCore implements ISessionHubService {
 		await this.ready;
 		const runtime = this.runtime(sessionId);
 		const record = runtime.record;
+		if (options.issueKey?.trim() && (options.reviewer === undefined ? record.reviewer : options.reviewer)) {
+			throw new Error('리뷰어에게 일감을 배정할 수 없습니다.');
+		}
 		if (options.keepAwake === false && record.reviewer && options.reviewer === undefined) {
 			throw new Error('리뷰어로 지정한 세션은 늘 깨어 있습니다. 끄려면 먼저 리뷰어 지정을 푸세요.');
 		}
@@ -1638,7 +1646,12 @@ export class SessionHubCore implements ISessionHubService {
 			}
 		}
 		if (options.reviewer !== undefined) {
+			const hadTask = !!record.issueKey;
 			await this.setReviewer(runtime, options.reviewer);
+			if (hadTask && record.reviewer) {
+				restart = true;
+				this.tasksSignal.send();
+			}
 			saveNow = true;
 		} else if (renamed && record.reviewer) {
 			// 리뷰어 이름이 바뀌면 공지도 새 이름으로 (다른 세션들이 이름으로 찾을 수 있게)
@@ -2871,6 +2884,7 @@ export class SessionHubCore implements ISessionHubService {
 			prevNameLocked: first ? record.nameLocked : record.reviewer!.prevNameLocked,
 		};
 		// 하는 일에 맞춰 이름이 바뀌면 공지가 자꾸 바뀐다. 리뷰어 이름은 사용자가 바꿀 때만 바뀐다
+		record.issueKey = undefined;
 		record.nameLocked = true;
 		if (!record.keepAwake) {
 			record.keepAwake = true;
@@ -3139,13 +3153,17 @@ export class SessionHubCore implements ISessionHubService {
 		// 숨긴 세션은 사용자가 볼 수 없는 곳에서 일하게 되므로 고르지 않는다 (맡기기·이어 하기와 같다)
 		const holders = [...this.runtimes.values()].filter(runtime => runtime.record.issueKey === key);
 		let runtime = holders
-			.filter(candidate => !candidate.record.hidden && !this.isHelper(candidate) && (!toClaude || !candidate.record.reviewer))
+			.filter(candidate => !candidate.record.hidden && !this.isHelper(candidate) && !candidate.record.reviewer)
 			.sort((a, b) =>
 				(toClaude ? Number(b.record.kind === SessionKind.Claude) - Number(a.record.kind === SessionKind.Claude) : 0) ||
 				(b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
 		if (!runtime) {
 			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id) && !this.isHelper(this.runtime(id)));
-			const lastId = [...known].reverse().find(id => !this.runtimes.get(id)!.record.hidden);
+			const visible = [...known].reverse().map(id => this.runtime(id)).filter(item => !item.record.hidden);
+			const lastId = visible.find(item => !item.record.reviewer)?.record.id;
+			if (!lastId && (visible.length || holders.some(item => !item.record.hidden && item.record.reviewer))) {
+				throw new Error('리뷰어에게 남은 작업을 맡길 수 없습니다. 일반 세션에 일감을 연결하세요.');
+			}
 			if (!lastId) {
 				throw new Error(holders.length || known.length
 					? `${key} 일감을 하던 세션이 숨겨져 있습니다. 관리창에서 다시 보이게 한 뒤 누르세요.`

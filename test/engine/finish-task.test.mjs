@@ -80,6 +80,16 @@ describe('일감 완료까지 하기', () => {
 		await assert.rejects(hub.core.finishTask(key, true), /완료 요청을 이미 보냈습니다/);
 	});
 
+	test('기존 담당자가 리뷰어로 바뀌면 완료 요청과 인계를 차단한다', async () => {
+		const { session, key } = await stalledTask('검수', '화면 배치 수정');
+		await hub.core.updateSession(session.id, { reviewer: { role: '화면 검수', scope: '화면 변경' } });
+		await assert.rejects(hub.core.updateSession(session.id, { issueKey: key }), /리뷰어/);
+		for (const transfer of [false, true]) {
+			await assert.rejects(hub.core.finishTask(key, transfer), /리뷰어/);
+		}
+		assert.equal((await sessionOf(session.id)).issueKey, undefined);
+	});
+
 	test('든 세션에 남은 일을 끝내고 검토로 기록하라고 보낸다', async () => {
 		const { session, agent, key } = await stalledTask('로그인', '로그인 토큰 만료 버그 고쳐줘');
 		assert.equal((await taskOf(key)).status, 'doing');
