@@ -835,7 +835,7 @@ describe('휴대폰에서 세션 다루기', () => {
 		}
 	});
 
-	test('검토 피드백은 일감 상세에서 담당 세션에만 원문과 일감 번호를 전달한다', async t => {
+	test('검토 피드백은 담당 세션에만 원문과 일감 번호, 표시한 화면을 전달한다', async t => {
 		const issueKey = 'MOB-171';
 		const owner = await hub.core.createSession({ kind: 'codex', issueKey });
 		await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '피드백 시험', status: 'doing', sessionId: owner.id, sessionName: owner.name });
@@ -852,6 +852,12 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal(send.mock.callCount(), 0);
 		assert.equal((await feedback()).status, 200);
 		assert.deepEqual(send.mock.calls.map(call => call.arguments), [[undefined, owner.id, message, issueKey]]);
+		const attachments = [{ name: 'feedback.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }];
+		for (const media of ['그림.png', '동작.mp4 · 1.250초']) {
+			const note = '[화면 피드백] ' + media + '\n표시한 곳 수정';
+			assert.equal((await feedback({ message: note, attachments })).status, 200);
+			assert.deepEqual(send.mock.calls.at(-1).arguments, [undefined, owner.id, note, issueKey, attachments]);
+		}
 	});
 
 	test('휴대폰 사용자는 검토 중인 일감만 완료로 옮긴다', async () => {

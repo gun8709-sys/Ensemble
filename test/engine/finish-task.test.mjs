@@ -37,6 +37,33 @@ describe('일감 완료까지 하기', () => {
 		return { session, agent, key };
 	}
 
+	test('검토 피드백 질문은 자유 답변과 선택지를 한 번씩 받고 검토를 유지한다', async () => {
+		const { core } = hub;
+		const { session, agent, key } = await stalledTask('검토 질문', '업데이트 확인', 'codex');
+		await core.setTaskStatus(key, 'review');
+		await core.sendBetweenSessions(undefined, session.id, '다른 PC 확인', key);
+		for (const [question, answer, expected] of [
+			['질문: 표시 버전은?', '0.2.20', '0.2.20'],
+			['질문: 상태는?\n1. 최신\n2. 대기', '2', '2. 대기'],
+		]) {
+			await agent.reply(question);
+			await untilSettled(core, session.id);
+			const card = (await core.getHistory(session.id)).find(item => item.type === 'question' && item.answer === undefined);
+			assert.ok(card);
+			const count = agent.sent.length;
+			await assert.rejects(core.sendMessage(session.id, '새 지시', []), /검토/);
+			await core.answerQuestion(session.id, '없는 질문', answer);
+			await Promise.all([1, 2].map(() => core.answerQuestion(session.id, card.id, answer)));
+			assert.equal(agent.sent.length, count + 1);
+			assert.equal(agent.sent.at(-1).text, expected);
+			assert.equal((await taskOf(key)).status, 'review');
+		}
+		await agent.reply('확인 완료');
+		await untilSettled(core, session.id);
+		assert.equal((await taskOf(key)).status, 'review');
+		assert.equal((await core.getTaskEvents(key)).filter(event => event.kind === 'answer').length, 2);
+	});
+
 	test('검토 중에는 자동 배정과 수동 우회를 막고, 승인하면 대기한 지시를 새 일로 넘긴다', async () => {
 		const { core } = hub;
 		const { session, key } = await stalledTask('검토 게이트', '일감 상태 확인', 'codex');

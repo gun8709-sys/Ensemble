@@ -1974,7 +1974,6 @@
 	}
 
 	// 원본에 연결된 세션만 사용한다. 저장 목록처럼 출처가 없으면 전송하지 않는다.
-	const reviewImages = new Map();
 	function feedbackPanel(item, target, leave, close) {
 		const { sessionId } = item;
 		const session = sessionOf(sessionId);
@@ -2108,19 +2107,14 @@
 				const jpeg = header.includes('image/jpeg');
 				const attachments = [{ name: 'feedback-' + Date.now() + (jpeg ? '.jpg' : '.png'), mimeType: jpeg ? 'image/jpeg' : 'image/png', data }];
 				const text = '[화면 피드백] ' + source + '\n' + instruction;
-				if (session.issueKey) {
-					const { tasks } = await api('/api/tasks');
-					if (tasks.some(task => task.issueKey === session.issueKey && task.status === 'review')) {
-						const key = session.issueKey + ':' + sessionId;
-						if (reviewImages.has(key)) throw new Error('일감 상세에 미전송 화면 피드백이 있습니다.');
-						reviewImages.set(key, { text, attachments, url });
-						close(true);
-						location.replace('#/t/' + encodeURIComponent(session.issueKey));
-						toast('일감 상세에서 검토 피드백을 눌러 전송하세요.');
-						return;
-					}
+				const issueKey = session.issueKey;
+				if (sessionOf(sessionId)?.issueKey !== issueKey) throw new Error('담당 일감이 변경되었습니다.');
+				const review = issueKey && (await api('/api/tasks')).tasks.some(task => task.issueKey === issueKey && task.status === 'review');
+				if (review) {
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId, message: text, attachments }, uploadTimeout(attachments));
+				} else {
+					await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
 				}
-				await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
 			} catch (error) {
 				status.textContent = error.message || '전송 실패. 다시 시도하세요.';
 				send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = false;
@@ -6311,23 +6305,6 @@
 	function openReviewFeedback(issueKey, owner) {
 		sheet(issueKey + ' 검토 피드백', (body, close) => {
 			const input = el('textarea', 'report-search-input');
-			const key = issueKey + ':' + owner.id;
-			let draft = reviewImages.get(key);
-			if (draft) {
-				const preview = el('img');
-				preview.src = draft.url;
-				preview.alt = '표시한 화면';
-				preview.style.cssText = 'max-height:28vh;max-width:100%;object-fit:contain';
-				input.value = draft.text;
-				const remove = button('chip-button', '첨부 제거', () => {
-					if (input.readOnly) return;
-					reviewImages.delete(key);
-					draft = null;
-					preview.remove();
-					remove.remove();
-				});
-				body.append(preview, remove);
-			}
 			input.placeholder = owner.name + '에게 피드백';
 			input.setAttribute('aria-label', input.placeholder);
 			input.maxLength = 20000;
@@ -6336,8 +6313,7 @@
 				if (!message.trim() || send.disabled) { return; }
 				send.disabled = input.readOnly = true;
 				try {
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message, attachments: draft?.attachments }, draft ? uploadTimeout(draft.attachments) : undefined);
-					reviewImages.delete(key);
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message });
 					close();
 					toast('검토 피드백 전송 완료');
 					refreshTask();

@@ -51,13 +51,14 @@ function Editor({ item }: { item: Frame }) {
 			<option value="">받을 세션 선택</option>
 			{sessions.map(s => <option key={s.id} value={s.id}>{s.name} · {s.issueKey ?? s.id.slice(0, 6)}</option>)}
 		</select>
-		{reviewing && <small>일감 상세에서 전송 확인</small>}</>
+		{reviewing && <small>{session?.id === item.sessionId ? '검토 피드백 바로 전송' : '일감 상세에서 전송 확인'}</small>}</>
 	} onSend={async (file, text) => {
 		if (!session) throw new Error('피드백을 받을 세션을 선택하세요.');
 		const media = item.time === undefined ? '이미지' : '영상 ' + item.time.toFixed(3) + '초 장면';
 		const message = '[' + media + ' 피드백] ' + item.name + '\n' + text.trim();
 		const attachment = await readImage(file);
-		if (reviewing && session.issueKey) {
+		const review = session.issueKey && (reviewing || (await hub.getTasks()).some(task => task.issueKey === session.issueKey && task.status === 'review'));
+		if (review && session.issueKey && session.id !== item.sessionId) {
 			const key = session.issueKey + ':' + session.id;
 			if (drafts.has(key)) throw new Error('일감 상세에 보내지 않은 화면 피드백이 있습니다.');
 			drafts.set(key, { file: attachment, message });
@@ -68,7 +69,11 @@ function Editor({ item }: { item: Frame }) {
 			toast('일감 상세에서 첨부와 지시를 확인하고 보내세요.', 'info');
 			return;
 		}
-		await hub.sendMessage(session.id, message, [attachment]);
+		if (review && session.issueKey) {
+			await hub.sendBetweenSessions(undefined, session.id, message, session.issueKey, [attachment]);
+		} else {
+			await hub.sendMessage(session.id, message, [attachment]);
+		}
 		update();
 		toast(session.name + '에 피드백을 보냈습니다', 'ok');
 	}} />;

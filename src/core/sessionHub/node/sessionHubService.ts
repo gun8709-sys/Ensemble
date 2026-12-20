@@ -2748,6 +2748,29 @@ export class SessionHubCore implements ISessionHubService {
 		// 글로 온 질문: 답을 일반 메시지로 보낸다. 선택지를 골랐으면 번호와 내용을 함께 보낸다.
 		const option = entry.options.find(candidate => candidate.value === answer);
 		const text = option ? `${option.value}. ${option.label}` : answer;
+		await runtime.taskQueue;
+		this.journal.syncFromDisk();
+		if (!runtime.pendingQuestions.has(questionId) || !text.trim()) { return; }
+		// 검토 중에는 일반 지시 대기열을 열지 않고 해당 세션의 열린 질문에만 답한다.
+		if (this.inReview(runtime)) {
+			if (runtime.state === 'busy' || runtime.joiningHelper || runtime.record.helperResult || this.cliUpdater.isReplacing(runtime.record.kind)) {
+				throw new Error('현재 작업이 끝난 뒤 질문에 답해 주세요.');
+			}
+			const issueKey = runtime.record.issueKey!;
+			// 전송이 실패하면 질문을 열어 두어 다시 답할 수 있게 한다.
+			this.ensureProcess(runtime).send(this.turnText(runtime, text), []);
+			runtime.pendingQuestions.delete(questionId);
+			this.updateEntry(runtime, questionId, current => ({ ...(current as IQuestionEntry), answer: text, answeredAt: Date.now() }), 'update');
+			this.setState(runtime, 'busy');
+			this.touch(runtime, '검토 질문 답변 전달');
+			runtime.record.limitStop = undefined;
+			runtime.record.limitResumes = undefined;
+			runtime.record.turnFailed = undefined;
+			this.appendTaskEvent({ issueKey, kind: 'answer', summary: oneLine(text), sessionId, sessionName: runtime.record.name });
+			await this.addEntry(runtime, { id: this.newEntryId(), ts: Date.now(), type: 'user', text });
+			this.changed();
+			return;
+		}
 		// 보내기 전에 먼저 답한 것으로 표시한다. 버튼을 연달아 눌러도 답은 한 번만 전달된다.
 		runtime.pendingQuestions.delete(questionId);
 		this.updateEntry(runtime, questionId, current => ({ ...(current as IQuestionEntry), answer: text, answeredAt: Date.now() }), 'update');
@@ -3150,7 +3173,7 @@ export class SessionHubCore implements ISessionHubService {
 		if (!key) { return; }
 		this.journal.syncFromDisk();
 		if (this.journal.statusOf(key) === 'review') {
-			throw new Error(key + ' 일감은 검토 중입니다. 피드백은 일감 상세에서 보내고, 새 일은 완료 후 맡겨 주세요.');
+			throw new Error(key + ' 일감은 검토 중입니다. 피드백은 일감 상세나 보고서 이미지·영상에서 보내고, 새 일은 완료 후 맡겨 주세요.');
 		}
 	}
 
