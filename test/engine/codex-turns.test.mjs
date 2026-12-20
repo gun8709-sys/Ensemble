@@ -12,7 +12,7 @@ import { delimiter, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, delay, MockAgent, openHub, removeDir, until, untilSettled } from './helpers.mjs';
 
-const { CodexAgentProcess } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
+const { CodexAgentProcess, runQuickAnswer } = await import(compiled('sessionHub/node/sessionHubAgentProcess.js'));
 
 // 가짜 codex: 받은 지시를 적고, 지시에 따라 끝난 뒤에도 잠깐 살아 있거나(linger) 앞 프로세스가 아직 쓰는 중이면 실패한다.
 const FIXTURE = `
@@ -201,4 +201,14 @@ describe('차례 끝을 놓친 세션', () => {
 		const reports = (await core.getReports()).slice(0, (await core.getReports()).length - before);
 		assert.equal(reports.filter(report => report.sessionName === '끝나는 중 멈춤').length, 1);
 	});
+});
+
+test('Codex 즉시 답은 실행 중인 스레드를 건드리지 않고 같은 모델로 요약을 읽는다', async () => {
+	const cwd = await mkdtemp(join(folder, 'quick-'));
+	const answer = await runQuickAnswer({ kind: 'codex', cwd, model: 'test-model', providerSessionId: 'busy-thread', context: '작업 요약', question: '진행 상황?' }, () => {});
+	assert.match(answer, /작업 요약/);
+	const { args } = JSON.parse(await readFile(join(cwd, 'calls.log'), 'utf8'));
+	assert.ok(args.includes('--ephemeral') && args.includes('test-model'));
+	assert.ok(args.some(arg => arg.includes('read-only')));
+	assert.ok(!args.includes('resume') && !args.includes('busy-thread'));
 });

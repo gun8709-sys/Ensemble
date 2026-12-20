@@ -481,7 +481,7 @@ class ClaudeAgentProcess implements IAgentProcess {
 		try {
 			launch = await cliLaunch(command, args);
 		} catch (error) {
-			this.fail(`Claude 를 시작하지 못했습니다: ${(error as Error).message}`);
+			this.fail(`즉시 답을 시작하지 못했습니다: ${(error as Error).message}`);
 			return;
 		}
 		if (this.teardown.done) {
@@ -1241,19 +1241,20 @@ export function quickPrompt(options: IQuickAnswerOptions, forked: boolean): stri
 	return [...head, ...live, '', ...rules, ...(options.concise ? ['존댓말과 인사를 빼고 핵심만 답하세요.'] : []), '', '사용자 메시지:', options.question].join('\n');
 }
 
-/** Claude CLI 를 한 번 띄워 즉시 답을 받는다. Claude 세션은 그 대화의 사본으로, 그 밖에는 상황 요약으로 답한다. */
+/** 원래 작업과 같은 공급자로 별도 요청을 보낸다. */
 export const runQuickAnswer: QuickAnswerRunner = async (options, onDelta) => {
-	const command = await resolveCommand('claude');
+	const codex = options.kind === SessionKind.Codex;
+	const command = await resolveCommand(codex ? 'codex' : 'claude');
 	if (!command) {
-		throw new Error('Claude CLI(claude)를 찾지 못했습니다.');
+		throw new Error((codex ? 'Codex' : 'Claude') + ' CLI를 찾지 못했습니다.');
 	}
-	const forked = options.kind !== SessionKind.Codex && !!options.providerSessionId;
-	const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-		'--no-session-persistence', '--max-turns', '1', '--tools', '', '--strict-mcp-config'];
-	if (forked) {
-		args.push('--resume', options.providerSessionId!, '--fork-session');
-	}
-	args.push('--model', QUICK_MODEL);
+	const forked = !codex && !!options.providerSessionId;
+	const args = codex
+		? ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config',
+			...codexSandboxArgs('read-only', false, undefined), ...(options.model ? ['-m', options.model] : []), '-']
+		: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+			'--no-session-persistence', '--max-turns', '1', '--tools', '', '--strict-mcp-config',
+			...(forked ? ['--resume', options.providerSessionId!, '--fork-session'] : []), '--model', QUICK_MODEL];
 	const child = spawnCli(await cliLaunch(command, args), options.cwd, createAgentEnvironment({}));
 	return new Promise<string>((resolve, reject) => {
 		let text = '';
@@ -1277,12 +1278,32 @@ export const runQuickAnswer: QuickAnswerRunner = async (options, onDelta) => {
 		child.stderr?.setEncoding('utf8');
 		child.stderr?.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-1000); });
 		child.on('error', error => finish(new Error(`Claude 를 시작하지 못했습니다: ${error.message}`)));
-		child.on('exit', code => finish(new Error(oneLine(stderr, 300) || `즉시 답 프로세스가 끝났습니다 (종료 코드 ${code}).`)));
+		child.on('close', code => finish(new Error(oneLine(stderr, 300) || `즉시 답 프로세스가 끝났습니다 (종료 코드 ${code}).`)));
 		attachLineReader(child, line => {
 			let message: Json;
 			try {
 				message = JSON.parse(line);
 			} catch {
+				return;
+			}
+			if (settled) return;
+			if (codex) {
+				const item = message['item'];
+				if (message['type'] === 'item.completed' && item?.type === 'agent_message' && typeof item.text === 'string') {
+					text = item.text;
+				} else if (message['type'] === 'turn.completed') {
+					if (!text.trim()) return finish(new Error('답이 비어 있습니다.'));
+					onDelta(text);
+					finish(undefined, text);
+				} else if (message['type'] === 'turn.failed') {
+					finish(new Error(message['error']?.message || 'Codex 즉시 답 실패'));
+				} else if (message['type'] === 'error' && message['message']) {
+					stderr = String(message['message']);
+				}
+				return;
+			}
+			if (message['type'] === 'assistant' && message['error']) {
+				finish(new Error(message['error'] === 'rate_limit' ? 'Claude 사용량 한도에 도달했습니다.' : String(message['error'])));
 				return;
 			}
 			if (message['type'] === 'stream_event' && !message['parent_tool_use_id']) {
@@ -1302,7 +1323,9 @@ export const runQuickAnswer: QuickAnswerRunner = async (options, onDelta) => {
 				}
 			} else if (message['type'] === 'result') {
 				const result = typeof message['result'] === 'string' && message['result'] ? message['result'] : text;
-				if (result.trim()) {
+				if (message['is_error'] || message['subtype'] !== 'success' || /^you['’]ve hit your weekly limit/i.test(result.trim())) {
+					finish(new Error(oneLine(result, 300) || 'Claude 즉시 답 실패'));
+				} else if (result.trim()) {
 					finish(undefined, result);
 				} else {
 					finish(new Error(message['subtype'] === 'success' ? '답이 비어 있습니다.' : String(message['subtype'] ?? '즉시 답 실패')));
@@ -1310,6 +1333,7 @@ export const runQuickAnswer: QuickAnswerRunner = async (options, onDelta) => {
 			}
 		});
 		child.stdin?.on('error', () => { /* 프로세스가 먼저 끝난 경우 */ });
-		child.stdin?.end(JSON.stringify({ type: 'user', message: { role: 'user', content: quickPrompt(options, forked) } }) + '\n');
+		const prompt = quickPrompt(options, forked);
+		child.stdin?.end(codex ? prompt : JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } }) + '\n');
 	});
 };

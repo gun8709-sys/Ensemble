@@ -224,7 +224,7 @@ interface ISessionHubCoreOptions {
 	readonly taskEventScript?: string;
 	readonly busStateDir: string;
 	readonly agentFactory: AgentProcessFactory;
-	/** 작업 중인 세션에서 즉시 답을 받는 방법. 없으면 Claude CLI 로 대화 사본을 띄운다. */
+	/** 작업 중인 세션에서 즉시 답을 받는 방법. 없으면 세션과 같은 공급자에 요청한다. */
 	readonly quickAnswer?: QuickAnswerRunner;
 	readonly idleTimeoutMs: number;
 	/** 오래 쉰 세션을 찾아 정리하는 주기. 0 이면 스스로 돌지 않는다 (시험은 cleanupIdleSessions 를 직접 부른다). */
@@ -3866,7 +3866,7 @@ export class SessionHubCore implements ISessionHubService {
 		} catch (error) {
 			failure = (error as Error).message;
 		}
-		if (answer === undefined && request.providerSessionId) {
+		if (answer === undefined && request.kind === SessionKind.Claude && request.providerSessionId) {
 			// 대화 사본으로 답하지 못했다(대화가 너무 길거나 사본을 못 만듦). 상황 요약으로 다시 묻는다.
 			this.updateEntry(runtime, answerId, entry => ({ ...entry, text: '' } as SessionEntry), false);
 			try {
