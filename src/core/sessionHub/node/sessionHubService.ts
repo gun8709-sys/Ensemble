@@ -437,6 +437,8 @@ export class SessionHubCore implements ISessionHubService {
 	/** Claude·Codex CLI 자동 업데이트 (조건: common/cliUpdate). */
 	private readonly cliUpdater: CliUpdater;
 
+	private readonly taskAwake = new WeakSet<IRuntime>();
+	private readonly taskWakeScheduler = this.teardown.hold(new DelayedTask(() => this.refreshTaskWake(), 0));
 	private readonly snapshotScheduler = this.teardown.hold(new DelayedTask(() => this.snapshotSignal.send(this.snapshot()), 40));
 	private readonly saveScheduler = this.teardown.hold(new DelayedTask(() => this.saveNow(), 300));
 	private readonly reportsScheduler = this.teardown.hold(new DelayedTask(() => this.saveReportsNow(), 300));
@@ -450,6 +452,7 @@ export class SessionHubCore implements ISessionHubService {
 		this.teardown.add(() => this.journal.dispose());
 		// 일감 상태가 바뀌면 세션의 "멈춘 일" 표시도 바뀔 수 있어 세션 목록도 다시 알린다 (저장은 하지 않는다).
 		this.teardown.add(this.journal.onChange(() => {
+			if (!this.taskWakeScheduler.waiting) this.taskWakeScheduler.start();
 			this.tasksSignal.send();
 			this.changed(false);
 		}));
@@ -603,8 +606,9 @@ export class SessionHubCore implements ISessionHubService {
 		// 꺼지기 전에 자원을 기다리던 도우미 일도 다시 본다.
 		setTimeout(() => {
 			this.scheduleHelperPump();
+			this.refreshTaskWake();
 			for (const runtime of this.runtimes.values()) {
-				if (runtime.record.keepAwake && !runtime.record.hidden && !runtime.record.openTurn) {
+				if (runtime.record.keepAwake && !this.activeTask(runtime) && !runtime.record.hidden && !runtime.record.openTurn) {
 					this.wakeQuietly(runtime);
 				}
 			}
@@ -683,7 +687,7 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** 항상 깨어 있게 한 세션을 깨운다. 실패는 대화에 알림으로만 남긴다. */
 	private wakeQuietly(runtime: IRuntime): void {
-		if (!this.runtimes.has(runtime.record.id) || runtime.record.kind === SessionKind.Codex || runtime.process?.alive || runtime.state === 'busy') {
+		if (!this.runtimes.has(runtime.record.id) || runtime.record.hidden || !this.stayAwake(runtime) || runtime.record.kind === SessionKind.Codex || runtime.process?.alive || runtime.state === 'busy') {
 			return;
 		}
 		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
@@ -861,7 +865,7 @@ export class SessionHubCore implements ISessionHubService {
 		return {
 			id: record.id, kind: record.kind, name: record.name, cwd: record.cwd, mainFolder: record.mainFolder, groupId: record.groupId, order: record.order,
 			model: record.model, modelInUse: modelDisplayName(record.liveModel), effort: record.effort, permissionMode: record.permissionMode, autoCompact: record.autoCompact, issueKey: record.issueKey,
-			providerSessionId: record.providerSessionId, state: runtime.state, keepAwake: record.keepAwake, hidden: record.hidden,
+			providerSessionId: record.providerSessionId, state: this.sessionState(runtime), keepAwake: record.keepAwake, hidden: record.hidden,
 			createdAt: record.createdAt, lastActivityAt: record.lastActivityAt, lastActivity: record.lastActivity, usage: record.usage,
 			pendingQuestions: runtime.pendingPermissions.size + runtime.pendingQuestions.size,
 			pendingSettings: runtime.pendingSettings.size ? [...runtime.pendingSettings] : undefined,
@@ -1538,6 +1542,7 @@ export class SessionHubCore implements ISessionHubService {
 		const runtime = this.createRuntime(record);
 		runtime.entries = [];
 		this.runtimes.set(id, runtime);
+		if (issueKey) this.taskWakeScheduler.start();
 		this.syncBusSession(runtime);
 		this.changed();
 
@@ -1690,6 +1695,7 @@ export class SessionHubCore implements ISessionHubService {
 			}
 		}
 		this.syncBusSession(runtime);
+		this.taskWakeScheduler.start();
 		this.changed(true, saveNow);
 		return { pending: [...runtime.pendingSettings] };
 	}
@@ -1747,6 +1753,7 @@ export class SessionHubCore implements ISessionHubService {
 		setTimeout(() => old?.dispose(), 5000);
 		if (runtime.state !== 'busy') {
 			this.setState(runtime, 'idle');
+			if (this.activeTask(runtime)) this.wakeQuietly(runtime);
 		}
 	}
 
@@ -1982,12 +1989,13 @@ export class SessionHubCore implements ISessionHubService {
 	/** 깨어 있지만 할 일이 없는 프로세스는 일정 시간 뒤 재운다. 유휴 방지를 켠 세션은 그대로 둔다. */
 	private scheduleIdle(runtime: IRuntime): void {
 		this.clearIdleTimer(runtime);
-		if (runtime.record.keepAwake || this.options.idleTimeoutMs <= 0 || runtime.state !== 'awake') {
+		if (this.stayAwake(runtime) || this.options.idleTimeoutMs <= 0 || runtime.state !== 'awake') {
 			return;
 		}
 		runtime.idleTimer = setTimeout(() => {
 			runtime.idleTimer = undefined;
-			if (runtime.state === 'awake' && !runtime.record.keepAwake && !runtime.pendingPermissions.size) {
+			this.journal.syncFromDisk();
+			if (runtime.state === 'awake' && !this.stayAwake(runtime) && !runtime.pendingPermissions.size) {
 				runtime.process?.stop();
 			}
 		}, this.options.idleTimeoutMs);
@@ -2519,7 +2527,7 @@ export class SessionHubCore implements ISessionHubService {
 		}
 		this.setState(runtime, 'idle');
 		// 항상 깨어 있게 한 세션은 프로세스가 끝나도 다시 깨운다.
-		if (record.keepAwake && !record.hidden && !runtime.queued.length) {
+		if (this.stayAwake(runtime) && !record.hidden && (!runtime.queued.length || this.inReview(runtime))) {
 			setTimeout(() => this.wakeQuietly(runtime), 1000);
 		}
 		if (runtime.queued.length) {
@@ -2832,6 +2840,10 @@ export class SessionHubCore implements ISessionHubService {
 		if (runtime.record.keepAwake) {
 			throw new Error('항상 깨어 있게 한 세션입니다. 재우려면 먼저 "항상 깨어 있기"를 끄세요.');
 		}
+		this.journal.syncFromDisk();
+		if (this.activeTask(runtime)) {
+			throw new Error('진행 중이거나 검토 중인 일감의 세션은 재울 수 없습니다.');
+		}
 		runtime.process?.stop();
 	}
 
@@ -2918,7 +2930,8 @@ export class SessionHubCore implements ISessionHubService {
 	// ---- 세션 버스 ----
 
 	private busState(runtime: IRuntime): string {
-		return runtime.state === 'busy' ? 'busy' : runtime.state === 'awake' ? 'awake' : 'idle';
+		const state = this.sessionState(runtime);
+		return state === 'busy' ? 'busy' : state === 'awake' ? 'awake' : 'idle';
 	}
 
 	private syncBusSession(runtime: IRuntime): void {
@@ -3163,6 +3176,39 @@ export class SessionHubCore implements ISessionHubService {
 		return this.busStatus();
 	}
 
+
+	private activeTask(runtime: IRuntime): boolean {
+		const key = runtime.record.issueKey;
+		const status = key && this.journal.statusOf(key);
+		return status === 'doing' || status === 'review';
+	}
+
+	private stayAwake(runtime: IRuntime): boolean {
+		return runtime.record.keepAwake || this.activeTask(runtime);
+	}
+
+	// 개인 설정은 바꾸지 않고 일감 보호가 시작되거나 끝날 때만 절전 타이머를 바꾼다.
+	private refreshTaskWake(): void {
+		for (const runtime of this.runtimes.values()) {
+			const protectedNow = !runtime.record.hidden && this.activeTask(runtime);
+			if (protectedNow === this.taskAwake.has(runtime)) continue;
+			if (protectedNow) {
+				this.taskAwake.add(runtime);
+				this.clearIdleTimer(runtime);
+				if (!runtime.record.openTurn && runtime.state === 'idle') this.wakeQuietly(runtime);
+			} else {
+				this.taskAwake.delete(runtime);
+				this.scheduleIdle(runtime);
+			}
+			if (runtime.record.kind === SessionKind.Codex) this.syncBusSession(runtime);
+		}
+	}
+
+	// Codex는 차례마다 실행되므로 대기 상태 표시에만 반영하고 빈 차례를 만들지 않는다.
+	private sessionState(runtime: IRuntime): SessionState {
+		return runtime.state === 'idle' && runtime.record.kind === SessionKind.Codex && !runtime.record.hidden && this.activeTask(runtime)
+			? 'awake' : runtime.state;
+	}
 
 	private inReview(runtime: IRuntime): boolean {
 		const key = runtime.record.issueKey;
@@ -4079,10 +4125,11 @@ export class SessionHubCore implements ISessionHubService {
 			const candidate = candidates.get(runtime.record.id);
 			// 도우미가 아직 일하거나 사용자의 답을 기다리는 세션은 남긴다. 그 결과를 받을 세션이다.
 			const helping = this.helpersWorking(runtime.record.id);
-			return candidate && !helping && !runtime.record.helperQueue?.length && isStale(candidate, now, this.idleCleanupMs);
+			return candidate && !this.activeTask(runtime) && !helping && !runtime.record.helperQueue?.length && isStale(candidate, now, this.idleCleanupMs);
 		});
 		const names: string[] = [];
 		for (const runtime of stale) {
+			if (this.stayAwake(runtime) || runtime.state === 'busy') continue;
 			names.push(runtime.record.name);
 			await this.deleteSession(runtime.record.id, false);
 		}

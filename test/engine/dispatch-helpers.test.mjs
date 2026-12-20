@@ -604,9 +604,11 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		await hub.core.setIdleCleanup(0);
 		assert.deepEqual(await hub.core.cleanupIdleSessions(Date.now() + 365 * 24 * 60 * 60 * 1000), [], '끄면 정리하지 않는다');
 		await hub.core.setIdleCleanup(60 * 60 * 1000);
+		const active = new Set((await hub.core.getTasks()).filter(task => ['doing', 'review'].includes(task.status)).map(task => task.issueKey));
+		const keep = session => session.id === pinned.id || active.has(session.issueKey);
 		const removed = await hub.core.cleanupIdleSessions(Date.now() + 2 * 60 * 60 * 1000);
-		assert.deepEqual(removed.sort(), all.filter(session => session.id !== pinned.id).map(session => session.name).sort());
-		assert.deepEqual((await sessions()).map(session => session.name), ['결제 페이지 문서 정리']);
+		assert.deepEqual(removed.sort(), all.filter(session => !keep(session)).map(session => session.name).sort());
+		assert.deepEqual((await sessions()).map(session => session.id).sort(), all.filter(keep).map(session => session.id).sort());
 		assert.match((await hub.core.getReports())[0].text, /^오래 쉰 세션 \d개를 정리했습니다: .*대화 기록은 남겨 두었습니다\.$/);
 	});
 
@@ -615,8 +617,8 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		hub = await openHub(hub.dir);
 		const snapshot = await hub.core.getSnapshot();
 		assert.equal(snapshot.idleCleanupMs, 60 * 60 * 1000);
-		const [pinned] = snapshot.sessions;
-		await until(async () => hub.agentFor(pinned.id) !== undefined && (await hub.core.getSnapshot()).sessions[0].state === 'awake', '깨어 두기 세션을 깨움');
+		const pinned = snapshot.sessions.find(session => session.keepAwake);
+		await until(async () => hub.agentFor(pinned.id) !== undefined && (await hub.core.getSnapshot()).sessions.find(session => session.id === pinned.id).state === 'awake', '깨어 두기 세션을 깨움');
 	});
 });
 
