@@ -708,16 +708,19 @@ function GradientPicker() {
 						<button
 							type="button"
 							data-gradient={item.id}
+							data-art={item.id}
 							onClick={() => setGradient(item.id)}
 							aria-label={item.label}
 							aria-pressed={active}
-							className="relative h-9 w-14 rounded-xl transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0"
-							style={{ backgroundImage: 'var(--grad)', boxShadow: '0 6px 16px -8px var(--g1)' }}
+							className="relative flex w-28 flex-col gap-1 rounded-xl bg-panel p-1 text-[12px] transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0"
+							style={{ boxShadow: '0 6px 16px -8px var(--g1)' }}
 						>
+							<span aria-hidden className="theme-choice block aspect-[3] w-full rounded-lg" />
+							<span>{item.id === 'plain' ? '단색' : item.label}</span>
 							{active && (
 								<motion.span layoutId="gradient-active" className="absolute -inset-[3px] rounded-[14px] ring-2 ring-fg/70" transition={{ duration: 0.25, ease: EASE }} />
 							)}
-							{active && <Check size={15} strokeWidth={3} className="absolute inset-0 m-auto text-white drop-shadow" />}
+							{active && <Check size={15} strokeWidth={3} className="absolute right-1.5 top-1.5 rounded-full bg-black/70 p-0.5 text-white" />}
 						</button>
 					</Tip>
 				);
@@ -820,7 +823,7 @@ export function SettingsView() {
 
 				<Section icon={Monitor} title="화면">
 					<div className="mb-4 flex items-center gap-3 text-[12.5px]">
-						<span className="flex-1">색</span>
+						<span className="shrink-0">테마</span>
 						<GradientPicker />
 					</div>
 					<div className="flex items-center gap-3 text-[12.5px]">

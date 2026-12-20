@@ -7509,9 +7509,11 @@
 					setTheme({ palette: id });
 					drawLook();
 				});
-				const dot = el('span', 'theme-dot');
-				dot.style.background = grad ? 'linear-gradient(135deg, ' + grad[0] + ', ' + grad[1] + ' 55%, ' + grad[2] + ')' : dark ? night : light;
-				swatch.appendChild(dot);
+				const preview = el('span', 'theme-preview');
+				preview.dataset.art = id;
+				preview.setAttribute('aria-hidden', 'true');
+				preview.style.setProperty('--preview-fill', grad ? 'linear-gradient(135deg, ' + grad[0] + ', ' + grad[1] + ' 55%, ' + grad[2] + ')' : dark ? night : light);
+				swatch.appendChild(preview);
 				swatch.appendChild(el('span', 'theme-name', label));
 				swatch.setAttribute('aria-pressed', theme.palette === id ? 'true' : 'false');
 				colors.appendChild(tip(swatch, label + ' 테마'));

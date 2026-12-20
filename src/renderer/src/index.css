@@ -413,3 +413,25 @@ textarea:focus-visible {
 		animation: none;
 	}
 }
+
+/* 수치와 조작 단추 사이의 여백에만 선명한 그림을 둔다. */
+.theme-panorama {
+	background: var(--theme-art, none) center 58% / cover no-repeat;
+	max-width: 100%;
+	mask-image: linear-gradient(90deg, transparent, black 22% 78%, transparent);
+	opacity: .82;
+	pointer-events: none;
+}
+.app-backdrop::after {
+	content: "";
+	position: absolute;
+	inset: auto 0 0;
+	aspect-ratio: 3;
+	background: var(--theme-art, none) center bottom / cover no-repeat;
+	mask-image: linear-gradient(transparent, black 85%);
+	opacity: .14;
+}
+.dark .app-backdrop::after { opacity: .12; }
+.theme-choice {
+	background: var(--theme-art, var(--grad)) center / cover no-repeat;
+}

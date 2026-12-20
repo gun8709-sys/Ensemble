@@ -1,3 +1,4 @@
+import '../../../resources/ensemble-mobile/theme-art.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';

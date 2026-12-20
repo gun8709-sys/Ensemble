@@ -86,7 +86,7 @@ export function StatusBar() {
 			{stalled.length > 0 && (
 				<IconButton icon={AlarmClock} tone="warn" badge={stalled.length} label={stalledLabel(stalled)} placement="bottom" onClick={() => void resumeStalled()} />
 			)}
-			<div className="flex-1" />
+			<div aria-hidden className="theme-panorama min-w-0 flex-1 self-stretch" />
 			<ProviderStrip />
 		</div>
 	);

@@ -237,6 +237,16 @@ button:disabled {
 	text-align: center;
 }
 
+.empty::before {
+	content: "";
+	display: block;
+	width: min(100%, 330px);
+	aspect-ratio: 3 / 1;
+	margin: 0 auto 18px;
+	border-radius: 16px;
+	background: var(--theme-art, none) center / cover no-repeat;
+}
+
 .empty h2 {
 	margin: 0 0 8px;
 	color: var(--text);
@@ -259,6 +269,22 @@ button:disabled {
 	background: var(--side);
 	border-bottom: 1px solid var(--border);
 	flex: none;
+	isolation: isolate;
+	position: relative;
+}
+
+.bar::before {
+	content: "";
+	position: absolute;
+	inset: var(--content-safe-top, env(safe-area-inset-top)) 0 0;
+	z-index: -1;
+	pointer-events: none;
+	background: var(--theme-art, none) center 60% / cover no-repeat;
+	opacity: 0.22;
+}
+
+:root[data-mode="dark"] .bar::before {
+	opacity: 0.15;
 }
 
 .bar-titles {
@@ -312,7 +338,7 @@ button:disabled {
 /* 메뉴 › 테마의 색 고르기. 동그라미 색 + 이름. */
 .theme-swatches {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
 	gap: 8px;
 	margin: 8px 0 4px;
 }
@@ -321,7 +347,7 @@ button:disabled {
 	display: grid;
 	justify-items: center;
 	gap: 4px;
-	padding: 8px 4px 6px;
+	padding: 4px 4px 6px;
 	border: 1px solid var(--border);
 	border-radius: 12px;
 	background: var(--bg);
@@ -336,11 +362,11 @@ button:disabled {
 	font-weight: 650;
 }
 
-.theme-dot {
-	width: 26px;
-	height: 26px;
-	border-radius: 50%;
-	box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--border);
+.theme-preview {
+	width: 100%;
+	aspect-ratio: 3 / 1;
+	border-radius: 8px;
+	background: var(--theme-art, var(--preview-fill)) center / cover no-repeat;
 }
 
 /* 첫 화면 왼쪽 위의 앙상블 아이콘 (그 옆 제목은 연결된 PC 이름). */
@@ -366,6 +392,12 @@ button:disabled {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+
+/* 풍경 위의 작은 상태 문구는 밝기에 따라 대비를 높인다. */
+:root[data-mode="light"] .bar-sub { color: hsl(var(--tone) 40% 22%); }
+:root[data-mode="light"] .bar-sub.state-busy { color: #583400; }
+:root[data-mode="light"] .bar-sub.state-error { color: #731806; }
+:root[data-mode="dark"] .bar-sub.state-error { color: #ffa99c; }
 
 .bar-sub:empty {
 	display: none;
@@ -5061,6 +5093,8 @@ a.agent-main:active {
 		gap: 12px;
 		align-items: start;
 	}
+
+	.task-board:not(.single):has(> .empty) { grid-template-columns: minmax(0, 1fr); }
 
 	.task-board:not(.single) .task-col, .task-board:not(.single) .task-col.is-empty {
 		display: block;

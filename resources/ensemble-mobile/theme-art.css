@@ -1,0 +1,9 @@
+/* PC와 휴대폰의 배경 및 테마 선택 견본. 단색에는 그림을 쓰지 않는다. */
+:root[data-gradient="aurora"], :root[data-palette="aurora"], [data-art="aurora"] { --theme-art: url("./art-aurora.svg"); }
+:root[data-gradient="ocean"], :root[data-palette="ocean"], [data-art="ocean"] { --theme-art: url("./art-ocean.svg"); }
+:root[data-gradient="nebula"], :root[data-palette="nebula"], [data-art="nebula"] { --theme-art: url("./art-nebula.svg"); }
+:root[data-gradient="sunset"], :root[data-palette="sunset"], [data-art="sunset"] { --theme-art: url("./art-sunset.svg"); }
+:root[data-gradient="forest"], :root[data-palette="forest"], [data-art="forest"] { --theme-art: url("./art-forest.svg"); }
+:root[data-gradient="blossom"], :root[data-palette="blossom"], [data-art="blossom"] { --theme-art: url("./art-blossom.svg"); }
+:root[data-gradient="paper"], :root[data-palette="paper"], [data-art="paper"] { --theme-art: url("./art-paper.svg"); }
+[data-art="plain"] { --theme-art: var(--grad); }
