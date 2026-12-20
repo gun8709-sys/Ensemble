@@ -87,6 +87,18 @@ describe('휴대폰 메뉴: 사용량 따라 AI 고르기', () => {
 
 	const api = (url, data = {}) => post(mobile.port, '/remote/api', { url, data }, token);
 
+	test('컨텍스트 최적화는 PC와 휴대폰이 공유하며 변경한 항목만 저장한다', async () => {
+		const path = '/api/context-optimization';
+		assert.deepEqual((await api(path)).json, { dots: true, concise: false });
+		await hub.core.setContextOptimization({ dots: false });
+		assert.deepEqual((await api(path + '/set', { concise: true })).json, { dots: false, concise: true });
+		for (const data of [{}, { dots: 'false' }, { concise: true, extra: false }]) {
+			assert.equal((await api(path + '/set', data)).status, 400);
+		}
+		assert.deepEqual((await hub.core.getSnapshot()).contextOptimization, { dots: false, concise: true });
+		await hub.core.setContextOptimization({ dots: true, concise: false });
+	});
+
 	test('휴대폰 긴축 설정과 열린 세션 변경은 PC에 반영되고 잘못된 권한은 거부한다', async () => {
 		const a = await hub.core.createSession({ kind: 'claude', cwd: hub.dir, model: 'opus' });
 		const b = await hub.core.createSession({ kind: 'claude', cwd: hub.dir });

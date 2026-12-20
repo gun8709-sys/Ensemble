@@ -15,7 +15,7 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '../common/sessionDispatch.js';
 import {
-	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
+	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
 import { layoutTaskFlow, measureTaskWork, taskWorkSession } from '../common/taskFlow.js';
@@ -69,6 +69,7 @@ interface IMobileHub {
 	refreshProviders?(): Promise<IProviderStatus[]>;
 	readonly onProviders?: Listen<readonly IProviderStatus[]>;
 	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
+	setContextOptimization?(value: Partial<IContextOptimization>): Promise<void>;
 	setEconomy?(value: IEconomySettings): Promise<void>;
 	applyBulkSettings?(kind: SessionKind, settings: IDispatchSettings): Promise<number>;
 	setUsageRouting?(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
@@ -1486,6 +1487,16 @@ export class MobileConnectCore implements IMobileConnectService {
 				await power.run(action);
 				return this.powerStatus();
 			}
+			case '/api/context-optimization':
+				return (await hub.getSnapshot()).contextOptimization;
+			case '/api/context-optimization/set':
+				if (!hub.setContextOptimization) { throw new RequestError(404, '이 PC는 컨텍스트 최적화를 지원하지 않습니다.'); }
+				try {
+					await hub.setContextOptimization(data);
+					return (await hub.getSnapshot()).contextOptimization;
+				} catch (error) {
+					throw new RequestError(400, (error as Error).message);
+				}
 			case '/api/economy':
 				return (await hub.getSnapshot()).economy;
 			case '/api/economy/set':

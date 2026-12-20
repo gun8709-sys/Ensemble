@@ -1212,6 +1212,7 @@ interface IQuickAnswerOptions {
 	readonly live: string;
 	/** 이 메시지는 하던 일에도 이미 보냈다 (작업 중에 보내 아직 읽지 않은 메시지에 바로 답할 때). 다시 전하지 않는다. */
 	readonly alreadySent?: boolean;
+	readonly concise?: boolean;
 	readonly question: string;
 }
 
@@ -1237,7 +1238,7 @@ export function quickPrompt(options: IQuickAnswerOptions, forked: boolean): stri
 		// 사본 끝의 결과 없는 도구 호출을 "끊겼다"로 읽지 않게, 질문 바로 앞에서 한 번 더 일러 둔다.
 		...(forked ? ['결과가 아직 없는 도구는 지금 실행 중이거나 허용을 기다리는 중입니다. 끊겼다·기록되지 않았다·다시 실행해야 한다고 말하지 마세요.'] : []),
 	];
-	return [...head, ...live, '', ...rules, '', '사용자 메시지:', options.question].join('\n');
+	return [...head, ...live, '', ...rules, ...(options.concise ? ['존댓말과 인사를 빼고 핵심만 답하세요.'] : []), '', '사용자 메시지:', options.question].join('\n');
 }
 
 /** Claude CLI 를 한 번 띄워 즉시 답을 받는다. Claude 세션은 그 대화의 사본으로, 그 밖에는 상황 요약으로 답한다. */

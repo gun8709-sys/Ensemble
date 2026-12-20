@@ -6500,6 +6500,57 @@
 		return panel;
 	}
 
+	function contextOptimizationPanel() {
+		const panel = el('section', 'panel');
+		panel.appendChild(el('h3', null, '컨텍스트 최적화'));
+		const body = el('div', null, '불러오는 중…');
+		panel.appendChild(body);
+		let settings, busy = false;
+		const save = async patch => {
+			if (busy) { return; }
+			busy = true;
+			draw();
+			try {
+				settings = await api('/api/context-optimization/set', patch);
+			} catch (error) {
+				toast(error.message || '설정을 바꾸지 못했습니다.');
+			} finally {
+				busy = false;
+				draw();
+			}
+		};
+		const draw = () => {
+			body.textContent = '';
+			body.appendChild(el('div', 'notify-label', '진행 표시'));
+			const row = el('div', 'notify-row');
+			for (const [dots, label] of [[true, '점만 표시'], [false, '일반 대화']]) {
+				const selected = settings.dots === dots;
+				const chip = button('chip-button' + (selected ? ' on' : ''), label, () => {
+					if (!selected) { save({ dots }); }
+				});
+				chip.setAttribute('aria-pressed', String(selected));
+				chip.disabled = busy;
+				row.appendChild(chip);
+			}
+			body.appendChild(row);
+			const label = el('label', 'kind');
+			const box = el('input');
+			box.type = 'checkbox';
+			box.checked = settings.concise;
+			box.disabled = busy;
+			box.addEventListener('change', () => save({ concise: box.checked }));
+			label.appendChild(box);
+			label.appendChild(el('span', null, '대화 최적화'));
+			body.appendChild(label);
+			body.appendChild(el('p', 'muted', '켜면 존댓말 없이 핵심만 짧게 답합니다. 두 설정 모두 다음 요청부터 적용됩니다.'));
+		};
+		api('/api/context-optimization').then(result => {
+			settings = result;
+			draw();
+		}).catch(() => { body.textContent = '설정을 불러오지 못했습니다. PC 연결과 버전을 확인하세요.'; });
+		return panel;
+	}
+
 	/** 사용량 따라 AI 고르기의 기준 고르기 (PC 설정 화면과 같은 값). */
 	const USAGE_MARGINS = [5, 10, 15, 20, 30, 50];
 	const USAGE_RESERVES = [0, 5, 10, 20, 30];
@@ -6810,6 +6861,7 @@
 			page.appendChild(usagePanel);
 		}
 		if (!state.offline) {
+			page.appendChild(contextOptimizationPanel());
 			page.appendChild(aiSettingsPanel());
 			page.appendChild(usageRoutingPanel());
 		}

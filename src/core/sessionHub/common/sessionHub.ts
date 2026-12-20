@@ -188,6 +188,7 @@ export interface ISessionHubSnapshot {
 	/** 이만큼 쉰 세션은 정리한다 (항상 깨어 있게 한 세션은 빼고). 0 이면 정리하지 않는다. */
 	readonly idleCleanupMs: number;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
+	readonly contextOptimization: IContextOptimization;
 	readonly economy: IEconomySettings;
 	readonly sessionDefaults: ISessionDefaults;
 	readonly usageRouting: IUsageRouting;
@@ -511,6 +512,11 @@ export interface ISessionReport {
 	readonly reason?: string;
 }
 
+export interface IContextOptimization {
+	readonly dots: boolean;
+	readonly concise: boolean;
+}
+
 /** 알아서 맡길 때 새 세션을 만들게 되면 쓸 모델·생각 깊이·권한. 이미 있는 세션이 받으면 쓰지 않는다. 비우면 기본값. */
 export interface IEconomySettings {
 	readonly enabled: boolean;
@@ -633,6 +639,7 @@ export interface ISessionHubService {
 	updateCliNow(kind: SessionKind): Promise<void>;
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정을 바꾼다 (준 것만). */
 	setSessionDefaults(kind: SessionKind, settings?: IDispatchSettings): Promise<void>;
+	setContextOptimization(value: Partial<IContextOptimization>): Promise<void>;
 	setEconomy(value: IEconomySettings): Promise<void>;
 	applyBulkSettings(kind: SessionKind, settings: IDispatchSettings): Promise<number>;
 	setUsageRouting(value: Partial<IUsageRouting>): Promise<IUsageRouting>;

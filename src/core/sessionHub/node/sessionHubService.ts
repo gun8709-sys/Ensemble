@@ -11,7 +11,7 @@ import {
 import { DelayedTask, Listen, runEach, Signal, StopListening, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
 import {
-	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IEconomySettings, ISessionDefaults, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
+	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, ISessionDefaults, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
 	ISessionReport, ISessionReportDetail, ISessionReviewer, ISessionUsage, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind,
 	SessionSetting, SessionState, TaskEventInit, TaskStatus,
@@ -75,6 +75,8 @@ interface IStoredSession {
 	helperDone?: boolean;
 	helperResult?: string;
 	sendingHelperId?: string;
+	/** Codex 재개 시 바뀐 대화 지침만 한 번 전달한다. */
+	appliedContext?: IContextOptimization;
 	/** PC 자원이 모자라 아직 도우미에게 맡기지 못한 일. 자원이 나는 대로 차례로 도우미를 띄워 맡긴다. 다시 켜도 남는다. */
 	helperQueue?: IQueuedHelperTask[];
 	origin?: 'dispatch' | 'helper';
@@ -120,6 +122,7 @@ interface IStoredState {
 	recentFolders: string[];
 	idleCleanupMs?: number;
 	sessionDefaults?: ISessionDefaults;
+	contextOptimization?: IContextOptimization;
 	economy?: IEconomySettings;
 	usageRouting?: Partial<IUsageRouting>;
 	folderSettings?: Partial<IFolderSettings>;
@@ -174,6 +177,7 @@ interface IRuntime {
 	/** 이번 차례에 에이전트가 Write 도구로 만든 파일. 보고서·이미지·영상이면 보고에 붙인다. */
 	readonly turnFiles: Set<string>;
 	restartWhenIdle: boolean;
+	turnContext?: IContextOptimization;
 	/** 차례 끝을 처리하는 중인 수 (onTurnEnd, 안에서 다음 차례가 끝나 겹칠 수 있다). 이때는 state 가 아직 busy 라도 차례 끝을 놓친 것이 아니다. */
 	endingTurn?: number;
 	/** 앙상블이 자동 압축(/compact)을 보낸 때. 압축 차례가 끝나면 지운다 (30분이 지나도 남아 있으면 다시 보낼 수 있다). */
@@ -414,6 +418,7 @@ export class SessionHubCore implements ISessionHubService {
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
 	private sessionDefaults: ISessionDefaults = { kind: SessionKind.Claude };
+	private contextOptimization: IContextOptimization = { dots: true, concise: false };
 	private economy: IEconomySettings = { enabled: false };
 	private usageRouting: IUsageRouting = DEFAULT_USAGE_ROUTING;
 	private folderSettings: IFolderSettings = { rules: [] };
@@ -506,6 +511,7 @@ export class SessionHubCore implements ISessionHubService {
 			if (stored.sessionDefaults?.kind === SessionKind.Claude || stored.sessionDefaults?.kind === SessionKind.Codex) {
 				this.sessionDefaults = stored.sessionDefaults;
 			}
+			this.contextOptimization = { dots: stored.contextOptimization?.dots !== false, concise: stored.contextOptimization?.concise === true };
 			this.economy = stored.economy ?? { enabled: false };
 			this.usageRouting = normalizeUsageRouting(stored.usageRouting);
 			this.cliUpdater.restore(stored.cliUpdates);
@@ -712,6 +718,7 @@ export class SessionHubCore implements ISessionHubService {
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
 			sessionDefaults: this.sessionDefaults,
+			contextOptimization: this.contextOptimization,
 			economy: this.economy,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
@@ -901,6 +908,7 @@ export class SessionHubCore implements ISessionHubService {
 			bus: this.busStatus(),
 			idleCleanupMs: this.idleCleanupMs,
 			sessionDefaults: this.sessionDefaults,
+			contextOptimization: this.contextOptimization,
 			economy: this.economy,
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
@@ -1787,13 +1795,31 @@ export class SessionHubCore implements ISessionHubService {
 
 	// ---- 프로세스 ----
 
+	private conversationInstructions(): string[] {
+		const { dots, concise } = this.contextOptimization;
+		return [
+			...(dots ? [
+				'세션 대화창에는 설명을 쓰지 않습니다. 작업을 시작할 때 한 줄로만 알립니다. 진행 중에는 도구 사이에 점(.) 하나만 씁니다.',
+				'끝나면 한두 줄로 결과를 쓰고 보고서는 사용자가 달라고 할 때만 씁니다.',
+			] : ['작업 진행 상황과 결과를 일반 대화처럼 자연스럽게 설명하세요.']),
+			concise ? '사용자와 대화할 때 존댓말과 인사, 군더더기를 빼고 핵심만 짧게 말하세요. 예시 “설정 저장 완료”' : '말투는 기본 방식으로 하세요.',
+			'작업 중에 사용자 메시지가 끼어들면 먼저 한두 줄로 답한 뒤 이어서 합니다.',
+		];
+	}
+
+	private turnText(runtime: IRuntime, text: string): string {
+		const record = runtime.record;
+		if (record.kind !== SessionKind.Codex) { return text; }
+		const current = this.contextOptimization;
+		runtime.turnContext = current;
+		const previous = record.appliedContext ?? { dots: true, concise: false };
+		if (!record.providerSessionId || (previous.dots === current.dots && previous.concise === current.concise)) { return text; }
+		return ['이전 진행 표시와 말투 지침을 다음 설정으로 교체합니다.', ...this.conversationInstructions(), '', '---', text].join('\n');
+	}
+
 	private instructions(runtime: IRuntime): string {
 		const lines = [
-			'세션 대화창에는 설명을 쓰지 않습니다 (컨텍스트를 아끼기 위해).',
-			'- 작업을 시작할 때 무슨 작업을 시작하는지 한 줄로만 알립니다.',
-			'- 진행하는 동안에는 도구 사이에 설명 글을 쓰지 말고, 하고 있다는 표시로 점(.) 하나만 씁니다.',
-			'- 끝나면 무엇을 했는지 한두 줄로만 씁니다. 보고서는 사용자가 달라고 할 때만 씁니다.',
-			'- 작업 중에 사용자 메시지가 끼어들면 하던 일을 멈추지 말고 먼저 한두 줄로 답한 뒤 이어서 합니다.',
+			...this.conversationInstructions(),
 			'',
 			agentQuestionInstructions(runtime.record.issueKey),
 			'', '보고서·스크린샷·영상 같은 결과 파일을 만들었으면 마지막 보고에 그 파일의 경로를 적으세요.',
@@ -2192,6 +2218,8 @@ export class SessionHubCore implements ISessionHubService {
 		const blocked = runtime.limitBlocked;
 		runtime.limitBlocked = undefined;
 		const limited = !ok && !interrupted && (!!blocked || looksLimited(error));
+		if (ok && runtime.turnContext) { record.appliedContext = runtime.turnContext; }
+		runtime.turnContext = undefined;
 		record.turnFailed = !ok && !interrupted;
 		if (limited) {
 			record.limitStop = { at: Date.now(), resetsAt: blocked?.resetsAt ?? limitResetFromText(error) ?? this.knownLimitReset(record.kind) };
@@ -2368,7 +2396,7 @@ export class SessionHubCore implements ISessionHubService {
 				runtime.record.sendingHelperId = first.helperId;
 				this.setState(runtime, 'busy');
 				this.touch(runtime, '도우미 결과 전달');
-				process.send(first.text, first.attachments);
+				process.send(this.turnText(runtime, first.text), first.attachments);
 			} catch (error) {
 				runtime.record.sendingHelperId = undefined;
 				if (runtime.record.openTurn) { this.setState(runtime, 'idle'); }
@@ -2532,7 +2560,7 @@ export class SessionHubCore implements ISessionHubService {
 		const process = this.ensureProcess(runtime);
 		this.setState(runtime, 'busy');
 		this.touch(runtime, '요청 전달');
-		process.send(text, attachments);
+		process.send(this.turnText(runtime, text), attachments);
 	}
 
 	async sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
@@ -3473,6 +3501,22 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 기본 설정은 보존하고 실제 프로세스에 전달하는 값만 바꾼다. */
+	async setContextOptimization(value: Partial<IContextOptimization>): Promise<void> {
+		await this.ready;
+		if (!value || !Object.keys(value).length || Object.entries(value).some(([key, item]) => (key !== 'dots' && key !== 'concise') || typeof item !== 'boolean')) {
+			throw new Error('컨텍스트 최적화 설정이 올바르지 않습니다.');
+		}
+		const next = { ...this.contextOptimization, ...value };
+		if (next.dots === this.contextOptimization.dots && next.concise === this.contextOptimization.concise) { return; }
+		this.contextOptimization = next;
+		for (const rt of this.runtimes.values()) {
+			if (!rt.process) { continue; }
+			if (rt.state === 'busy') { rt.restartWhenIdle = true; }
+			else { this.replaceProcess(rt); }
+		}
+		this.changed(true, true);
+	}
+
 	async setEconomy(value: IEconomySettings): Promise<void> {
 		await this.ready;
 		const next: { enabled: boolean; claude?: IDispatchSettings; codex?: IDispatchSettings } = { enabled: value.enabled === true };
@@ -3807,7 +3851,7 @@ export class SessionHubCore implements ISessionHubService {
 		const answerId = this.newEntryId();
 		await this.addEntry(runtime, { id: answerId, ts: Date.now(), type: 'assistant', text: '', streaming: true, quick: true }, false);
 		const run = this.options.quickAnswer ?? runQuickAnswer;
-		const request = { kind: record.kind, cwd: record.cwd, model: this.agentChoice(record).model, providerSessionId: record.providerSessionId, context: this.quickContext(runtime), live: this.quickLive(runtime), question: text, alreadySent: !!sent || undefined };
+		const request = { kind: record.kind, cwd: record.cwd, model: this.agentChoice(record).model, providerSessionId: record.providerSessionId, concise: this.contextOptimization.concise, context: this.quickContext(runtime), live: this.quickLive(runtime), question: text, alreadySent: !!sent || undefined };
 		const onDelta = (delta: string) => {
 			const entry = runtime.entries?.find(candidate => candidate.id === answerId);
 			if (entry?.type === 'assistant') {

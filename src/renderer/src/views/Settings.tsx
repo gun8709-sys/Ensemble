@@ -760,6 +760,30 @@ export function SettingsView() {
 
 				{snapshot?.economy && <AiSettings economy={snapshot.economy} />}
 
+				{snapshot?.contextOptimization && (
+					<Section icon={Brain} title="컨텍스트 최적화">
+						<div className="space-y-3 text-[12.5px]">
+							<label className="flex items-center justify-between gap-3">
+								진행 표시
+								<select value={snapshot.contextOptimization.dots ? 'dots' : 'normal'}
+									onChange={event => void attempt(hub.setContextOptimization({ dots: event.target.value === 'dots' }))}
+									className="h-8 rounded-lg border border-line bg-sunken px-2 outline-none">
+									<option value="dots">점만 표시</option>
+									<option value="normal">일반 대화</option>
+								</select>
+							</label>
+							<div className="flex items-center gap-3">
+								<div className="flex-1">
+									<div>대화 최적화</div>
+									<div className="text-faint">켜면 존댓말 없이 핵심만 짧게 답합니다.</div>
+								</div>
+								<Toggle on={snapshot.contextOptimization.concise} onChange={concise => void attempt(hub.setContextOptimization({ concise }))} label="대화 최적화" />
+							</div>
+							<div className="text-faint">두 설정 모두 다음 요청부터 적용됩니다.</div>
+						</div>
+					</Section>
+				)}
+
 				{transport.local && <CliUpdateSection />}
 
 				<FolderSection />
