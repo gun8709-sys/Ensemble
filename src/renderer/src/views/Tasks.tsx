@@ -12,7 +12,7 @@ import { taskReports } from '@core/taskReport';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { Markdown } from '../components/Markdown';
-import { Bar, Chip, EASE, Empty, IconButton, StateDot } from '../components/ui';
+import { Bar, Chip, EASE, Empty, IconButton, STATE_LABEL } from '../components/ui';
 import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
@@ -305,14 +305,10 @@ function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITas
 	);
 }
 
-function Feedback({ task }: { task: ITask }) {
-	const [text, setText, clear] = useDraft(`feedback:${task.issueKey}`);
-	const sessions = useStore(state => state.snapshot?.sessions);
-	// 지금도 이 일감을 든 세션 가운데 마지막 세션. 모두 떠났으면(다른 일감으로 옮김) 마지막으로 일한 세션.
-	const holder = [...task.sessionIds].reverse().find(id => sessions?.find(item => item.id === id)?.issueKey === task.issueKey);
-	const target = holder ?? task.sessionIds[task.sessionIds.length - 1];
-	const session = sessions?.find(item => item.id === target);
-	if (!session) {
+function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTaskTeam> }) {
+	const [text, setText, clear] = useDraft(`feedback:${task.issueKey}:${team.owner?.id}`);
+	const session = team.owner?.session;
+	if (!session || session.hidden) {
 		return null;
 	}
 	const send = async () => {
@@ -328,7 +324,8 @@ function Feedback({ task }: { task: ITask }) {
 	};
 	return (
 		<div className="flex items-end gap-1 rounded-xl border border-line bg-sunken p-1 focus-within:border-accent">
-			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={`${session.name}에게 피드백`} className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
+			<span className="max-w-[35%] truncate px-1.5 py-1.5 text-[11px] font-medium text-accent" title={session.name}>받는 세션 · {session.name}</span>
+			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder="피드백 입력" className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
 			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={!text.trim()} onClick={() => void send()} />
 		</div>
 	);
@@ -423,26 +420,72 @@ async function deleteTask(task: ITask): Promise<void> {
 	}
 }
 
-/** 작업 흐름 위의 "지금 작업 세션": 진행 중이면 그 세션, 아니면 마지막으로 일하고 쉬는 세션. 누르면 그 대화로 간다. */
-function WorkSessionLink({ task }: { task: ITask }) {
-	const work = useWorkSession(task);
-	if (!work) {
-		return null;
-	}
-	// 완료된 일감은 세션이 새 일을 받을 때까지 일감 표시가 남아 있으므로 '작업 중'이라 하지 않는다.
-	const done = task.status === 'done';
-	return (
-		<Tip label={done ? '이 일감을 마친 세션 · 눌러서 대화로 가기' : work.working ? '이 일감을 지금 작업하는 세션 · 눌러서 대화로 가기' : '마지막으로 이 일감을 한 세션 (지금 다른 일감 없이 쉬는 중) · 눌러서 대화로 가기'}>
-			<button type="button" onClick={() => openChat(work.session.id)} className={cx('inline-flex max-w-[60%] items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition-colors', work.working && !done ? 'border-accent/40 bg-accent-soft text-accent hover:border-accent' : 'border-line bg-sunken text-muted hover:text-fg')}>
-				<StateDot state={work.session.state} questions={work.session.pendingQuestions} />
-				<span className="shrink-0">{done ? '마친 세션' : work.working ? '작업 중' : '쉬는 중'}</span>
-				<span className="truncate text-fg">{work.session.name}</span>
-				<ArrowUpRight size={12} className="shrink-0" />
-			</button>
-		</Tip>
-	);
+/** 현재 일반 세션 중 마지막 배정·인계 대상자를 우선해 담당으로 표시하고 피드백도 같은 곳으로 보낸다. */
+function useTaskTeam(task: ITask, events?: readonly ITaskEvent[]) {
+	const sessions = useStore(state => state.snapshot?.sessions);
+	return useMemo(() => {
+		const byId = new Map(sessions?.map(s => [s.id, s]));
+		const helpers = new Map<string, string>();
+		const names = new Map<string, string>();
+		const assigned = new Map<string, number>();
+		for (const event of events ?? []) {
+			if (event.kind === 'assign' || event.kind === 'handoff') {
+				const target = event.toSessionId ?? event.sessionId;
+				if (target) assigned.set(target, event.ts);
+			}
+			if (event.sessionId && event.sessionName) names.set(event.sessionId, event.sessionName);
+			if (event.kind === 'fork' && event.toSessionId) helpers.set(event.toSessionId, event.summary);
+			if (event.kind === 'join' && event.fromSessionId && !helpers.has(event.fromSessionId)) helpers.set(event.fromSessionId, '');
+		}
+		const ids = new Set([...task.sessionIds, ...helpers.keys()]);
+		for (const s of sessions ?? []) {
+			if (s.issueKey === task.issueKey) ids.add(s.id);
+		}
+		const rows = [...ids].map(id => {
+			const session = byId.get(id);
+			const helper = helpers.has(id) || !!session?.helperOf || session?.origin === 'helper';
+			const current = session?.issueKey === task.issueKey;
+			const name = (current && session?.name) || names.get(id) || session?.name || helpers.get(id) || id.slice(0, 8);
+			return { id, session, helper, current, name };
+		});
+		const candidates = rows.filter(row => !row.helper && row.current);
+		const owner = candidates.sort((a, b) => Number(a.session!.hidden) - Number(b.session!.hidden)
+			|| (assigned.get(b.id) ?? 0) - (assigned.get(a.id) ?? 0)
+			|| b.session!.lastActivityAt - a.session!.lastActivityAt)[0];
+		const rank = (row: typeof rows[number]) => row === owner ? 0 : row.current ? (row.helper ? 2 : 1) : 3;
+		return { rows: rows.sort((a, b) => rank(a) - rank(b)), owner };
+	}, [sessions, events, task]);
 }
 
+function TaskTeam({ team }: { team: ReturnType<typeof useTaskTeam> }) {
+	const groups = useStore(state => state.snapshot?.groups);
+	return (
+		<section aria-label="일감 참여 세션" className="overflow-hidden rounded-xl border border-line text-[12px]">
+			{!team.owner && <div className="bg-sunken px-3 py-2 text-muted">현재 담당 세션 없음</div>}
+			{team.rows.map(row => {
+				const { session, id, name, current, helper } = row;
+				const owner = row === team.owner;
+				const role = owner ? '담당 세션' : helper ? '도우미' : current ? '참여 세션' : '이전 참여';
+				const group = groups?.find(item => item.id === session?.groupId)?.name ?? '그룹 없음';
+				const canOpen = session && !session.hidden;
+				const status = !session ? '기록만 남음' : session.hidden ? '숨김' : !current ? '참여 종료' : session.pendingQuestions ? '답변 대기' : STATE_LABEL[session.state];
+				return (
+					<button key={id} type="button" disabled={!canOpen} onClick={() => openChat(id)}
+						title={canOpen ? session.name + ' 대화 열기' : status}
+						className={cx('flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left last:border-0 enabled:hover:bg-sunken', owner && 'bg-accent-soft')}>
+						<span className={cx('w-14 shrink-0 text-[11px] font-semibold', owner ? 'text-accent' : 'text-muted')}>{role}</span>
+						<span className="min-w-0 flex-1">
+							<span className="block break-all font-medium">{name}</span>
+							{session && <span className="block break-all text-[11px] text-muted">{!current && '현재 위치 · '}{group} · {session.name !== name && session.name + ' · '}{session.cwd}</span>}
+						</span>
+						<span className="shrink-0 text-[11px] text-muted">{status}</span>
+						{canOpen && <ArrowUpRight size={14} className="shrink-0 text-accent" />}
+					</button>
+				);
+			})}
+		</section>
+	);
+}
 function TaskDetail({ task }: { task: ITask }) {
 	const [events, setEvents] = useState<ITaskEvent[] | undefined>();
 	const showReports = task.status === 'review' || task.status === 'done';
@@ -452,7 +495,7 @@ function TaskDetail({ task }: { task: ITask }) {
 	}, [task.issueKey, tasksVersion]);
 	const work = useMemo(() => events ? measureTaskWork(events, task.status) : undefined, [events, task.status]);
 	const units = useMemo(() => new Map((work?.units ?? []).map(unit => [unit.headId, unit])), [work]);
-	const sessions = useStore(state => state.snapshot?.sessions);
+	const team = useTaskTeam(task, events);
 	return (
 		<>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
@@ -481,24 +524,12 @@ function TaskDetail({ task }: { task: ITask }) {
 					{task.status !== 'review' && <IconButton icon={Trash2} label="일감 지우기 (잘못 만들어진 일감)" tone="danger" onClick={() => void deleteTask(task)} />}
 				</div>
 				{showReports && events && <TaskReports events={events} />}
-				<div className="flex flex-wrap gap-1">
-					{task.sessionIds.map(id => {
-						const session = sessions?.find(item => item.id === id);
-						if (!session) {
-							return null;
-						}
-						// 이 일감에서 떠난 세션(지금 다른 일감을 하거나 일감이 없음)은 흐리게 보인다.
-						const left = session.issueKey !== task.issueKey;
-						const chip = <button key={id} type="button" onClick={() => openChat(id)} className={cx('rounded-md bg-sunken px-1.5 py-0.5 text-[11px] text-muted hover:text-fg', left && 'opacity-50')}>{session.name}</button>;
-						return left ? <Tip key={id} label={`이 일감에서 떠남${session.issueKey ? ` · 지금 ${session.issueKey}` : ''}`}>{chip}</Tip> : chip;
-					})}
-				</div>
-				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 후 완료로 옮기면 담당 세션에 새 일을 맡길 수 있습니다.</p> : <Feedback task={task} />}
+				<TaskTeam team={team} />
+				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 후 완료로 옮기면 담당 세션에 새 일을 맡길 수 있습니다.</p> : <Feedback key={team.owner?.id} task={task} team={team} />}
 				<div>
 					<div className="mb-2 flex items-center gap-2">
 						<div className="text-[12px] font-semibold">작업 흐름</div>
 						<span className="flex-1" />
-						<WorkSessionLink task={task} />
 					</div>
 					{events ? <FlowGraph task={task} events={events} units={units} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}
 				</div>
