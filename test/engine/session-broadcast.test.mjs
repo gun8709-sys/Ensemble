@@ -51,3 +51,34 @@ test('개별 메시지는 수신자만, 전체 공지는 발신자를 제외한 
 	assert.deepEqual(await read('sender'), []);
 	assert.deepEqual(await read('offline'), []);
 });
+
+test('기동 메시지와 같은 판만 시작 안내에서 제외하고 다른 공지와 갱신판은 표시한다', async t => {
+	const stateDir = await mkdtemp(join(tmpdir(), 'ensemble-notice-'));
+	const daemon = await startDaemon({ stateDir, idleExitMs: 0 });
+	const client = new BusClient({ stateDir, autoStart: false, clientKind: 'oss' });
+	t.after(async () => {
+		client.close();
+		await daemon.close();
+		await removeDir(stateDir);
+	});
+	await client.connect();
+	const { notice } = await client.request('notice', { noticeId: 'wake', text: 'first-version' });
+	await client.request('notice', { noticeId: 'other', text: 'other-notice' });
+	async function instructions() {
+		const child = spawn(process.execPath, [fileURLToPath(new URL('../../scripts/session-chat/server.mjs', import.meta.url))], {
+			env: { ...process.env, SESSION_CHAT_STATE_DIR: stateDir, SESSION_CHAT_SESSION_ID: 'target',
+				SESSION_CHAT_NOTICE_KEY: notice.id + '/' + notice.version },
+		});
+		const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+		child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
+		const response = await lines.next();
+		child.stdin.end();
+		await once(child, 'exit');
+		return JSON.parse(response.value).result.instructions;
+	}
+	const first = await instructions();
+	assert.doesNotMatch(first, /first-version/);
+	assert.match(first, /other-notice/);
+	await client.request('notice', { noticeId: 'wake', text: 'new-version' });
+	assert.match(await instructions(), /new-version/);
+});

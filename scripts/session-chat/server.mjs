@@ -262,6 +262,10 @@ let connecting;
 let lateNotices = [];
 let instructionsSent = false;
 const shownNotices = new Map(); // 공지 ID → 이 세션에 보여 준 판
+// 이 프로세스를 깨운 공지는 첫 메시지에 전문이 들어 있다.
+// 공지 ID와 판에는 /가 없으며 이 형식은 Codex의 TOML 인자에서도 그대로 유지된다.
+const [wakeId, wakeVersion] = (process.env.SESSION_CHAT_NOTICE_KEY ?? '').split('/');
+if (wakeId && wakeVersion) shownNotices.set(wakeId, wakeVersion);
 
 function formatNotices(notices) {
 	return notices.map(notice => `- ${notice.title}${notice.from?.name ? ` (${notice.from.name})` : ''}: ${notice.text.replace(/\s*\n\s*/g, ' ')}`).join('\n');
