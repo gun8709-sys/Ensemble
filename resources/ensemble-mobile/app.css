@@ -6147,6 +6147,9 @@ input, textarea { caret-color: var(--accent); }
 }
 
 .feedback-area {
+	overflow: hidden;
+	touch-action: none;
+	min-width: 0;
 	display: flex;
 	flex: 1;
 	min-height: 80px;

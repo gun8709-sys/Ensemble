@@ -2028,21 +2028,28 @@
 			ctx.strokeStyle = stroke.color;
 			ctx.lineWidth = stroke.width;
 			ctx.beginPath();
-			ctx.moveTo(a.x, a.y);
-			ctx.lineTo(b.x, b.y);
-			ctx.stroke();
-		};
-		const undo = button('viewer-close', '되돌리기', () => {
-			if (active) {
-				return;
+			if (a === b) {
+				ctx.fillStyle = stroke.color;
+				ctx.arc(a.x, a.y, stroke.width / 2, 0, Math.PI * 2);
+				ctx.fill();
+			} else {
+				ctx.moveTo(a.x, a.y);
+				ctx.lineTo(b.x, b.y);
+				ctx.stroke();
 			}
-			strokes.pop();
+		};
+		const redraw = () => {
 			ctx.clearRect(0, 0, canvas.width, canvas.height);
 			ctx.drawImage(base, 0, 0);
 			for (const stroke of strokes) {
 				stroke.points.forEach((point, i, points) => draw(stroke, points[i - 1] || point, point));
 			}
 			undo.disabled = !strokes.length;
+		};
+		const undo = button('viewer-close', '되돌리기', () => {
+			if (active) return;
+			strokes.pop();
+			redraw();
 		});
 		undo.disabled = true;
 		tools.append(size, undo);
@@ -2058,22 +2065,67 @@
 			draw(active, active.points[active.points.length - 1] || point, point);
 			active.points.push(point);
 		};
-		canvas.onpointerdown = event => {
-			if (active || event.button !== 0) {
-				return;
-			}
-			canvas.setPointerCapture(event.pointerId);
-			active = { id: event.pointerId, color, width: Number(size.value) * canvas.width / canvas.getBoundingClientRect().width, points: [] };
-			strokes.push(active);
-			undo.disabled = false;
-			mark(event);
+		// 화면만 변환하고 전송 캔버스와 펜 좌표는 전체 프레임 기준으로 유지한다.
+		const fingers = new Map();
+		let pinch = null;
+		let zoom = 1, tx = 0, ty = 0;
+		const transform = () => {
+			const x = Math.max(0, (canvas.offsetWidth * zoom - area.clientWidth) / 2);
+			const y = Math.max(0, (canvas.offsetHeight * zoom - area.clientHeight) / 2);
+			tx = Math.max(-x, Math.min(x, tx));
+			ty = Math.max(-y, Math.min(y, ty));
+			canvas.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + zoom + ')';
 		};
-		canvas.onpointermove = mark;
-		canvas.onlostpointercapture = event => {
-			if (active && active.id === event.pointerId) {
-				active = null;
+		const reset = button('viewer-close', '원래 크기', () => {
+			if (fingers.size) return;
+			zoom = 1;
+			transform();
+		});
+		tools.appendChild(reset);
+		area.addEventListener('pointerdown', event => {
+			if (event.button !== 0 || fingers.size >= 2) return;
+			area.setPointerCapture(event.pointerId);
+			fingers.set(event.pointerId, event);
+			if (fingers.size === 2) {
+				// 첫 손가락이 그린 임시 획만 취소한다.
+				if (active) {
+					active = null;
+					strokes.pop();
+					redraw();
+				}
+				const [a, b] = fingers.values();
+				pinch = {
+					distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+					x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, zoom, tx, ty,
+				};
+			} else if (event.target === canvas) {
+				active = { id: event.pointerId, color, width: Number(size.value) * canvas.width / canvas.getBoundingClientRect().width, points: [] };
+				strokes.push(active);
+				undo.disabled = false;
+				mark(event);
 			}
+		});
+		area.addEventListener('pointermove', event => {
+			if (!fingers.has(event.pointerId)) return;
+			fingers.set(event.pointerId, event);
+			if (!pinch) return mark(event);
+			const [a, b] = fingers.values();
+			const rect = area.getBoundingClientRect();
+			const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+			zoom = Math.max(1, Math.min(MAX_ZOOM, pinch.zoom * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.distance));
+			tx = (a.clientX + b.clientX) / 2 - cx - (pinch.x - cx - pinch.tx) * zoom / pinch.zoom;
+			ty = (a.clientY + b.clientY) / 2 - cy - (pinch.y - cy - pinch.ty) * zoom / pinch.zoom;
+			transform();
+		});
+		const release = event => {
+			if (!fingers.delete(event.pointerId)) return;
+			pinch = null;
+			if (active && active.id === event.pointerId) active = null;
 		};
+		for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+			area.addEventListener(type, release);
+		}
+		new ResizeObserver(transform).observe(area);
 		const row = el('div', 'feedback-input');
 		const input = el('textarea');
 		input.placeholder = '수정 지시 입력';
@@ -2090,7 +2142,7 @@
 				status.textContent = '받는 세션을 찾을 수 없습니다.';
 				return;
 			}
-			if (send.disabled || active) {
+			if (send.disabled || fingers.size) {
 				return;
 			}
 			send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = true;
