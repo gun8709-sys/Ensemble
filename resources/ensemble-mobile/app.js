@@ -5763,6 +5763,38 @@
 		toast('지금 이 일감을 맡은 세션이 없습니다. 마지막으로 일한 세션이 다른 일을 하거나 닫혔습니다.');
 	}
 
+	function doneFeedbackButton(task) {
+		return button('chip-button', '새 세션으로 피드백', async event => {
+			event.stopPropagation();
+			clearTimeout(taskTapPending.get(task.issueKey));
+			taskTapPending.delete(task.issueKey);
+			const draft = state.newDraft;
+			const from = location.hash;
+			if ((draft.name || draft.message || draft.cwd || draft.groupId) &&
+				!await ask('새 세션 초안 교체', '작성 중인 이름, 첫 메시지, 폴더와 그룹을 ' + task.issueKey + ' 피드백 초안으로 바꿀까요?', '교체')) {
+				return;
+			}
+			if (location.hash !== from || state.newDraft !== draft) { return; }
+			const owner = task.workSession && sessionOf(task.workSession.id);
+			const title = task.issueKey + ' ' + (task.title || '(제목 없음)');
+			state.newDraft = {
+				...draft,
+				name: ('피드백 · ' + title).slice(0, 80),
+				message: [
+					'[완료 일감 피드백] ' + title,
+					task.purpose && '원래 요청: ' + task.purpose,
+					task.changes?.length && '관련 변경: ' + task.changes.join(', '),
+					'기존 일감은 완료 상태로 두고 새 일감으로 진행해 주세요.',
+					'\n피드백: ',
+				].filter(Boolean).join('\n'),
+				cwd: task.feedbackCwd || task.workSession?.cwd || owner?.cwd || '',
+				groupId: owner?.groupId || '',
+			};
+			saveDrafts(true);
+			location.hash = '#/new';
+		});
+	}
+
 	function taskCard(task) {
 		const card = el('div', 'task-card ' + task.status);
 		card.setAttribute('role', 'link');
@@ -5789,7 +5821,7 @@
 			}, TASK_DOUBLE_TAP_MS));
 		});
 		card.addEventListener('keydown', event => {
-			if (event.key === 'Enter') {
+			if (event.target === card && event.key === 'Enter') {
 				event.preventDefault();
 				open();
 			}
@@ -5835,6 +5867,9 @@
 			foot.appendChild(iconChip('tchip', 'agents', String(task.agentCount), (done ? '참여한 에이전트 ' : '지금까지 참여한 에이전트 ') + task.agentCount));
 		}
 		foot.appendChild(iconChip('tchip', 'history', String(task.eventCount), '기록된 사건 ' + task.eventCount));
+		if (done) {
+			foot.appendChild(doneFeedbackButton(task));
+		}
 		if (task.changes && task.changes.length) {
 			foot.appendChild(iconChip('tchip', 'commit', String(task.changes.length), '올린 변경 ' + task.changes.map(shortChange).join(', ')));
 		}
@@ -6048,6 +6083,9 @@
 		const status = el('span', 'pill task-status ' + task.status, taskStatusLabel(task.status));
 		top.appendChild(status);
 		hero.appendChild(top);
+		if (task.status === 'done') {
+			hero.appendChild(doneFeedbackButton(task));
+		}
 		if (task.purpose) {
 			const purpose = el('div', 'task-purpose-line');
 			const mark = el('span', 'task-purpose-mark');
@@ -7698,6 +7736,9 @@
 				const actions = el('div', 'notify-row');
 				item.appendChild(actions);
 				actions.appendChild(button('chip-button', '일감 흐름', () => { location.hash = '#/t/' + encodeURIComponent(issueKey); }));
+				if (task.status === 'done') {
+					actions.appendChild(doneFeedbackButton(task));
+				}
 				for (const [status, name] of TASK_COLUMNS) {
 					if (status === task.status || (task.status === 'review') !== (status === 'done')) { continue; }
 					const label = name + '(으)로 이동';
@@ -7709,7 +7750,7 @@
 					actions.appendChild(button('secondary', label, () => change('/api/board/visibility', { removed: !task.removedFromBoard }, label)));
 				}
 				const owner = task.workSession?.working && sessionOf(task.workSession.id);
-				if (task.status !== 'review' && owner && canAssign(owner) && owner.issueKey === issueKey) {
+				if (task.status !== 'done' && task.status !== 'review' && owner && canAssign(owner) && owner.issueKey === issueKey) {
 					const input = el('textarea', 'report-search-input');
 					input.placeholder = owner.name + '에게 피드백';
 					input.setAttribute('aria-label', input.placeholder);

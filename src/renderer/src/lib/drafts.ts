@@ -43,7 +43,7 @@ function getDraft(key: string): string {
 	return drafts[key] ?? '';
 }
 
-function setDraft(key: string, value: string): void {
+export function setDraft(key: string, value: string): void {
 	if (value) {
 		drafts = { ...drafts, [key]: value };
 	} else {

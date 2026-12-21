@@ -2,26 +2,29 @@
 
 import { AlertTriangle, FolderOpen, History, Plus } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { IProviderOptions, SessionKind } from '@core/sessionHub';
+import { IProviderOptions, ITask, SessionKind } from '@core/sessionHub';
 import { Menu } from '../components/Floating';
 import { Dialog, IconButton, KindGlyph, Segmented } from '../components/ui';
 import { LoginGuide, useProvider } from '../components/Usage';
+import { setDraft, useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
 import { defaultModelLabel, effortsFor } from '../lib/models';
 import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
 
-let openState: { groupId?: string } | undefined;
+interface FollowUp { task: ITask; cwd?: string }
+interface SessionDialogState { groupId?: string; followUp?: FollowUp }
+let openState: SessionDialogState | undefined;
 const listeners = new Set<() => void>();
-function setOpen(value: { groupId?: string } | undefined): void {
+function setOpen(value: SessionDialogState | undefined): void {
 	openState = value;
 	for (const listener of [...listeners]) {
 		listener();
 	}
 }
 
-export function openNewSession(groupId?: string): void {
-	setOpen({ groupId });
+export function openNewSession(groupId?: string, followUp?: FollowUp): void {
+	setOpen({ groupId, followUp });
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -49,6 +52,8 @@ export function NewSessionDialog() {
 		listeners.add(listener);
 		return () => listeners.delete(listener);
 	}, () => openState);
+	const task = state?.followUp?.task;
+	const [feedback, setFeedback, clearFeedback] = useDraft('follow-up:' + task?.issueKey);
 	const groups = useStore(app => app.snapshot?.groups);
 	const defaultFolder = useStore(app => app.snapshot?.folderSettings?.defaultFolder);
 	const defaultKind = useStore(app => app.snapshot?.sessionDefaults?.kind);
@@ -72,7 +77,7 @@ export function NewSessionDialog() {
 		}
 		setGroupId(state.groupId ?? '');
 		// 설정의 기본 폴더가 있으면 그것으로 시작한다 (비우면 세션 전용 폴더).
-		setCwd(defaultFolder || '');
+		setCwd(state.followUp?.cwd || defaultFolder || '');
 		void hub.getRecentFolders().then(setRecent, () => setRecent([]));
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [state]);
@@ -95,7 +100,7 @@ export function NewSessionDialog() {
 		return () => { active = false; };
 	}, [kind, state]);
 
-	const close = () => setOpen(undefined);
+	const close = () => { if (!creating) setOpen(undefined); };
 	const blocked = provider && (!provider.installed || provider.loggedIn === false);
 
 	const create = async () => {
@@ -108,16 +113,26 @@ export function NewSessionDialog() {
 			model, effort,
 			permissionMode: permission || undefined,
 		}), '세션을 만들지 못했습니다');
-		setCreating(false);
 		if (session) {
-			close();
+			if (task) {
+				const message = [
+					'[' + task.issueKey + '] 완료 일감 피드백 · ' + task.title,
+					task.purpose && task.purpose !== task.title ? '원래 요청\n' + task.purpose : '',
+					'새 요청\n' + feedback.trim(),
+				].filter(Boolean).join('\n\n');
+				const sent = await attempt(hub.sendMessage(session.id, message, []).then(() => true), '새 세션에 보내지 못해 입력창에 남겼습니다');
+				if (!sent) setDraft('chat:' + session.id, message);
+				clearFeedback();
+			}
+			setOpen(undefined);
 			setName('');
 			openChat(session.id);
 		}
+		setCreating(false);
 	};
 
 	return (
-		<Dialog open={!!state} onClose={close} title="새 세션" icon={Plus}>
+		<Dialog open={!!state} onClose={close} title={task ? '새 세션에서 피드백 시작' : '새 세션'} icon={Plus}>
 			<div className="space-y-3.5">
 				<Segmented<SessionKind> size="md" value={kind} onChange={setKind} options={[
 					{ value: SessionKind.Claude, label: <KindGlyph kind="claude" withLabel /> },
@@ -127,8 +142,12 @@ export function NewSessionDialog() {
 					<LoginGuide provider={provider} />
 				) : (
 					<>
+						{task && <Field label={task.issueKey + ' · ' + task.title}>
+							<textarea value={feedback} disabled={creating} autoFocus placeholder="완료한 작업에 대한 피드백 입력"
+								onChange={event => setFeedback(event.target.value)} className={inputClass + ' min-h-20 py-2'} />
+						</Field>}
 						<Field label="이름 (비우면 하는 일에 맞춰 붙습니다)">
-							<input value={name} onChange={event => setName(event.target.value)} placeholder="예: 로그인 화면" className={inputClass} autoFocus />
+							<input value={name} onChange={event => setName(event.target.value)} placeholder="예: 로그인 화면" className={inputClass} autoFocus={!task} />
 						</Field>
 						<Field label="작업 폴더 (비우면 전용 폴더를 만듭니다)">
 							<div className="flex gap-1.5">
@@ -168,7 +187,7 @@ export function NewSessionDialog() {
 						)}
 						<div className="flex justify-end gap-2 pt-1">
 							<button type="button" onClick={close} className="h-9 rounded-lg px-4 text-[13px] text-muted hover:bg-sunken">취소</button>
-							<button type="button" disabled={creating || !options?.available || options.kind !== kind} onClick={() => void create()} className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-50">만들기</button>
+							<button type="button" disabled={creating || (!!task && !feedback.trim()) || !options?.available || options.kind !== kind} onClick={() => void create()} className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-50">{task ? '만들고 보내기' : '만들기'}</button>
 						</div>
 					</>
 				)}

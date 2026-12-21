@@ -20,6 +20,7 @@ import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/form
 import { navigate, openChat } from '../lib/nav';
 import { attempt, toast, useStore } from '../lib/store';
 import { usePanelWidth } from '../components/usePanelWidth';
+import { openNewSession } from './NewSession';
 import { ReportItem } from './Reports';
 
 const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
@@ -506,6 +507,7 @@ function TaskDetail({ task }: { task: ITask }) {
 	const work = useMemo(() => events ? measureTaskWork(events, task.status) : undefined, [events, task.status]);
 	const units = useMemo(() => new Map((work?.units ?? []).map(unit => [unit.headId, unit])), [work]);
 	const team = useTaskTeam(task, events);
+	const previous = team.rows.find(row => !row.helper && row.session)?.session;
 	return (
 		<>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
@@ -536,7 +538,13 @@ function TaskDetail({ task }: { task: ITask }) {
 				{showReports && events && <TaskReports events={events} />}
 				<TaskTeam team={team} />
 				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 피드백은 아래에서 보내세요. 새 일은 완료 후 맡길 수 있습니다.</p> : null}
-				<Feedback key={team.owner?.id} task={task} team={team} />
+				{task.status === 'done' ? (
+					<div className="flex items-center gap-2 rounded-xl bg-sunken p-2">
+						<IconButton icon={MessageSquareReply} label="새 세션에서 피드백 시작" tone="accent"
+							onClick={() => openNewSession(previous?.groupId, { task, cwd: previous?.cwd })} />
+						<span className="text-xs text-muted">새 세션에서 피드백 시작 · 원래 일감은 완료 상태로 유지</span>
+					</div>
+				) : <Feedback key={team.owner?.id} task={task} team={team} />}
 				<div>
 					<div className="mb-2 flex items-center gap-2">
 						<div className="text-[12px] font-semibold">작업 흐름</div>
