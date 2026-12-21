@@ -634,6 +634,8 @@ export interface ISessionHubService {
 	dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments?: readonly ISessionAttachment[]): Promise<IDispatchResult>;
 	/** 쉰 지 이만큼 지난 세션을 정리한다. 0 이면 끈다. */
 	setIdleCleanup(ms: number): Promise<void>;
+	/** 본 세션에 합쳐진 완료 도우미의 대화 원본을 조회하거나 삭제한다. */
+	helperHistoryCleanup(remove: boolean): Promise<{ count: number; removed: number }>;
 	/** CLI 자동 업데이트 조건을 바꾼다. */
 	setCliUpdatePolicy(kind: SessionKind, policy: ICliUpdatePolicy): Promise<void>;
 	/** 조건과 상관없이 지금 확인하고, 새 버전이 있으면 올린다 (그 AI 로 일하는 세션이 있으면 거절). */

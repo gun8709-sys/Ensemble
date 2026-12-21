@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, test } from 'node:test';
@@ -377,6 +377,69 @@ describe('일감의 일생 (세션 허브)', () => {
 			assert.equal(history.filter(entry => entry.text?.startsWith('[도우미 결과]')).length, 1);
 			assert.equal((await core.getTaskEvents('AI-1')).filter(item => item.kind === 'join' && item.fromSessionId === helper.id).length, 1);
 			await assert.rejects(core.sendMessage(helper.id, '새 작업', []));
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
+	test('늘 깨어 있는 도우미도 결과 전달 후 닫고, 재배정한 새 도우미와 부모의 대화는 정리에서 제외한다', async () => {
+		const hub = await openHub();
+		try {
+			const { core } = hub;
+			const folder = join(hub.dir, 'app');
+			await mkdir(folder, { recursive: true });
+			const parent = await core.createSession({ kind: 'claude', name: '결제', cwd: folder });
+			await core.sendMessage(parent.id, '결제 오류를 두 번 확인해줘', []);
+			const agent = hub.agentFor(parent.id);
+			const historyFile = id => join(hub.dir, 'SessionHubHistory', `${id}.jsonl`);
+			const helpers = async () => (await core.getSnapshot()).sessions.filter(item => item.helperOf === parent.id);
+			const assign = async (id, instruction) => {
+				agent.emit({
+					type: 'tool-start', id, name: REQUEST_HELPERS, title: '도우미 요청',
+					rawInput: { tasks: [{ title: '결제 확인', instruction }] },
+				});
+				return until(async () => (await helpers()).find(item =>
+					hub.agentFor(item.id)?.sent.some(message => message.text.includes(instruction))), instruction);
+			};
+
+			const first = await assign('h1', '첫 결제 확인');
+			const firstAgent = hub.agentFor(first.id);
+			await core.updateSession(first.id, { keepAwake: true });
+			assert.equal((await helpers()).find(item => item.id === first.id).keepAwake, true);
+			await agent.reply('첫 확인을 맡겼습니다.');
+			await untilSettled(core, parent.id);
+			await firstAgent.reply('첫 결제 오류 코드 PAY-417');
+			await until(() => agent.sent.some(item => item.text.startsWith('[도우미 결과]') && item.text.includes('PAY-417')), '첫 결과 전달');
+			assert.equal(firstAgent.alive, false);
+			assert.deepEqual(await helpers(), []);
+
+			const second = await assign('h2', '두 번째 결제 확인');
+			const secondAgent = hub.agentFor(second.id);
+			assert.notEqual(second.id, first.id);
+			assert.notEqual(secondAgent, firstAgent);
+			assert.equal(secondAgent.options.providerSessionId, undefined);
+			assert.ok(secondAgent.sent.every(item => !item.text.includes('PAY-417')));
+			assert.ok((await core.getHistory(second.id)).every(entry => !entry.text?.includes('PAY-417')));
+			await agent.reply('두 번째 확인을 맡겼습니다.');
+			await untilSettled(core, parent.id);
+
+			assert.deepEqual(await core.helperHistoryCleanup(false), { count: 1, removed: 0 });
+			assert.match(await readFile(historyFile(first.id), 'utf8'), /PAY-417/);
+			assert.deepEqual(await core.helperHistoryCleanup(true), { count: 1, removed: 1 });
+			await assert.rejects(readFile(historyFile(first.id)), { code: 'ENOENT' });
+			assert.deepEqual(await core.helperHistoryCleanup(true), { count: 0, removed: 0 });
+			assert.match(await readFile(historyFile(parent.id), 'utf8'), /첫 결제 확인/);
+			const merged = await core.getHistory(parent.id);
+			assert.ok(merged.some(entry => entry.text === '첫 결제 오류 코드 PAY-417'));
+			assert.equal(merged.filter(entry => entry.text?.startsWith('[도우미 결과]') && entry.text.includes('PAY-417')).length, 1);
+			assert.deepEqual((await helpers()).map(item => item.id), [second.id]);
+			assert.equal(secondAgent.alive, true);
+			await secondAgent.reply('두 번째 결제 성공');
+			await until(() => agent.sent.some(item => item.text.startsWith('[도우미 결과]') && item.text.includes('두 번째 결제 성공')), '두 번째 결과 전달');
+			assert.match(await readFile(historyFile(second.id), 'utf8'), /두 번째 결제 확인/);
+			await agent.reply('두 번의 확인을 마쳤습니다.');
+			await untilSettled(core, parent.id);
 		} finally {
 			await hub.close();
 			await removeDir(hub.dir);

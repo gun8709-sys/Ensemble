@@ -532,6 +532,44 @@ const CLEANUP_OPTIONS = [
 	{ ms: 24 * 60 * 60 * 1000, label: '하루' },
 ];
 
+function HelperHistoryCleanupRow() {
+	const [progress, setProgress] = useState('');
+	const keep = '본 세션의 대화 합본과 첨부 파일, 일감, 작업 폴더는 그대로 남습니다.';
+	const cleanup = async () => {
+		setProgress('조회 중…');
+		try {
+			const preview = await attempt(hub.helperHistoryCleanup(false), '도우미 대화 원본을 조회하지 못했습니다');
+			if (!preview) { return; }
+			if (!preview.count) {
+				toast('정리할 도우미 대화 원본이 없습니다');
+				return;
+			}
+			if (!await confirmAction('도우미 대화 원본 정리', `완료된 도우미의 중복 대화 원본 ${preview.count}건을 삭제할까요? ${keep}`, '삭제', true)) { return; }
+			setProgress('정리 중…');
+			const result = await attempt(hub.helperHistoryCleanup(true), '도우미 대화 원본을 정리하지 못했습니다');
+			if (!result) { return; }
+			if (result.removed < result.count) {
+				toast(`도우미 대화 원본 ${result.count}건 중 ${result.removed}건만 삭제했습니다`, 'error');
+			} else {
+				toast(result.removed ? `도우미 대화 원본 ${result.removed}건을 삭제했습니다` : '정리할 도우미 대화 원본이 없습니다', 'ok');
+			}
+		} finally {
+			setProgress('');
+		}
+	};
+	return (
+		<div className="flex items-center gap-3">
+			<div className="flex-1">
+				<div>완료된 도우미의 중복 대화 원본 정리</div>
+				<div className="text-faint">{keep}</div>
+			</div>
+			<button type="button" disabled={!!progress} onClick={() => void cleanup()} className="h-8 shrink-0 rounded-lg border border-line px-3 hover:bg-sunken disabled:opacity-50">
+				{progress || '정리 대상 확인'}
+			</button>
+		</div>
+	);
+}
+
 /** Windows 시작 때 자동 실행·트레이 모드 (PC 창에서만). */
 function StartupSection() {
 	const [settings, setSettings] = useState<IStartupSettings | undefined>();
@@ -813,6 +851,7 @@ export function SettingsView() {
 								{CLEANUP_OPTIONS.map(option => <option key={option.ms} value={option.ms}>{option.label}</option>)}
 							</select>
 						</div>
+						{transport.local && <HelperHistoryCleanupRow />}
 						<div className="flex items-center gap-3">
 							<span className="flex-1">세션 버스 <span className="text-faint">(다른 앱의 세션과 메시지를 주고받음)</span>{bus?.error && <span className="ml-1 text-bad">{bus.error}</span>}</span>
 							<Chip tone={bus?.running ? 'ok' : 'plain'}>{bus?.running ? `연결됨 · 다른 세션 ${bus.externalSessions.length}` : '꺼짐'}</Chip>

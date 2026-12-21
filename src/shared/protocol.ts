@@ -13,6 +13,7 @@ export const HUB_METHODS = [
 	'getTasks', 'getTaskEvents', 'recordTaskEvent', 'setTaskStatus', 'removeTaskFromBoard', 'deleteTask', 'finishTask', 'resumeStalled',
 	'getProviders', 'refreshProviders',
 	'getReports', 'getReport', 'getPendingQuestions',
+	'helperHistoryCleanup',
 	'broadcast', 'planDispatch', 'dispatch', 'setIdleCleanup', 'setCliUpdatePolicy', 'updateCliNow', 'setUsageRouting', 'setSessionDefaults', 'setContextOptimization', 'setEconomy', 'applyBulkSettings', 'setFolderSettings', 'hurry', 'askNow',
 ] as const;
 

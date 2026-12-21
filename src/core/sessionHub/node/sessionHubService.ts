@@ -11,6 +11,7 @@ import {
 } from '../common/sessionDispatch.js';
 import { DelayedTask, Listen, runEach, Signal, StopListening, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
+import { cleanupHelperHistory } from './helperHistory.js';
 import {
 	IBroadcastResult, IBusSession, IChoice, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, ISessionDefaults, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionOption, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
@@ -1758,6 +1759,17 @@ export class SessionHubCore implements ISessionHubService {
 		}
 	}
 
+	private cleanupCandidates = new Set<string>();
+
+	async helperHistoryCleanup(remove: boolean): Promise<{ count: number; removed: number }> {
+		await this.ready;
+		// 확인창을 띄운 뒤 새로 끝난 도우미는 다음 정리 때까지 남겨 둔다.
+		const allowed = this.cleanupCandidates;
+		this.cleanupCandidates = new Set();
+		return cleanupHelperHistory(this.options.historyDir, id => this.runtimes.has(id)
+			|| (remove === true && !allowed.has(id)), remove, this.cleanupCandidates);
+	}
+
 	async deleteSession(sessionId: string, deleteHistory: boolean): Promise<void> {
 		await this.ready;
 		const runtime = this.runtimes.get(sessionId);
@@ -2822,6 +2834,7 @@ export class SessionHubCore implements ISessionHubService {
 			return; // Codex 는 메시지를 보낼 때마다 프로세스가 뜬다.
 		}
 		await this.cliUpdater.whenIdle(runtime.record.kind);
+		if (this.runtimes.get(sessionId) !== runtime || runtime.joiningHelper || runtime.record.helperResult) return;
 		try {
 			this.ensureProcess(runtime);
 			this.setState(runtime, 'awake');
@@ -3187,6 +3200,7 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	private stayAwake(runtime: IRuntime): boolean {
+		if (runtime.joiningHelper || runtime.record.helperResult || runtime.record.helperDone) return false;
 		return runtime.record.keepAwake || this.activeTask(runtime);
 	}
 
@@ -4266,7 +4280,7 @@ export class SessionHubCore implements ISessionHubService {
 		return [
 			`도우미 수는 정해져 있지 않습니다. 서로 기다리지 않고 따로 끝낼 수 있는 조각으로, 전체가 가장 빨리 끝나는 수만큼 나눠 요청하세요 (한 번에 ${MAX_HELPERS_PER_REQUEST}개까지). 너무 잘게 나누면 맡기고 합치는 품이 더 듭니다.`,
 			`앙상블은 떠 있는 모든 에이전트가 함께 지금 PC 에서 쓸 수 있는 CPU·메모리(다른 프로그램이 쓰고 남은 것)의 ${Math.round(RESOURCE_CEILING * 100)}% 까지 쓰도록, 지금 잰 자원 상태로 그 안에서 바로 띄우고 나머지는 자원이 나는 대로 차례로 띄웁니다.`,
-			'도우미는 같은 폴더에 전용 세션으로 새로 만듭니다. 다른 AI에는 해당 AI의 권한 체계를 적용합니다. 결과와 기록을 넘긴 뒤 정리됩니다.',
+			'도우미는 배정마다 같은 폴더에서 빈 대화로 시작합니다. 다른 AI에는 해당 AI의 권한 체계를 적용합니다. 결과와 기록을 본 세션에 넘기면 늘 깨어 있음 설정과 관계없이 닫힙니다.',
 			'일마다 kind로 claude 또는 codex를 지정할 수 있습니다. 자동 배정에서 제외되거나 사용할 수 없는 AI는 피합니다. 생략하면 사용량 설정을 따르고 우선순위가 같으면 이 세션의 AI를 씁니다.',
 			`같은 AI에서는 일마다 model·effort 로 도우미의 모델·생각 깊이를 일에 맞게 고를 수 있습니다 (생략하면 이 세션과 같음). 이 세션(${mine.model ?? '기본 모델'} · 생각 ${mine.effort ?? '기본'})보다 높게 고르면 이 세션과 같게 맞춥니다.`,
 			models.length ? `이 AI의 모델은 높은 것부터 ${models.join(', ')}, 생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.` : `생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.`,
@@ -4433,6 +4447,7 @@ export class SessionHubCore implements ISessionHubService {
 		}
 		if (runtime.state === 'busy' || runtime.queued.length || runtime.pendingPermissions.size || runtime.pendingQuestions.size || this.helpersWorking(record.id)) { return; }
 		runtime.joiningHelper = true;
+		record.keepAwake = false;
 		record.helperResult = result;
 		try {
 			this.saveNow(true);
