@@ -246,6 +246,27 @@ describe('휴대폰: 보고 파일을 원본에서 받는다', () => {
 		assert.equal((await api('/api/report', { id: '없는-보고' })).status, 404);
 	});
 
+	test('완료 보고서 이미지·문서·영상별로 새 세션에 선택한 원본만 지정한다', async () => {
+		const before = hub.agentFor(report.sessionId).sent.length;
+		const ids = new Set();
+		for (const [index, file] of report.files.entries()) {
+			const reportFile = { id: report.id, index, name: file.name };
+			const created = await api('/api/create', { kind: 'claude', firstMessage: '선택한 파일 수정', reportFile });
+			assert.equal(created.status, 200, created.text);
+			const { id } = created.json;
+			assert.notEqual(id, report.sessionId);
+			ids.add(id);
+			await until(() => hub.agentFor(id)?.sent.length === 1, '새 세션에 전달');
+			assert.equal(hub.agentFor(id).sent[0].text, '피드백 대상 원본\n' + file.path + '\n\n선택한 파일 수정');
+		}
+		assert.equal(ids.size, 3);
+		assert.equal(hub.agentFor(report.sessionId).sent.length, before);
+		for (const index of [-1, 0, 99]) {
+			const result = await api('/api/create', { kind: 'claude', firstMessage: '잘못된 대상', reportFile: { id: report.id, index, name: '다른 파일' } });
+			assert.equal(result.status, 400);
+		}
+	});
+
 	test('원본을 그대로 보내고, 영상은 원하는 구간만 받을 수 있다', async () => {
 		const [image, , clip] = (await api('/api/reports', { limit: 5 })).json.reports.find(item => item.id === report.id).files;
 		const auth = { Authorization: `Bearer ${token}` };

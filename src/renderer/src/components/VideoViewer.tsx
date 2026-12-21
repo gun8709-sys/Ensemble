@@ -11,6 +11,7 @@ interface VideoSource {
 	path: string;
 	src: string;
 	sessionId?: string;
+	reportText?: string;
 }
 
 let current: VideoSource | undefined;
@@ -28,16 +29,16 @@ export function setVideo(source?: VideoSource): void {
 	}
 }
 
-export function openVideoViewer(path: string, sessionId?: string): void {
+export function openVideoViewer(path: string, sessionId?: string, reportText?: string): void {
 	const src = localVideoUrl(path);
 	if (!src) {
 		toast('PC 드라이브에 있는 영상만 열 수 있습니다', 'error');
 		return;
 	}
-	setVideo({ src, path, sessionId });
+	setVideo({ src, path, sessionId, reportText });
 }
 
-function Viewer({ src, path, sessionId }: VideoSource) {
+function Viewer({ src, path, sessionId, reportText }: VideoSource) {
 	const player = useRef<HTMLVideoElement>(null);
 	const [ready, setReady] = useState(false);
 	const [failed, setFailed] = useState(false);
@@ -69,7 +70,7 @@ function Viewer({ src, path, sessionId }: VideoSource) {
 			context.drawImage(video, 0, 0);
 			// 다른 출처의 영상으로 캔버스 읽기가 막히면 편집 전에 알린다.
 			context.getImageData(0, 0, 1, 1);
-			openMediaFeedback(canvas, path, sessionId, video.currentTime);
+			openMediaFeedback(canvas, path, sessionId, video.currentTime, reportText);
 		} catch {
 			toast('현재 영상 프레임을 캡처하지 못했습니다', 'error');
 		}

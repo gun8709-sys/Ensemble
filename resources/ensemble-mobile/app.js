@@ -204,7 +204,7 @@
 			}
 			const fresh = saved.newSession;
 			if (fresh && typeof fresh === 'object') {
-				state.newDraft = { name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), groupId: String(fresh.groupId || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
+				state.newDraft = { reportFile: fresh.reportFile, hadScreen: !!fresh.hadScreen, name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), groupId: String(fresh.groupId || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
 			}
 		} catch {
 			// 기기 저장소를 쓸 수 없다. 쓰던 글은 이번에만 남는다.
@@ -1973,14 +1973,14 @@
 		mediaViewer(items, Math.max(0, at), opts);
 	}
 
-	// 원본에 연결된 세션만 사용한다. 저장 목록처럼 출처가 없으면 전송하지 않는다.
+	// 원래 세션이 사라져도 새 세션에서 화면 피드백을 이어갈 수 있다.
 	function feedbackPanel(item, target, leave, close) {
 		const { sessionId } = item;
 		const session = sessionOf(sessionId);
 		const video = item.kind === 'video';
 		const width = video ? target.videoWidth : target.naturalWidth;
 		const height = video ? target.videoHeight : target.naturalHeight;
-		if (!session || !width || !height || (video && (target.readyState < 2 || target.seeking))) {
+		if (!width || !height || (video && (target.readyState < 2 || target.seeking))) {
 			throw new Error('화면 준비 중');
 		}
 		const source = (item.label || (video ? '영상' : '이미지')) + (video ? ' · ' + target.currentTime.toFixed(3) + '초' : '');
@@ -1988,7 +1988,13 @@
 		panel.tabIndex = -1;
 		const head = el('div', 'viewer-head');
 		const cancel = button('viewer-close', '취소', leave);
-		head.append(el('span', 'viewer-caption', '받는 세션 · ' + session.name), cancel);
+		const recipient = el('select', 'notify-select');
+		recipient.style.minWidth = '0';
+		recipient.setAttribute('aria-label', '피드백 대상');
+		if (session) recipient.appendChild(new Option('받는 세션 · ' + session.name, 'current'));
+		recipient.appendChild(new Option('새 세션으로 피드백', 'new'));
+		if (item.report?.kind === 'done') recipient.value = 'new';
+		head.append(recipient, cancel);
 		const area = el('div', 'feedback-area');
 		const base = el('canvas');
 		const canvas = el('canvas');
@@ -2138,14 +2144,16 @@
 				input.focus();
 				return;
 			}
-			if (!sessionOf(sessionId)) {
+			const fresh = recipient.value === 'new';
+			if (!fresh && !sessionOf(sessionId)) {
 				status.textContent = '받는 세션을 찾을 수 없습니다.';
 				return;
 			}
 			if (send.disabled || fingers.size) {
 				return;
 			}
-			send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = true;
+			const busy = value => { send.disabled = recipient.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = value; };
+			busy(true);
 			status.textContent = '전송 중…';
 			try {
 				let url = canvas.toDataURL('image/png');
@@ -2159,6 +2167,18 @@
 				const jpeg = header.includes('image/jpeg');
 				const attachments = [{ name: 'feedback-' + Date.now() + (jpeg ? '.jpg' : '.png'), mimeType: jpeg ? 'image/jpeg' : 'image/png', data }];
 				const text = '[화면 피드백] ' + source + '\n' + instruction;
+				if (fresh) {
+					const opened = await openFeedbackDraft({
+						reportFile: reportFileRef(item.report, item.fileIndex),
+						name: ('피드백 · ' + source).slice(0, 80),
+						message: [item.report?.kind === 'done' && reportContext(item.report), text].filter(Boolean).join('\n\n'),
+						cwd: item.report?.feedbackCwd || session?.cwd || '',
+						groupId: session?.groupId || '',
+					}, attachments, panel.parentElement);
+					if (opened) close(true);
+					else { busy(false); status.textContent = source; }
+					return;
+				}
 				const issueKey = session.issueKey;
 				if (sessionOf(sessionId)?.issueKey !== issueKey) throw new Error('담당 일감이 변경되었습니다.');
 				const review = issueKey && (await api('/api/tasks')).tasks.some(task => task.issueKey === issueKey && task.status === 'review');
@@ -2169,7 +2189,7 @@
 				}
 			} catch (error) {
 				status.textContent = error.message || '전송 실패. 다시 시도하세요.';
-				send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = false;
+				busy(false);
 				return;
 			}
 			close();
@@ -2178,6 +2198,8 @@
 				loadHistory().catch(() => {});
 			}
 		});
+		recipient.onchange = () => { send.textContent = recipient.value === 'new' ? '다음' : '전송'; };
+		recipient.onchange();
 		row.append(input, send);
 		panel.append(head, area, tools, status, row);
 		return panel;
@@ -2435,7 +2457,7 @@
 		const show = i => {
 			index = (i + items.length) % items.length;
 			const item = items[index];
-			feedback.hidden = !item.sessionId || !sessionOf(item.sessionId);
+			feedback.hidden = !item.sessionId && !item.report;
 			if (video) {
 				video.pause();
 			}
@@ -3251,7 +3273,7 @@
 	}
 
 	/** 화면 아래에서 올라오는 판. onClose 는 닫힐 때 한 번 불린다. */
-	function sheet(title, build, onClose) {
+	function sheet(title, build, onClose, host = document.body) {
 		const overlay = el('div', 'sheet-overlay');
 		const panel = el('div', 'sheet');
 		panel.setAttribute('role', 'dialog');
@@ -3268,6 +3290,7 @@
 			overlay.remove();
 			document.removeEventListener('keydown', onKey);
 			window.removeEventListener('hashchange', close);
+			if (host !== document.body) window.removeEventListener('popstate', close);
 			if (onClose) {
 				onClose();
 			}
@@ -3289,13 +3312,14 @@
 		});
 		document.addEventListener('keydown', onKey);
 		window.addEventListener('hashchange', close);
-		document.body.appendChild(overlay);
+		if (host !== document.body) window.addEventListener('popstate', close);
+		host.appendChild(overlay);
 		build(body, close);
 		return close;
 	}
 
 	/** 앱의 웹뷰에서는 confirm() 이 막혀 있을 수 있어 판으로 묻는다. */
-	function ask(title, detail, okLabel) {
+	function ask(title, detail, okLabel, host) {
 		return new Promise(resolve => {
 			let answer = false;
 			sheet(title, (body, close) => {
@@ -3311,7 +3335,7 @@
 				row.appendChild(ok);
 				body.appendChild(row);
 				setTimeout(() => ok.focus(), 0);
-			}, () => resolve(answer));
+			}, () => resolve(answer), host);
 		});
 	}
 
@@ -4242,6 +4266,7 @@
 			open.setAttribute('aria-label', '보고 전문과 파일 보기');
 			foot.appendChild(open);
 			item.appendChild(foot);
+			if (report.kind === 'done') item.appendChild(reportFeedbackButton(report));
 		}
 		return item;
 	}
@@ -5151,7 +5176,7 @@
 	}
 
 	/** 보고 화면의 파일 하나. 받아 둔 것은 바로, 아니면 받거나 바로 재생한다. */
-	function fileView(file, index, sessionId) {
+	function fileView(file, index, sessionId, report) {
 		const box = el('div', 'rfile ' + file.kind);
 		box.dataset.index = String(index);
 		const media = el('div', 'rfile-media');
@@ -5168,11 +5193,12 @@
 		box.appendChild(foot);
 		const actions = el('div', 'rfile-actions');
 		box.appendChild(actions);
+		if (report?.kind === 'done') foot.appendChild(reportFeedbackButton(report, index));
 
 		const forget = async () => {
 			await forgetFiles([file.url], true);
 			toast('휴대폰에서 지웠습니다. PC 원본은 남아 있습니다.');
-			box.replaceWith(fileView(file, index, sessionId));
+			box.replaceWith(fileView(file, index, sessionId, report));
 		};
 		const markSaved = () => {
 			box.classList.add('saved');
@@ -5232,7 +5258,7 @@
 				const image = el('img');
 				image.alt = file.name;
 				image.src = loaded.url;
-				const enlarge = () => mediaViewer([{ kind: 'image', src: loaded.url, label: file.name, sessionId }], 0);
+				const enlarge = () => mediaViewer([{ kind: 'image', src: loaded.url, label: file.name, sessionId, report, fileIndex: index }], 0);
 				image.addEventListener('click', enlarge);
 				media.appendChild(image);
 				media.appendChild(expandButton(enlarge));
@@ -5263,7 +5289,7 @@
 					media.appendChild(expandButton(() => {
 						const time = player.currentTime;
 						player.pause();
-						mediaViewer([{ kind: 'video', src, label: file.name, sessionId }], 0, { time, onClose: at => { player.currentTime = at; } });
+						mediaViewer([{ kind: 'video', src, label: file.name, sessionId, report, fileIndex: index }], 0, { time, onClose: at => { player.currentTime = at; } });
 					}));
 				}
 				if (start) {
@@ -5414,6 +5440,7 @@
 				open.href = '#/s/' + report.sessionId;
 				head.appendChild(open);
 			}
+			if (report.kind === 'done') head.appendChild(reportFeedbackButton(report));
 			page.appendChild(head);
 
 			const body = markdown(plainLinks(full ? (report.body || report.text) : report.text));
@@ -5431,7 +5458,7 @@
 				}
 				const section = el('section', 'rgroup ' + kind);
 				section.appendChild(el('h3', 'section-title', FILE_KIND_LABEL[kind] + ' ' + group.length));
-				group.forEach(item => section.appendChild(fileView(item.file, item.index, report.sessionId)));
+				group.forEach(item => section.appendChild(fileView(item.file, item.index, report.sessionId, report)));
 				page.appendChild(section);
 			}
 			if (focus !== undefined) {
@@ -5763,22 +5790,61 @@
 		toast('지금 이 일감을 맡은 세션이 없습니다. 마지막으로 일한 세션이 다른 일을 하거나 닫혔습니다.');
 	}
 
+	// 화면 데이터는 로컬 저장소에 쓰지 않는다.
+	let newAttachments = [];
+	let creatingSession = false;
+
+	async function openFeedbackDraft(fields, attachments = [], viewer) {
+		const draft = state.newDraft;
+		const from = location.hash;
+		if (creatingSession) { toast('새 세션을 만드는 중입니다.'); return false; }
+		if ((draft.name || draft.message || draft.cwd || draft.groupId || draft.hadScreen || newAttachments.length) &&
+			!await ask('새 세션 초안 교체', '작성 중인 이름, 첫 메시지, 폴더, 그룹과 첨부를 새 피드백 초안으로 바꿀까요?', '교체', viewer)) {
+			return false;
+		}
+		if (creatingSession || location.hash !== from || state.newDraft !== draft || (viewer && !viewer.isConnected)) return false;
+		newAttachments = attachments;
+		state.newDraft = { ...draft, reportFile: undefined, ...fields, hadScreen: !!attachments.length };
+		saveDrafts(true);
+		// 뷰어의 방문 기록을 교체해 뒤로 가기와 화면 전환이 경합하지 않게 한다.
+		if (viewer) location.replace('#/new');
+		else location.hash = '#/new';
+		return true;
+	}
+
+	function reportContext(report) {
+		return ['[완료 보고서 피드백] ' + [report.issueKey, report.sessionName || report.sessionId, report.id].filter(Boolean).join(' · '),
+			report.body || report.text, '기존 일감은 완료 상태로 두고 새 일감으로 진행해 주세요.'].filter(Boolean).join('\n');
+	}
+
+	function reportFileRef(report, index) {
+		const file = report?.files?.[index];
+		return report?.kind === 'done' && file ? { id: report.id, index, name: file.name } : undefined;
+	}
+
+	function reportFeedbackButton(report, index) {
+		const ref = reportFileRef(report, index);
+		return button('chip-button', ref ? '이 파일로 피드백' : '새 세션으로 피드백', event => {
+			event.stopPropagation();
+			const owner = sessionOf(report.sessionId);
+			return openFeedbackDraft({
+				reportFile: ref,
+				name: ('피드백 · ' + (ref?.name || report.sessionName || report.issueKey || report.id)).slice(0, 80),
+				message: reportContext(report) + (ref ? '\n대상 파일 · ' + ref.name : '') + '\n\n피드백: ',
+				cwd: report.feedbackCwd || owner?.cwd || '',
+				groupId: owner?.groupId || '',
+			});
+		});
+	}
+
 	function doneFeedbackButton(task) {
-		return button('chip-button', '새 세션으로 피드백', async event => {
+		return button('chip-button', '새 세션으로 피드백', event => {
 			event.stopPropagation();
 			clearTimeout(taskTapPending.get(task.issueKey));
 			taskTapPending.delete(task.issueKey);
-			const draft = state.newDraft;
-			const from = location.hash;
-			if ((draft.name || draft.message || draft.cwd || draft.groupId) &&
-				!await ask('새 세션 초안 교체', '작성 중인 이름, 첫 메시지, 폴더와 그룹을 ' + task.issueKey + ' 피드백 초안으로 바꿀까요?', '교체')) {
-				return;
-			}
-			if (location.hash !== from || state.newDraft !== draft) { return; }
 			const owner = task.workSession && sessionOf(task.workSession.id);
 			const title = task.issueKey + ' ' + (task.title || '(제목 없음)');
-			state.newDraft = {
-				...draft,
+			return openFeedbackDraft({
 				name: ('피드백 · ' + title).slice(0, 80),
 				message: [
 					'[완료 일감 피드백] ' + title,
@@ -5789,9 +5855,7 @@
 				].filter(Boolean).join('\n'),
 				cwd: task.feedbackCwd || task.workSession?.cwd || owner?.cwd || '',
 				groupId: owner?.groupId || '',
-			};
-			saveDrafts(true);
-			location.hash = '#/new';
+			});
 		});
 	}
 
@@ -6634,7 +6698,10 @@
 		if (!shown.length) {
 			list.appendChild(el('p', 'boot', noReportsText(reports)));
 		}
-		shown.forEach(report => list.appendChild(reportRow(report, !!match && match[1] === report.id)));
+		shown.forEach(report => {
+			list.appendChild(reportRow(report, !!match && match[1] === report.id));
+			if (report.kind === 'done') list.appendChild(reportFeedbackButton(report));
+		});
 	}
 
 	/** 왼쪽 보고 목록의 한 줄: 누가, 언제, 앞부분. 누르면 오른쪽에 전문이 열린다. */
@@ -6683,8 +6750,8 @@
 			for (const g of info.groups) group.appendChild(new Option(g.name, g.id));
 			group.value = state.newDraft.groupId || '';
 		}).catch(() => { groupLabel.hidden = true; });
-		folder.oninput = () => { state.newDraft.cwd = folder.value; saveDrafts(); };
-		group.onchange = () => { state.newDraft.groupId = group.value; saveDrafts(); };
+		folder.oninput = () => { state.newDraft = { ...state.newDraft, cwd: folder.value }; saveDrafts(); };
+		group.onchange = () => { state.newDraft = { ...state.newDraft, groupId: group.value }; saveDrafts(); };
 		const kinds = el('div', 'kinds');
 		kinds.appendChild(el('p', 'boot', '쓸 수 있는 에이전트를 확인하는 중…'));
 		form.appendChild(el('label', 'label', '에이전트'));
@@ -6746,6 +6813,19 @@
 		form.appendChild(name);
 		form.appendChild(messageLabel);
 		form.appendChild(message);
+		if (state.newDraft.reportFile) {
+			form.appendChild(el('div', 'label', '피드백 대상 원본 · ' + state.newDraft.reportFile.name));
+		}
+		if (state.newDraft.hadScreen) {
+			const screen = el('div', 'label', newAttachments.length ? '화면 1장 첨부 · 새로고침 시 사라집니다.' : '첨부 화면이 사라졌습니다. 원본에서 다시 첨부하거나 첨부 없이 진행하세요.');
+			screen.appendChild(button('chip-button', newAttachments.length ? '첨부 삭제' : '첨부 없이 진행', () => {
+				newAttachments = [];
+				state.newDraft.hadScreen = false;
+				saveDrafts(true);
+				screen.remove();
+			}));
+			form.appendChild(screen);
+		}
 		form.appendChild(create);
 		// 쓰던 글은 접거나 펴서 화면을 다시 그리거나 앱을 다시 열어도 남는다.
 		name.value = state.newDraft.name;
@@ -6760,15 +6840,22 @@
 		let chosen = '';
 		form.addEventListener('submit', async event => {
 			event.preventDefault();
-			if (!chosen) {
+			if (!chosen || creatingSession) return;
+			if (state.newDraft.hadScreen && !newAttachments.length) {
+				toast('첨부 화면을 확인하세요.');
 				return;
 			}
+			creatingSession = form.inert = true;
+			const draft = state.newDraft;
 			create.disabled = true;
 			create.textContent = '만드는 중…';
 			try {
 				const selection = picked?.kind === chosen ? picked : state.newDraft.settings;
 				const settings = selection?.kind === chosen ? { model: selection.model, effort: selection.effort, permissionMode: selection.permissionMode } : {};
-				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, cwd: folder.value.trim(), groupId: group.value, ...settings });
+				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, reportFile: draft.reportFile, cwd: folder.value.trim(), groupId: group.value, ...settings,
+					...(newAttachments.length ? { attachments: newAttachments } : {}) }, uploadTimeout(newAttachments));
+				if (state.newDraft !== draft) { toast('세션을 만들었습니다.'); return; }
+				newAttachments = [];
 				state.newDraft = { name: '', message: '', kind: '' };
 				saveDrafts(true);
 				await loadSnapshot().catch(() => undefined);
@@ -6777,6 +6864,8 @@
 				toast(error.message || '세션을 만들지 못했습니다.');
 				create.disabled = false;
 				create.textContent = '만들기';
+			} finally {
+				creatingSession = form.inert = false;
 			}
 		});
 		try {

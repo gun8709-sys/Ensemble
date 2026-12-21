@@ -26,6 +26,7 @@ interface IViewerState {
 	readonly images: readonly IViewerImage[];
 	readonly index: number;
 	readonly sessionId?: string;
+	readonly reportText?: string;
 }
 
 let state: IViewerState | undefined;
@@ -39,10 +40,10 @@ function set(next: IViewerState | undefined): void {
 }
 
 /** 그림 보기 창을 연다. 여러 장을 주면 index 번째부터 보이고 ←/→ 로 넘긴다. */
-export function openImageViewer(images: readonly IViewerImage[], index = 0, sessionId?: string): void {
+export function openImageViewer(images: readonly IViewerImage[], index = 0, sessionId?: string, reportText?: string): void {
 	const list = images.filter(image => !!image.src);
 	if (list.length) {
-		set({ sessionId, images: list, index: Math.min(Math.max(index, 0), list.length - 1) });
+		set({ sessionId, reportText, images: list, index: Math.min(Math.max(index, 0), list.length - 1) });
 	}
 }
 
@@ -66,7 +67,7 @@ function clampZoom(zoom: number): number {
 	return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }
 
-function Viewer({ images, index, sessionId }: IViewerState) {
+function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 	const image = images[index];
 	const stage = useRef<HTMLDivElement>(null);
 	// 읽은 크기·실패는 어느 그림 것인지 함께 둔다. 넘길 때 지우는 effect 를 두면, 캐시된 그림의 load 가
@@ -113,9 +114,9 @@ function Viewer({ images, index, sessionId }: IViewerState) {
 
 	const go = useCallback((step: number) => {
 		if (images.length > 1) {
-			set({ images, sessionId, index: (index + step + images.length) % images.length });
+			set({ images, sessionId, reportText, index: (index + step + images.length) % images.length });
 		}
-	}, [images, index, sessionId]);
+	}, [images, index, sessionId, reportText]);
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
@@ -247,7 +248,7 @@ function Viewer({ images, index, sessionId }: IViewerState) {
 						if (!ctx) throw new Error();
 						ctx.drawImage(img, 0, 0);
 						ctx.getImageData(0, 0, 1, 1);
-						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId);
+						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId, undefined, reportText);
 					} catch {
 						toast('이 그림은 복사할 수 없습니다. 로컬 파일로 열거나 앱을 업데이트하세요.', 'error');
 					}
@@ -329,10 +330,10 @@ export function ImageViewerHost() {
 }
 
 /** 누르면 그림 보기 창을 여는 작은 그림. 여러 장 묶음(gallery)을 주면 그 안에서 넘길 수 있다. */
-export function ZoomableImage({ image, gallery, className, alt, sessionId }: { sessionId?: string; image: IViewerImage; gallery?: readonly IViewerImage[]; className?: string; alt?: string }) {
+export function ZoomableImage({ image, gallery, className, alt, sessionId, reportText }: { sessionId?: string; reportText?: string; image: IViewerImage; gallery?: readonly IViewerImage[]; className?: string; alt?: string }) {
 	const open = () => {
 		const list = gallery ?? [image];
-		openImageViewer(list, Math.max(0, list.findIndex(item => item.src === image.src)), sessionId);
+		openImageViewer(list, Math.max(0, list.findIndex(item => item.src === image.src)), sessionId, reportText);
 	};
 	return (
 		<img

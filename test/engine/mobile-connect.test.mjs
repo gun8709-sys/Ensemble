@@ -552,6 +552,18 @@ describe('휴대폰에서 세션 다루기', () => {
 		await untilSettled(hub.core, sessionId);
 	});
 
+	test('완료 보고서의 화면 피드백을 새 세션 첫 메시지에 첨부한다', async () => {
+		const attachments = [{ name: 'feedback.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }];
+		const created = await api(mobile, phone.token, '/api/create', { kind: 'claude', firstMessage: '보고서 화면 수정', attachments });
+		assert.equal(created.status, 200, created.text);
+		const sessionId = created.json.id;
+		await until(() => hub.agentFor(sessionId)?.sent.length === 1, '새 세션에 전달');
+		const entry = (await api(mobile, phone.token, '/api/history', { sessionId })).json.entries.find(item => item.type === 'user');
+		assert.equal(entry.attachments.length, 1);
+		assert.equal(entry.attachments[0].name, 'feedback.png');
+		assert.match(entry.attachments[0].url, /^\/remote\/file\?session=/);
+	});
+
 	test('이미지를 붙여 보내고, 그 세션의 첨부만 내려받을 수 있다', async () => {
 		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '첨부 시험' })).json.id;
 		const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');

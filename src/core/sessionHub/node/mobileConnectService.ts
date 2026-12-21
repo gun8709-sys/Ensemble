@@ -2015,9 +2015,20 @@ export class MobileConnectCore implements IMobileConnectService {
 				if (groupId && !(await hub.getSnapshot()).groups.some(g => g.id === groupId)) {
 					throw new RequestError(400, '그룹이 변경됐습니다. 다시 선택하세요.');
 				}
+				let firstMessage = text('firstMessage');
+				// 휴대폰에는 경로를 노출하지 않고 보고에 기록된 원본만 지정한다.
+				if (data['reportFile'] !== undefined) {
+					const ref = data['reportFile'] as { id?: string; index?: number; name?: string } | null;
+					const index = ref?.index;
+					const report = typeof ref?.id === 'string' && /^[\w-]{1,80}$/.test(ref.id) ? await hub.getReport(ref.id) : undefined;
+					const file = report?.kind === 'done' && typeof index === 'number' && Number.isInteger(index) && index >= 0 ? report.files?.[index] : undefined;
+					if (!file || file.name !== ref?.name) throw new RequestError(400, '보고서의 첨부 파일을 다시 선택하세요.');
+					firstMessage = '피드백 대상 원본\n' + file.path + '\n\n' + firstMessage;
+				}
 				const session = await hub.createSession({ kind, cwd, groupId, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
-				if (text('firstMessage').trim()) {
-					await hub.sendMessage(session.id, text('firstMessage'), []);
+				const files = phoneAttachments(data['attachments']);
+				if (firstMessage.trim() || files.length) {
+					await hub.sendMessage(session.id, firstMessage, files);
 				}
 				return { id: session.id };
 			}

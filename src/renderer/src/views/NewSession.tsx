@@ -12,7 +12,7 @@ import { defaultModelLabel, effortsFor } from '../lib/models';
 import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
 
-interface FollowUp { task: ITask; cwd?: string }
+type FollowUp = { cwd?: string } & ({ task: ITask } | { reportId: string; label: string; body: string });
 interface SessionDialogState { groupId?: string; followUp?: FollowUp }
 let openState: SessionDialogState | undefined;
 const listeners = new Set<() => void>();
@@ -52,8 +52,10 @@ export function NewSessionDialog() {
 		listeners.add(listener);
 		return () => listeners.delete(listener);
 	}, () => openState);
-	const task = state?.followUp?.task;
-	const [feedback, setFeedback, clearFeedback] = useDraft('follow-up:' + task?.issueKey);
+	const followUp = state?.followUp;
+	const task = followUp && 'task' in followUp ? followUp.task : undefined;
+	const report = followUp && 'reportId' in followUp ? followUp : undefined;
+	const [feedback, setFeedback, clearFeedback] = useDraft('follow-up:' + (report ? 'report:' + report.reportId : task?.issueKey));
 	const groups = useStore(app => app.snapshot?.groups);
 	const defaultFolder = useStore(app => app.snapshot?.folderSettings?.defaultFolder);
 	const defaultKind = useStore(app => app.snapshot?.sessionDefaults?.kind);
@@ -114,12 +116,16 @@ export function NewSessionDialog() {
 			permissionMode: permission || undefined,
 		}), '세션을 만들지 못했습니다');
 		if (session) {
-			if (task) {
-				const message = [
+			if (task || report) {
+				const message = task ? [
 					'[' + task.issueKey + '] 완료 일감 피드백 · ' + task.title,
 					task.purpose && task.purpose !== task.title ? '원래 요청\n' + task.purpose : '',
 					'새 요청\n' + feedback.trim(),
-				].filter(Boolean).join('\n\n');
+				].filter(Boolean).join('\n\n') : [
+					'[완료 보고서 피드백] ' + report?.label,
+					'참고할 이전 보고서\n' + report?.body,
+					'새 요청\n' + feedback.trim(),
+				].join('\n\n');
 				const sent = await attempt(hub.sendMessage(session.id, message, []).then(() => true), '새 세션에 보내지 못해 입력창에 남겼습니다');
 				if (!sent) setDraft('chat:' + session.id, message);
 				clearFeedback();
@@ -132,7 +138,7 @@ export function NewSessionDialog() {
 	};
 
 	return (
-		<Dialog open={!!state} onClose={close} title={task ? '새 세션에서 피드백 시작' : '새 세션'} icon={Plus}>
+		<Dialog open={!!state} onClose={close} title={followUp ? '새 세션에서 피드백 시작' : '새 세션'} icon={Plus}>
 			<div className="space-y-3.5">
 				<Segmented<SessionKind> size="md" value={kind} onChange={setKind} options={[
 					{ value: SessionKind.Claude, label: <KindGlyph kind="claude" withLabel /> },
@@ -142,12 +148,12 @@ export function NewSessionDialog() {
 					<LoginGuide provider={provider} />
 				) : (
 					<>
-						{task && <Field label={task.issueKey + ' · ' + task.title}>
+						{followUp && <Field label={task ? task.issueKey + ' · ' + task.title : report?.label ?? '보고서 피드백'}>
 							<textarea value={feedback} disabled={creating} autoFocus placeholder="완료한 작업에 대한 피드백 입력"
 								onChange={event => setFeedback(event.target.value)} className={inputClass + ' min-h-20 py-2'} />
 						</Field>}
 						<Field label="이름 (비우면 하는 일에 맞춰 붙습니다)">
-							<input value={name} onChange={event => setName(event.target.value)} placeholder="예: 로그인 화면" className={inputClass} autoFocus={!task} />
+							<input value={name} onChange={event => setName(event.target.value)} placeholder="예: 로그인 화면" className={inputClass} autoFocus={!followUp} />
 						</Field>
 						<Field label="작업 폴더 (비우면 전용 폴더를 만듭니다)">
 							<div className="flex gap-1.5">
@@ -187,7 +193,7 @@ export function NewSessionDialog() {
 						)}
 						<div className="flex justify-end gap-2 pt-1">
 							<button type="button" onClick={close} className="h-9 rounded-lg px-4 text-[13px] text-muted hover:bg-sunken">취소</button>
-							<button type="button" disabled={creating || (!!task && !feedback.trim()) || !options?.available || options.kind !== kind} onClick={() => void create()} className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-50">{task ? '만들고 보내기' : '만들기'}</button>
+							<button type="button" disabled={creating || (!!followUp && !feedback.trim()) || !options?.available || options.kind !== kind} onClick={() => void create()} className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-50">{followUp ? '만들고 보내기' : '만들기'}</button>
 						</div>
 					</>
 				)}

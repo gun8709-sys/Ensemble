@@ -21,7 +21,7 @@ function urlTransform(url: string): string {
 	return /^(?:https?:\/\/|mailto:|#)/i.test(url) ? url : '';
 }
 
-const mediaComponents = (sessionId?: string): Components => ({
+const mediaComponents = (sessionId?: string, reportText?: string): Components => ({
 	a: ({ href, children }) => (
 		<a
 			href={href}
@@ -33,8 +33,8 @@ const mediaComponents = (sessionId?: string): Components => ({
 				const path = toLocalPath(href);
 				if (path) {
 					const src = localImageUrl(path);
-					if (isVideoPath(path)) openVideoViewer(path, sessionId);
-					else if (src && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path)) openImageViewer([{ src, path }], 0, sessionId);
+					if (isVideoPath(path)) openVideoViewer(path, sessionId, reportText);
+					else if (src && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path)) openImageViewer([{ src, path }], 0, sessionId, reportText);
 					else openLocalFile(path);
 				} else if (/^https?:/i.test(href)) {
 					void native?.openExternal(href);
@@ -52,13 +52,13 @@ const mediaComponents = (sessionId?: string): Components => ({
 			return <span className="text-faint">[이미지{alt ? `: ${alt}` : ''}]</span>;
 		}
 		// 누르면 그림 보기 창에서 크게(휠 확대·끌기). 로컬 그림이면 기본 앱으로 열기·폴더 보기도 된다.
-		return <ZoomableImage sessionId={sessionId} image={{ src: source, name: alt || undefined, path: toLocalPath(value) }} alt={alt ?? ''} />;
+		return <ZoomableImage reportText={reportText} sessionId={sessionId} image={{ src: source, name: alt || undefined, path: toLocalPath(value) }} alt={alt ?? ''} />;
 	},
 });
 
 /** 마크다운 본문. 같은 글이면 다시 그리지 않는다. */
-export const Markdown = memo(function Markdown({ text, sessionId, className = '' }: { text: string; sessionId?: string; className?: string }) {
-	const components = useMemo(() => mediaComponents(sessionId), [sessionId]);
+export const Markdown = memo(function Markdown({ text, sessionId, reportText, className = '' }: { text: string; sessionId?: string; reportText?: string; className?: string }) {
+	const components = useMemo(() => mediaComponents(sessionId, reportText), [sessionId, reportText]);
 	const source = useMemo(() => normalizeLocalLinks(text), [text]);
 	return (
 		<div className={`prose-chat selectable ${className}`}>

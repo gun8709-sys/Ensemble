@@ -1,7 +1,7 @@
 // 보고 흐름: 세션이 끝내고 남긴 보고, 멈춤, 질문, 관리창 지시, 앙상블이 한 일.
 
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertOctagon, ArrowUpRight, Bot, CheckCircle2, ChevronDown, FileText, Film, Image as ImageIcon, Inbox, MessageCircleQuestion, Megaphone, Music, Reply, Search, X } from 'lucide-react';
+import { AlertOctagon, ArrowUpRight, Bot, CheckCircle2, ChevronDown, FileText, Film, Image as ImageIcon, Inbox, MessageCircleQuestion, Megaphone, MessageSquareReply, Music, Reply, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport } from '@core/sessionHub';
 import { Tip } from '../components/Floating';
@@ -12,6 +12,8 @@ import { cx, formatAgo, formatClock, formatDuration } from '../lib/format';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
 import { type IViewerImage, openImageViewer } from '../components/ImageViewer';
 import { openVideoViewer } from '../components/VideoViewer';
+import { openNewSession } from './NewSession';
+import { useSession } from '../lib/hooks';
 import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
 
@@ -34,40 +36,46 @@ function imageFiles(files: ISessionReport['files']): IViewerImage[] {
 	});
 }
 
-function FileStrip({ report }: { report: ISessionReport }) {
+function FileStrip({ report, onFeedback }: { report: ISessionReport; onFeedback: (index: number) => void }) {
 	if (!report.files?.length) {
 		return null;
 	}
 	return (
 		<div className="mt-2 flex flex-wrap gap-1.5">
-			{report.files.map(file => {
+			{report.files.map((file, index) => {
 				const Icon = file.kind === 'image' ? ImageIcon : file.kind === 'video' ? Film : file.kind === 'audio' ? Music : FileText;
 				return (
-					<Tip key={file.path} label={`${file.path} (${file.kind === 'image' ? '눌러서 크게 보기' : '눌러서 열기'}, 우클릭은 폴더에서 보기)`}>
-						<button
-							type="button"
-							onClick={event => {
-								event.stopPropagation();
-								const images = imageFiles(report.files);
-								const at = images.findIndex(image => image.path === file.path);
-								if (at >= 0) {
-									openImageViewer(images, at, report.sessionId);
-								} else if (file.kind === 'video') {
-									openVideoViewer(file.path, report.sessionId);
-								} else {
-									openLocalFile(file.path);
-								}
-							}}
-							onContextMenu={event => { event.preventDefault(); native?.showItemInFolder(file.path); }}
-							className="group/file relative overflow-hidden rounded-lg border border-line bg-sunken"
-						>
-							{file.kind === 'image' && localImageUrl(file.path) ? (
-								<img src={localImageUrl(file.path)} alt={file.name} loading="lazy" className="h-16 w-24 object-cover transition-transform duration-200 group-hover/file:scale-105" />
-							) : (
-								<span className="flex h-8 items-center gap-1.5 px-2 text-[11.5px] text-muted"><Icon size={13} />{file.name}</span>
-							)}
-						</button>
-					</Tip>
+					<div key={file.path} className="flex max-w-full items-center gap-0.5">
+						<Tip label={`${file.path} (${file.kind === 'image' ? '눌러서 크게 보기' : '눌러서 열기'}, 우클릭은 폴더에서 보기)`}>
+							<button
+								type="button"
+								onClick={event => {
+									event.stopPropagation();
+									const images = imageFiles(report.files);
+									const at = images.findIndex(image => image.path === file.path);
+									if (at >= 0) {
+										openImageViewer(images, at, report.sessionId, report.kind === 'done' ? report.text : undefined);
+									} else if (file.kind === 'video') {
+										openVideoViewer(file.path, report.sessionId, report.kind === 'done' ? report.text : undefined);
+									} else {
+										openLocalFile(file.path);
+									}
+								}}
+								onContextMenu={event => { event.preventDefault(); native?.showItemInFolder(file.path); }}
+								className="group/file relative overflow-hidden rounded-lg border border-line bg-sunken"
+							>
+								{file.kind === 'image' && localImageUrl(file.path) ? (
+									<img src={localImageUrl(file.path)} alt={file.name} loading="lazy" className="h-16 w-24 object-cover transition-transform duration-200 group-hover/file:scale-105" />
+								) : (
+									<span className="flex h-8 items-center gap-1.5 px-2 text-[11.5px] text-muted"><Icon size={13} />{file.name}</span>
+								)}
+							</button>
+						</Tip>
+						{report.kind === 'done' && <Tip label={file.name + ' · 새 세션으로 피드백'}>
+							<button type="button" aria-label={file.name + ' · 새 세션으로 피드백'} className="shrink-0 rounded p-1 text-accent hover:bg-sunken"
+								onClick={() => onFeedback(index)}><MessageSquareReply size={15} /></button>
+						</Tip>}
+					</div>
 				);
 			})}
 		</div>
@@ -77,6 +85,18 @@ function FileStrip({ report }: { report: ISessionReport }) {
 export function ReportItem({ report, dense }: { report: ISessionReport; dense?: boolean }) {
 	const [open, setOpen] = useState(false);
 	const [body, setBody] = useState<string | undefined>();
+	const source = useSession(report.sessionId);
+	const feedback = async (index?: number) => {
+		const file = index === undefined ? undefined : report.files?.[index];
+		const full = report.long && body === undefined
+			? await attempt(hub.getReport(report.id), '보고 전문을 받지 못했습니다') : undefined;
+		const content = full?.body ?? body ?? report.text;
+		openNewSession(source?.groupId, {
+			cwd: source?.cwd, reportId: file ? report.id + ':' + index : report.id,
+			label: file?.name || (report.sessionName || '완료 보고서') + ' · ' + formatClock(report.ts),
+			body: file ? '피드백 대상 원본\n' + file.path + '\n\n' + content : [content, ...new Set(report.files?.map(file => file.path).filter(path => !content.includes(path)))].join('\n'),
+		});
+	};
 	const kind = KIND[report.kind] ?? KIND.system;
 	const Icon = kind.icon;
 	const toggle = async () => {
@@ -124,6 +144,10 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 						</button>
 					</Tip>
 				)}
+				{report.kind === 'done' && <Tip label="새 세션에서 보고서 피드백 시작">
+					<button type="button" aria-label="새 세션에서 보고서 피드백 시작" className="shrink-0 rounded p-1 text-accent hover:bg-sunken"
+						onClick={event => { event.stopPropagation(); void feedback(); }}><MessageSquareReply size={15} /></button>
+				</Tip>}
 				{report.sessionId && (
 					<Tip label="대화 열기">
 						<button type="button" onClick={event => { event.stopPropagation(); openChat(report.sessionId!); }} className={cx('text-faint transition-opacity hover:text-fg', foldable ? 'opacity-60 group-hover:opacity-100' : 'opacity-0 group-hover:opacity-100')} aria-label="대화 열기"><ArrowUpRight size={13} /></button>
@@ -136,14 +160,14 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 				onPointerDown={foldable && !open ? onPress : undefined}
 				onClick={foldable && !open ? onFoldClick : undefined}
 			>
-				<Markdown sessionId={report.sessionId} text={open && body !== undefined ? body : report.text} />
+				<Markdown reportText={report.kind === 'done' ? body ?? report.text : undefined} sessionId={report.sessionId} text={open && body !== undefined ? body : report.text} />
 			</div>
 			{foldable && (
 				<button type="button" onClick={() => void toggle()} className="mt-1 inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-faint hover:bg-sunken hover:text-fg">
 					<ChevronDown size={12} className={cx('transition-transform', open && 'rotate-180')} />{open ? '접기' : '전체 보기'}
 				</button>
 			)}
-			<FileStrip report={report} />
+			<FileStrip report={report} onFeedback={index => void feedback(index)} />
 		</motion.div>
 	);
 }
