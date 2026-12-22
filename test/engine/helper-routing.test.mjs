@@ -121,3 +121,61 @@ for (const [kind, target, model, expected, upper, lower, permission] of [
 		assert.deepEqual(await grant('절약 확인'), [lower, 'low', permission]);
 	});
 }
+
+test('다른 AI 도우미는 그 AI 의 새 세션 기본값을 쓰고 제한된 부모의 권한은 넓히지 않는다', async t => {
+	const { core, dir } = await setup(t);
+	await core.setSessionDefaults('claude', { model: 'opus', effort: 'medium', permissionMode: 'bypassPermissions' });
+	await core.setSessionDefaults('codex', { model: 'regular', effort: 'medium', permissionMode: 'auto-review' });
+	const grant = async (kind, permissionMode, extra = {}) => {
+		const parent = await core.createSession({ kind, cwd: dir, model: kind === 'codex' ? 'large' : 'fable', effort: 'high', permissionMode });
+		await core.sendMessage(parent.id, '검토', []);
+		await core.grantHelpers(core.runtimes.get(parent.id), { tasks: [{ ...task, kind: kind === 'codex' ? 'claude' : 'codex', ...extra }] });
+		const child = (await core.getSnapshot()).sessions.find(item => item.helperOf === parent.id);
+		return [child.model, child.effort, child.permissionMode];
+	};
+	assert.deepEqual(await grant('codex', 'auto-review'), ['opus', 'medium', 'bypassPermissions']);
+	assert.deepEqual(await grant('codex', 'auto-review', { model: 'fable', effort: 'high' }), ['opus', 'medium', 'bypassPermissions'], '기본값보다 높이지 않는다');
+	assert.deepEqual(await grant('codex', 'full-access', { model: 'haiku', effort: 'low' }), ['haiku', 'low', 'bypassPermissions'], '낮추는 요청은 받는다');
+	assert.deepEqual(await grant('codex', 'read-only'), ['opus', 'medium', 'plan']);
+	assert.deepEqual(await grant('codex', 'ask'), ['opus', 'medium', 'manual']);
+	assert.deepEqual(await grant('codex', 'workspace-write'), ['opus', 'medium', 'manual']);
+	assert.deepEqual(await grant('claude', 'bypassPermissions'), ['regular', 'medium', 'auto-review']);
+	assert.deepEqual(await grant('claude', 'manual'), ['regular', 'medium', 'read-only']);
+});
+
+test('다른 AI 도우미의 저장 권한은 자동 부모를 넓히거나 전체 권한 부모를 승인 대기로 좁히지 않는다', async t => {
+	const { core, dir } = await setup(t);
+	const grant = async (kind, permissionMode, saved) => {
+		const target = kind === 'codex' ? 'claude' : 'codex';
+		await core.setSessionDefaults(target, { model: target === 'claude' ? 'opus' : 'regular', effort: 'medium', permissionMode: saved });
+		const parent = await core.createSession({ kind, cwd: dir, model: kind === 'codex' ? 'large' : 'fable', effort: 'high', permissionMode });
+		await core.sendMessage(parent.id, '검토', []);
+		await core.grantHelpers(core.runtimes.get(parent.id), { tasks: [{ ...task, kind: target }] });
+		return (await core.getSnapshot()).sessions.find(item => item.helperOf === parent.id).permissionMode;
+	};
+	for (const [kind, mode, saved, expected] of [
+		['claude', 'auto', 'full-access', 'ask'],
+		['claude', 'auto', 'workspace-write', 'ask'],
+		['claude', 'auto', 'auto-review', 'auto-review'],
+		['claude', 'bypassPermissions', 'ask', 'full-access'],
+		['claude', 'acceptEdits', 'full-access', 'ask'],
+		['claude', 'plan', 'full-access', 'read-only'],
+		['codex', 'full-access', 'manual', 'bypassPermissions'],
+		['codex', 'full-access', 'auto', 'auto'],
+		['codex', 'auto-review', 'manual', 'manual'],
+	]) {
+		assert.equal(await grant(kind, mode, saved), expected, `${kind} ${mode}, 저장값 ${saved}`);
+	}
+});
+
+test('저장한 Claude 모델이 사라지면 같은 계열을 쓰고, 받지 않는 깊이는 무시한다', async t => {
+	const { core, dir } = await setup(t);
+	await core.getSnapshot();
+	core.sessionDefaults = { ...core.sessionDefaults, claude: { model: 'claude-opus-4-8', effort: 'medium', permissionMode: 'bypassPermissions' } };
+	const parent = await core.createSession({ kind: 'codex', cwd: dir, model: 'large', effort: 'high', permissionMode: 'auto-review' });
+	const choose = () => core.crossHelperChoice(core.runtimes.get(parent.id), 'claude', task, []);
+	assert.match(choose().model, /opus/);
+	core.effortOrder = () => ['high'];
+	core.claudeModels = { value: undefined };
+	assert.equal(choose().effort, 'high');
+});

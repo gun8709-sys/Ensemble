@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash, randomUUID } from 'crypto';
 import {
-	aliasFromText, allowedHelperChoice, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
+	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, planDispatch, withoutKindRequest,
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
@@ -4438,7 +4438,12 @@ export class SessionHubCore implements ISessionHubService {
 		throw new Error('배정 가능한 AI가 없습니다. 자동 배정 설정과 설치·로그인·남은 사용량을 확인하세요.');
 	}
 
+	/**
+	 * 다른 AI 도우미의 설정. 그 AI 의 새 세션 기본값을 쓰고, 일마다 고른 값은 기본값보다 낮출 때만 받는다.
+	 * 저장한 기본값이 없는 항목만 맡긴 세션에서 환산한다.
+	 */
 	private crossHelperChoice(requester: IRuntime, kind: SessionKind, task: IHelperTask, notes: string[]) {
+		const saved = this.sessionDefaults[kind];
 		const mine = this.effectiveChoice(requester);
 		const source = this.modelOrder(requester.record.kind);
 		const catalog = this.codexModels.value;
@@ -4449,7 +4454,11 @@ export class SessionHubCore implements ISessionHubService {
 		// 서로 다른 계정 목록의 상대 순위로 상한을 환산한다. 모르는 모델은 가장 낮은 등급으로 본다.
 		const index = mine.model ? source.indexOf(mine.model) : -1;
 		const rank = index < 0 || source.length < 2 ? 1 : index / (source.length - 1);
-		const ceiling = target[Math.ceil(rank * (target.length - 1))];
+		// 저장한 Claude 모델이 목록에서 사라졌으면 같은 계열을 쓴다. 환산값이 저장값보다 높아지지 않게 한다.
+		const preset = kind === SessionKind.Claude
+			? claudeModelId(this.claudeModels.value, saved?.model) ?? claudeModelId(this.claudeModels.value, claudeModelFamily(saved?.model))
+			: target.find(id => id === saved?.model);
+		const ceiling = preset ?? target[Math.ceil(rank * (target.length - 1))];
 		const wanted = kind === SessionKind.Claude ? claudeModelId(this.claudeModels.value, task.model)
 			: target.find(id => id.toLowerCase() === task.model?.toLowerCase());
 		const model = kind === SessionKind.Claude
@@ -4459,19 +4468,28 @@ export class SessionHubCore implements ISessionHubService {
 			: claudeModelEfforts(this.claudeModels.value)?.[model];
 		const levels = supported?.length ? supported : this.effortOrder(kind);
 		const order = [...EFFORT_ORDER].reverse();
-		const cap = mine.effort && order.includes(mine.effort) ? mine.effort : 'medium';
+		// 모델이 받는 깊이가 하나도 남지 않는 저장값은 무시한다.
+		const usable = (level: string | undefined) => !!level && levels.some(item => allowedHelperChoice(item, level, order));
+		const cap = usable(saved?.effort) ? saved!.effort! : mine.effort && order.includes(mine.effort) ? mine.effort : 'medium';
 		const requested = allowedHelperChoice(task.effort, cap, order) ?? cap;
 		// Claude 의 빈 목록은 모름이 아니라 깊이를 받지 않는 모델이다. 깊이 없이 맡긴다.
 		const noEffort = kind === SessionKind.Claude && supported?.length === 0;
 		const effort = noEffort ? undefined : order.find(level => levels.includes(level) && allowedHelperChoice(level, requested, order));
-		if (!effort && !noEffort) { throw new Error('부모 세션의 생각 깊이 이하로 실행할 수 있는 모델 설정이 없습니다.'); }
+		if (!effort && !noEffort) { throw new Error('새 세션 기본값이나 부모 세션의 생각 깊이 이하로 실행할 수 있는 모델 설정이 없습니다.'); }
 		if ((task.model && (!wanted || model !== wanted)) || (task.effort && effort !== task.effort)) {
-			notes.push(`"${task.title}"의 요청 설정을 ${KIND_LABELS[kind]} 지원 범위와 부모 세션 상한에 맞췄습니다.`);
+			notes.push(`"${task.title}"의 요청 설정을 ${KIND_LABELS[kind]} 지원 범위와 새 세션 기본값(없으면 부모 세션) 상한에 맞췄습니다.`);
 		}
 		const mode = requester.record.permissionMode;
-		const permissionMode = kind === SessionKind.Claude
+		const converted = kind === SessionKind.Claude
 			? mode === 'read-only' ? 'plan' : mode === 'full-access' ? 'bypassPermissions' : 'manual'
 			: mode === 'plan' || mode === 'manual' ? 'read-only' : mode === 'bypassPermissions' ? 'full-access' : 'ask';
+		const permissions = kind === SessionKind.Claude ? CLAUDE_PERMISSIONS : CODEX_PERMISSIONS;
+		const preferred = permissions.find(choice => choice.id === saved?.permissionMode)?.id;
+		// 설정 화면은 모델만 바꿔도 실행 전 확인을 함께 저장한다. 전체 권한 세션의 도우미가 그 값 때문에 승인 대기로 멈추지 않게 한다.
+		// Claude '자동' 은 같은 등급인 '자동 검토' 까지만 받고, 나머지 제한된 세션은 환산값을 지켜 권한을 넓히지 않는다.
+		const accepts = mode === 'full-access' || mode === 'bypassPermissions' ? preferred !== 'manual' && preferred !== 'ask'
+			: mode === 'auto-review' || (mode === 'auto' && preferred === 'auto-review');
+		const permissionMode = accepts && preferred ? preferred : converted;
 		return { model, effort, permissionMode };
 	}
 
@@ -4485,7 +4503,7 @@ export class SessionHubCore implements ISessionHubService {
 		return [
 			`도우미 수는 정해져 있지 않습니다. 서로 기다리지 않고 따로 끝낼 수 있는 조각으로, 전체가 가장 빨리 끝나는 수만큼 나눠 요청하세요 (한 번에 ${MAX_HELPERS_PER_REQUEST}개까지). 너무 잘게 나누면 맡기고 합치는 품이 더 듭니다.`,
 			`앙상블은 떠 있는 모든 에이전트가 함께 지금 PC 에서 쓸 수 있는 CPU·메모리(다른 프로그램이 쓰고 남은 것)의 ${Math.round(RESOURCE_CEILING * 100)}% 까지 쓰도록, 지금 잰 자원 상태로 그 안에서 바로 띄우고 나머지는 자원이 나는 대로 차례로 띄웁니다.`,
-			'도우미는 배정마다 같은 폴더에서 빈 대화로 시작합니다. 다른 AI에는 해당 AI의 권한 체계를 적용합니다. 결과와 기록을 본 세션에 넘기면 늘 깨어 있음 설정과 관계없이 닫힙니다.',
+			'도우미는 배정마다 같은 폴더에서 빈 대화로 시작합니다. 다른 AI의 도우미는 그 AI의 새 세션 기본값(모델·생각 깊이·권한)을 쓰고, 저장한 기본값이 없는 항목은 이 세션 설정에서 환산합니다. 이 세션의 권한이 제한돼 있으면(읽기 전용·계획·실행 전 확인·편집만 허용 등) 도우미 권한도 제한합니다. 결과와 기록을 본 세션에 넘기면 늘 깨어 있음 설정과 관계없이 닫힙니다.',
 			'일마다 kind로 claude 또는 codex를 지정할 수 있습니다. 자동 배정에서 제외되거나 사용할 수 없는 AI는 피합니다. 생략하면 사용량 설정을 따르고 우선순위가 같으면 이 세션의 AI를 씁니다.',
 			`같은 AI에서는 일마다 model·effort 로 도우미의 모델·생각 깊이를 일에 맞게 고를 수 있습니다 (생략하면 이 세션과 같음). 이 세션(${mine.model ?? '기본 모델'} · 생각 ${mine.effort ?? '기본'})보다 높게 고르면 이 세션과 같게 맞춥니다.`,
 			models.length ? `이 AI의 모델은 높은 것부터 ${models.join(', ')}, 생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.` : `생각 깊이는 높은 것부터 ${efforts.join(', ')} 입니다.`,
