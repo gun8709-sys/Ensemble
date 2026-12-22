@@ -849,6 +849,7 @@ describe('휴대폰에서 세션 다루기', () => {
 
 	test('검토 피드백은 담당 세션에만 원문과 일감 번호, 표시한 화면을 전달한다', async t => {
 		const issueKey = 'MOB-171';
+		const other = await hub.core.createSession({ kind: 'codex', issueKey });
 		const owner = await hub.core.createSession({ kind: 'codex', issueKey });
 		await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '피드백 시험', status: 'doing', sessionId: owner.id, sessionName: owner.name });
 		const send = t.mock.method(hub.core, 'sendBetweenSessions', async () => {});
@@ -856,7 +857,13 @@ describe('휴대폰에서 세션 다루기', () => {
 		const feedback = (patch = {}, path = '/api/review-feedback') =>
 			api(mobile, phone.token, path, { issueKey, previous: 'review', sessionId: owner.id, message, ...patch });
 		assert.equal((await feedback({ previous: 'doing' })).status, 400);
+		const reviewing = async () => (await api(mobile, phone.token, '/api/overview')).json.sessions.find(s => s.id === owner.id).reviewing;
+		assert.equal(await reviewing(), false);
 		await hub.core.setTaskStatus(issueKey, 'review');
+		assert.equal(await reviewing(), true);
+		const locked = (await api(mobile, phone.token, '/api/overview')).json.sessions.find(s => s.id === other.id);
+		assert.equal(locked.reviewing, false);
+		assert.equal(locked.reviewLocked, true);
 		assert.equal((await feedback({}, '/api/board/feedback')).status, 400);
 		assert.equal((await feedback({ sessionId: 'missing' })).status, 409);
 		assert.equal((await feedback({ previous: 'doing' })).status, 409);

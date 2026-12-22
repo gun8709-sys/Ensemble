@@ -2871,7 +2871,11 @@
 		input.rows = 1;
 		input.placeholder = '메시지';
 		input.setAttribute('aria-label', '메시지');
-		input.value = state.drafts.get(state.sessionId) || '';
+		const sessionId = state.sessionId;
+		const draftKey = sessionId;
+		input.value = state.drafts.get(sessionId) || '';
+		let reviewKey;
+		const label = el('div', 'bar-sub');
 		// 단추 하나: 쓴 글이 있으면 보내기(↑), 비어 있고 작업 중이면 멈추기(■).
 		const send = button('send-button', '', () => {
 			if (send.dataset.mode === 'stop') {
@@ -2882,18 +2886,30 @@
 			}
 		});
 		const refresh = () => {
-			const session = sessionOf(state.sessionId);
+			const session = sessionOf(sessionId);
+			if (sessionId !== state.sessionId) return;
 			const busy = !!session && session.state === 'busy';
-			const hasContent = !!input.value.trim() || state.attachments.length > 0;
-			const mode = busy && !hasContent ? 'stop' : 'send';
+			reviewKey = session?.reviewing ? session.issueKey : undefined;
+			const locked = !!session?.reviewLocked;
+			previews.hidden = locked;
+			input.hidden = attach.hidden = locked;
+			line.style.display = locked && !busy ? 'none' : '';
+			input.readOnly = state.sending;
+			attach.disabled = state.sending;
+			input.placeholder = reviewKey ? '수정할 내용 입력' : '메시지';
+			input.setAttribute('aria-label', reviewKey ? '검토 피드백' : '메시지');
+			label.hidden = !reviewKey && !locked;
+			label.textContent = locked ? '담당 세션에서 피드백을 보낼 수 있습니다' : reviewKey ? reviewKey + ' · 검토 피드백 · 보내면 진행으로 전환' : '';
+			const hasContent = !!input.value.trim() || (!reviewKey && state.attachments.length > 0);
+			const mode = busy && (locked || !hasContent) ? 'stop' : 'send';
 			if (send.dataset.mode !== mode) {
 				send.dataset.mode = mode;
 				send.textContent = '';
 				send.appendChild(svgIcon(mode));
 			}
 			send.setAttribute('aria-busy', String(state.sending));
-			tip(send, state.sending ? '보내는 중' : mode === 'stop' ? '멈추기' : busy ? '보내기 · 지금 단계가 끝나면 읽습니다' : '보내기');
-			send.disabled = state.sending || (mode === 'send' && !hasContent);
+			tip(send, state.sending ? '보내는 중' : mode === 'stop' ? '멈추기' : reviewKey ? '피드백 보내기' : busy ? '보내기 · 지금 단계가 끝나면 읽습니다' : '보내기');
+			send.disabled = state.sending || (mode === 'send' && (locked || !hasContent || (!!reviewKey && busy)));
 		};
 
 		const grow = () => resizeComposerInput(input, 160);
@@ -2903,18 +2919,23 @@
 		};
 		const submit = async () => {
 			const text = input.value.trim();
-			if (state.sending || (!text && !state.attachments.length)) {
+			if (send.disabled || state.sending || (!text && !state.attachments.length)) {
 				return;
 			}
 			state.sending = true;
 			refresh();
-			const sessionId = state.sessionId;
+			const sentText = input.value;
 			try {
 				const attachments = attachmentPayload(state.attachments);
-				await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
-				input.value = '';
-				state.drafts.delete(sessionId);
+				if (reviewKey) {
+					await api('/api/review-feedback', { issueKey: reviewKey, previous: 'review', sessionId, message: text, attachments }, uploadTimeout(attachments));
+				} else {
+					await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
+				}
+				if (state.drafts.get(draftKey) === sentText) state.drafts.delete(draftKey);
 				saveDrafts(true);
+				if (composer?.input !== input || input.value !== sentText) return;
+				input.value = '';
 				state.attachments = [];
 				showPreviews();
 				grow();
@@ -2926,11 +2947,11 @@
 				toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '보내지 못했습니다.'));
 			} finally {
 				state.sending = false;
-				refresh();
+				composer?.refresh();
 			}
 		};
 		input.addEventListener('input', () => {
-			state.drafts.set(state.sessionId, input.value);
+			state.drafts.set(draftKey, input.value);
 			saveDrafts();
 			grow();
 			refresh();
@@ -2945,6 +2966,7 @@
 			baseRefresh();
 			drawSettings(settings);
 		};
+		box.appendChild(label);
 		box.appendChild(previews);
 		box.appendChild(line);
 		box.appendChild(settings);

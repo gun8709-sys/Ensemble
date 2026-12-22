@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { IProviderOptions, ISessionHubSession, IToolEntry, SessionEntry } from '@core/sessionHub';
+import { taskWorkSession } from '@core/taskFlow';
 import { Menu } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
@@ -265,8 +266,9 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 
 // ---- 입력 ----
 
-function Composer({ session, options }: { session: ISessionHubSession; options: IProviderOptions | undefined }) {
-	const [text, setText, clear] = useDraft(`chat:${session.id}`);
+function Composer({ session, options, reviewKey, locked }: { reviewKey?: string; locked: boolean; session: ISessionHubSession; options: IProviderOptions | undefined }) {
+	const [text, setText, clear] = useDraft('chat:' + session.id);
+	const [sending, setSending] = useState(false);
 	const { attachments, setAttachments, remove: removeAttachment, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments();
 	const [slashIndex, setSlashIndex] = useState(0);
 	const input = useRef<HTMLTextAreaElement>(null);
@@ -279,38 +281,39 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 		input.current?.focus();
 	}, [session.id]);
 
-	const slash = text.startsWith('/') && !text.includes(' ') && !text.includes('\n')
+	const slash = !reviewKey && text.startsWith('/') && !text.includes(' ') && !text.includes('\n')
 		? (options?.slashCommands ?? []).filter(command => `/${command}`.startsWith(text)).slice(0, 8)
 		: [];
 
 	const preferQuick = useQuickReplyDefault();
-	const canAsk = busy && attachments.length === 0;
+	const canAsk = !reviewKey && busy && attachments.length === 0;
 	const quick = canAsk && preferQuick;
 	const send = async (now = quick) => {
 		const value = text.trim();
 		if (!value && !attachments.length) {
 			return;
 		}
-		const files = attachments;
-		input.current?.focus();
-		clear();
-		setAttachments([]);
+		if (locked || sending || (reviewKey && (!value || busy))) return;
 		if (now && canAsk) {
-			await attempt(hub.askNow(session.id, value), '묻지 못했습니다');
-		} else {
-			await attempt(hub.sendMessage(session.id, value, files), '보내지 못했습니다');
+			// 빠른 답 생성 중에도 다음 글을 쓸 수 있게 하고 새 초안은 덮어쓰지 않는다.
+			clear();
+			input.current?.focus();
+			const ok = await attempt(hub.askNow(session.id, value).then(() => true), '묻지 못했습니다');
+			if (!ok && input.current?.value === '') setText(text);
+			return;
 		}
+		setSending(true);
+		const request = reviewKey ? hub.sendBetweenSessions(undefined, session.id, value, reviewKey, attachments)
+			: hub.sendMessage(session.id, value, attachments);
+		const ok = await attempt(request.then(() => true), reviewKey ? '피드백을 보내지 못했습니다' : '보내지 못했습니다');
+		if (ok) {
+			clear();
+			setAttachments([]);
+		}
+		setSending(false);
 	};
 
-	const reviewing = useStore(state => state.tasks.some(task => task.issueKey === session.issueKey && task.status === 'review'));
-	if (reviewing) {
-		return <div className="flex items-center justify-center gap-3 p-4 text-[13px] text-muted">
-			검토 중에는 질문에 답하거나 일감 상세와 보고서 이미지·영상에서 피드백을 보낼 수 있습니다.
-			<button className="text-accent" onClick={() => navigate({ name: 'tasks', issueKey: session.issueKey })}>일감 상세 열기</button>
-			{busy && <IconButton icon={Square} label="멈추기" tone="danger" onClick={() => void attempt(hub.interrupt(session.id))} />}
-		</div>;
-	}
-	const empty = !text.trim() && !attachments.length;
+	const empty = !text.trim() && (!!reviewKey || !attachments.length);
 	return (
 		<div className="shrink-0 px-6 pb-4 @max-[36rem]/panel:px-3">
 			<div className="relative mx-auto max-w-3xl">
@@ -328,16 +331,21 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 						<TriangleAlert size={14} /> {provider.label} {provider.installed ? '로그인이 필요합니다' : '이(가) 설치되어 있지 않습니다'}. 눌러서 안내 보기
 					</button>
 				)}
-				<div {...dropProps} className={cx('grad-focus glass rounded-2xl border bg-panel shadow-lg shadow-black/[0.03]', dragging ? 'border-accent' : 'border-line')}>
-					<AttachmentStrip sessionId={session.id} attachments={attachments} onRemove={removeAttachment} />
+				{reviewKey && <div className="mb-2 flex items-center justify-between gap-2 px-2 text-xs text-muted">
+					<span className="font-medium text-accent">{reviewKey} · {locked ? '담당 세션에서 피드백을 보낼 수 있습니다' : '검토 피드백'}</span>
+					<button onClick={() => navigate({ name: 'tasks', issueKey: reviewKey })}>일감 상세 열기</button>
+					{locked && busy && <IconButton icon={Square} label="멈추기" tone="danger" onClick={() => void attempt(hub.interrupt(session.id))} />}
+				</div>}
+				<fieldset hidden={locked} disabled={locked} {...(sending ? {} : dropProps)} className={cx('min-w-0 grad-focus glass rounded-2xl border bg-panel shadow-lg shadow-black/[0.03]', dragging ? 'border-accent' : 'border-line')}>
+					<AttachmentStrip sessionId={session.id} attachments={attachments} onRemove={index => { if (!sending) removeAttachment(index); }} />
 					<div className="flex items-end gap-1.5 p-2">
-						<AttachButton onPick={pickAttachments} />
-						<textarea
+						<AttachButton onPick={() => { if (!sending) pickAttachments(); }} />
+						<textarea readOnly={sending}
 							ref={input}
 							rows={1}
 							value={text}
 							onChange={event => { setText(event.target.value); setSlashIndex(0); }}
-							onPaste={onPaste}
+							onPaste={sending ? undefined : onPaste}
 							onKeyDown={event => {
 								if (slash.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
 									event.preventDefault();
@@ -354,8 +362,8 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 									void send();
 								}
 							}}
-							placeholder={quick ? '바로 답 받기 · 하던 일은 계속합니다' : busy ? '일하는 중 · 보내면 하던 일 뒤에 읽습니다' : `${session.name}에게 메시지`}
-							aria-label="메시지 입력 · Enter로 전송, Shift+Enter로 줄바꿈"
+							placeholder={reviewKey ? (busy ? '현재 작업이 끝나면 피드백 전송 가능' : '수정할 내용 입력 · 보내면 진행으로 전환') : quick ? '바로 답 받기 · 하던 일은 계속합니다' : busy ? '일하는 중 · 보내면 하던 일 뒤에 읽습니다' : `${session.name}에게 메시지`}
+							aria-label={(reviewKey ? '검토 피드백' : '메시지') + ' 입력 · Enter로 전송, Shift+Enter로 줄바꿈'}
 							className="selectable field-sizing-content max-h-64 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13.5px] outline-none placeholder:text-faint"
 						/>
 						{canAsk && !empty && <IconButton icon={quick ? Send : Zap} label={quick ? queueLabel : quickLabel} onClick={() => void send(!quick)} />}
@@ -366,12 +374,12 @@ function Composer({ session, options }: { session: ISessionHubSession; options: 
 								</motion.span>
 							) : (
 								<motion.span key="send" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={{ duration: 0.14 }}>
-									<IconButton icon={quick ? Zap : Send} label={quick ? quickLabel : busy ? queueLabel : '보내기'} tone="accent" size="md" disabled={empty} onClick={() => void send()} />
+									<IconButton icon={quick ? Zap : Send} label={reviewKey ? '피드백 보내기' : quick ? quickLabel : busy ? queueLabel : '보내기'} tone="accent" size="md" disabled={empty || sending || (!!reviewKey && busy)} onClick={() => void send()} />
 								</motion.span>
 							)}
 						</AnimatePresence>
 					</div>
-				</div>
+				</fieldset>
 				<ComposerSettings session={session} options={options} />
 			</div>
 		</div>
@@ -431,6 +439,9 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 const PAGE = 160;
 
 function ChatPanel({ session }: { session: ISessionHubSession }) {
+	const review = useStore(state => state.tasks.find(task => task.issueKey === session.issueKey && task.status === 'review'));
+	const locked = useStore(state => !!review && (!!session.reviewer || !!session.helperOf || session.origin === 'helper' ||
+		taskWorkSession(review.sessionIds, review.issueKey, new Map((state.snapshot?.sessions ?? []).map(s => [s.id, s])))?.id !== session.id));
 	const history = useStore(state => state.histories[session.id]);
 	const [options, setOptions] = useState<IProviderOptions | undefined>();
 	const [limit, setLimit] = useState(PAGE);
@@ -537,7 +548,7 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 						}} />
 				</div>
 			)}
-			<Composer session={session} options={options} />
+			<Composer key={session.id} reviewKey={review?.issueKey} locked={locked} session={session} options={options} />
 		</div>
 	);
 }

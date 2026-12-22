@@ -430,7 +430,7 @@ export class MobileConnectCore implements IMobileConnectService {
 	 * 1 부터 세면 다시 뜬 엔진이 휴대폰이 들고 있던 번호와 우연히 같아져, 휴대폰이 바뀐 것을 모르고 기다리기만 한다.
 	 */
 	private gen = this.started;
-	private closedTimes?: { assignments: string; values: Promise<Map<string, number>> };
+	private closedTimes?: { assignments: string; values: Promise<{ times: Map<string, number>; reviews: Map<string, readonly string[]> }> };
 	/** APK 정보는 파일이 바뀔 때만 다시 읽는다(SHA-256 계산). */
 	private appCache: { readonly key: string; readonly info: IMobileAppInfo | undefined } | undefined;
 	private readonly revisions = new Map<string, number>();
@@ -1247,9 +1247,9 @@ export class MobileConnectCore implements IMobileConnectService {
 	}
 
 	/** 휴대폰에 보낼 세션 요약. 작업 폴더 같은 PC 경로는 보내지 않는다. */
-	private mobileSession(session: ISessionHubSession, names: ReadonlyMap<string, string>, lastClosedAt?: number): object {
+	private mobileSession(session: ISessionHubSession, names: ReadonlyMap<string, string>, lastClosedAt?: number, reviewing?: boolean, reviewLocked?: boolean): object {
 		return {
-			lastClosedAt,
+			lastClosedAt, reviewing, reviewLocked,
 			id: session.id, kind: session.kind, name: session.name, groupId: session.groupId, order: session.order, state: session.state, createdAt: session.createdAt,
 			pendingQuestions: session.pendingQuestions, lastActivity: session.lastActivity, lastActivityAt: session.lastActivityAt,
 			issueKey: session.issueKey, errorMessage: session.errorMessage, turnStartedAt: session.turnStartedAt,
@@ -1272,19 +1272,21 @@ export class MobileConnectCore implements IMobileConnectService {
 	}
 
 	/** 일감이나 배정이 바뀌었을 때만 참여한 모든 일감의 종료 시각을 다시 모은다. */
-	private boardClosedTimes(sessions: readonly ISessionHubSession[]): Promise<Map<string, number>> {
+	private boardClosedTimes(sessions: readonly ISessionHubSession[]) {
 		const assignments = JSON.stringify(sessions.map(s => [s.id, s.issueKey]));
 		if (this.closedTimes?.assignments === assignments) return this.closedTimes.values;
 		const values = this.options.hub.getTasks().then(tasks => {
 			const times = new Map<string, number>();
+			const reviews = new Map<string, readonly string[]>();
 			for (const task of tasks) {
+				if (task.status === 'review') reviews.set(task.issueKey, task.sessionIds);
 				if (task.closedAt === undefined) continue;
 				for (const id of task.sessionIds) times.set(id, Math.max(times.get(id) ?? 0, task.closedAt));
 			}
-			return times;
+			return { times, reviews };
 		}).catch(() => {
 			if (this.closedTimes?.values === values) this.closedTimes = undefined;
-			return new Map<string, number>();
+			return { times: new Map<string, number>(), reviews: new Map<string, readonly string[]>() };
 		});
 		this.closedTimes = { assignments, values };
 		return values;
@@ -1298,6 +1300,8 @@ export class MobileConnectCore implements IMobileConnectService {
 		const [snapshot, questions, reports] = await Promise.all([hub.getSnapshot(), hub.getPendingQuestions(), hub.getReports(OVERVIEW_REPORTS)]);
 		const sessions = snapshot.sessions.filter(session => !session.hidden);
 		const closed = await this.boardClosedTimes(sessions);
+		const byId = new Map(sessions.map(s => [s.id, s]));
+		const owners = new Map([...closed.reviews].map(([key, ids]) => [key, taskWorkSession(ids, key, byId)?.id]));
 		const names = new Map(snapshot.sessions.map(session => [session.id, session.name]));
 		return {
 			computer: this.options.computerName,
@@ -1316,7 +1320,12 @@ export class MobileConnectCore implements IMobileConnectService {
 			live: snapshot.liveProcesses,
 			maxLive: snapshot.maxLiveProcesses,
 			bus: { running: snapshot.bus.running, error: !!snapshot.bus.error },
-			sessions: sessions.map(session => this.mobileSession(session, names, closed.get(session.id))),
+			sessions: sessions.map(session => {
+				const key = session.issueKey;
+				const review = !!key && owners.has(key);
+				const allowed = review && owners.get(key) === session.id && !session.reviewer && !session.helperOf && session.origin !== 'helper';
+				return this.mobileSession(session, names, closed.times.get(session.id), allowed, review && !allowed);
+			}),
 			external: snapshot.bus.externalSessions.map(session => ({
 				id: session.id, name: session.name, kind: session.kind, state: session.state, work: session.work ? { task: session.work.task, steps: session.work.steps, at: session.work.at } : undefined,
 			})),
