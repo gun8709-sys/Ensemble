@@ -1476,7 +1476,8 @@
 			toast('"' + session.name + '" 세션을 ' + (answer.checked ? '대화 기록까지 ' : '') + '지웠습니다.');
 			await loadSnapshot().catch(() => undefined);
 			const target = backTarget(state.home || '#/');
-			trail = trail.filter(item => item !== '#/s/' + sessionId);
+			goneScreens.add('#/s/' + sessionId);
+			trail = trail.filter(item => !goneScreens.has(item));
 			location.replace(target);
 		} catch (error) {
 			toast(error instanceof NetworkError ? 'PC에 닿지 않아 지우지 못했습니다.' : (error.message || '지우지 못했습니다.'));
@@ -7295,6 +7296,7 @@
 				state.newDraft = { name: '', message: '', kind: '' };
 				saveDrafts(true);
 				await loadSnapshot().catch(() => undefined);
+				leaveNew();
 				location.replace('#/s/' + result.id);
 			} catch (error) {
 				toast(error.message || '세션을 만들지 못했습니다.');
@@ -9255,6 +9257,8 @@
 	const TRAIL_ROOTS = ['#/', '#/sessions', '#/tasks', '#/reports'];
 	let trail = [];
 	let trailAt = null;
+	/** 지운 세션의 화면. 되살린 길에서도 뺀다. */
+	const goneScreens = new Set();
 	try {
 		const saved = JSON.parse(sessionStorage.getItem(TRAIL_KEY) || 'null');
 		if (saved && Array.isArray(saved.trail) && typeof saved.at === 'string') {
@@ -9266,7 +9270,11 @@
 	function followTrail(hash) {
 		if (hash !== trailAt) {
 			const seen = trail.indexOf(hash);
-			if (TRAIL_ROOTS.includes(hash)) {
+			const kept = history.state && history.state.ensembleTrail;
+			if (Array.isArray(kept)) {
+				// 휴대폰의 뒤로 가기로 돌아온 화면: 탭을 눌러 비웠더라도 그 화면에 처음 왔을 때의 길을 되살린다.
+				trail = kept.filter(item => !goneScreens.has(item));
+			} else if (TRAIL_ROOTS.includes(hash)) {
 				trail = [];
 			} else if (seen >= 0) {
 				trail = trail.slice(0, seen);
@@ -9275,12 +9283,20 @@
 				trail = trail.concat(trailAt).slice(-50);
 			}
 			// 브라우저 기록의 바로 앞이 어느 화면인지 적어 두면 뒤로 단추와 휴대폰의 뒤로 가기가 같은 기록을 쓴다.
-			if (!history.state && trailAt) {
-				history.replaceState({ ensembleFrom: trailAt }, '');
+			if (!history.state) {
+				history.replaceState({ ensembleFrom: trailAt, ensembleTrail: trail }, '');
 			}
 			trailAt = hash;
 		}
 		try { sessionStorage.setItem(TRAIL_KEY, JSON.stringify({ trail, at: trailAt })); } catch { /* 이번 실행에만 기억 */ }
+	}
+
+	/** 새 세션 화면 자리를 만든 대화로 바꾸기(location.replace) 직전에 부른다. 대화의 바로 앞은 새 세션을 열기 전 화면이다. */
+	function leaveNew() {
+		if (trailAt === '#/new') {
+			trailAt = trail[trail.length - 1] || null;
+			trail = trail.slice(0, -1);
+		}
 	}
 
 	function backTarget(fallback) {

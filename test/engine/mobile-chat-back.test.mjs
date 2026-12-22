@@ -19,8 +19,8 @@ function open(store = {}) {
 		back() { app.followTrail(entries[--at].hash); },
 	};
 	const sessionStorage = { getItem: key => store[key] ?? null, setItem: (key, value) => { store[key] = value; } };
-	const app = new Function('location', 'history', 'sessionStorage', code + '\nreturn { followTrail, goBack, backTarget };')(location, history, sessionStorage);
-	return { store, app, depth: () => at, go(...hashes) { for (const hash of hashes) location.hash = hash; return this; }, back(fallback = '#/') { app.goBack(fallback); return location.hash; }, system() { history.back(); return location.hash; } };
+	const app = new Function('location', 'history', 'sessionStorage', code + '\nreturn { followTrail, goBack, backTarget, leaveNew };')(location, history, sessionStorage);
+	return { store, app, replace(hash) { app.leaveNew(); entries[at] = { hash, state: null }; app.followTrail(hash); return this; }, depth: () => at, go(...hashes) { for (const hash of hashes) location.hash = hash; return this; }, back(fallback = '#/') { app.goBack(fallback); return location.hash; }, system() { history.back(); return location.hash; } };
 }
 
 test('일감 상세에서 연 대화는 그 일감 상세로, 다음은 보드로 돌아간다', () => {
@@ -53,4 +53,17 @@ test('새 세션 화면은 건너뛰고, 화면을 새로 읽어도 온 곳을 �
 
 test('지나온 화면이 없으면 그 화면의 목록으로 간다', () => {
 	assert.equal(open().app.backTarget('#/tasks'), '#/tasks');
+});
+
+test('탭으로 옮겼다가 휴대폰의 뒤로 가기로 돌아와도 온 길이 남는다', () => {
+	const t = open().go('#/tasks', '#/t/AI-1', '#/s/a', '#/sessions');
+	assert.equal(t.system(), '#/s/a');
+	assert.equal(t.back(), '#/t/AI-1');
+	assert.equal(t.back(), '#/tasks');
+});
+
+test('새로 만든 대화에서 돌아온 뒤 휴대폰의 뒤로 가기가 그 대화로 되튀지 않는다', () => {
+	const t = open().go('#/tasks', '#/t/AI-1', '#/new').replace('#/s/new1');
+	assert.equal(t.back(), '#/t/AI-1');
+	assert.equal(t.system(), '#/tasks');
 });
