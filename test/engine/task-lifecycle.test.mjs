@@ -690,6 +690,46 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
+	test('도우미의 커밋과 늦게 온 검토 기록은 부모 일감을 잠그지 않는다', async () => {
+		const hub = await openHub();
+		try {
+			const { core } = hub;
+			const key = 'AI-215';
+			const append = (kind, sessionId, extra) => core.recordTaskEvent({ issueKey: key, kind, sessionId, summary: kind, ...extra });
+			await append('born', 'parent', { status: 'doing' });
+			await append('fork', 'parent', { toSessionId: 'helper' });
+			const commit = await append('commit', 'helper', { status: 'review', cl: 'abc' });
+			assert.equal(commit.status, undefined);
+			for (const [helperOf, status] of [['parent', 'review'], ['', 'done']]) {
+				await promisify(execFile)(process.execPath, [
+					join(repoRoot, 'scripts', 'task-event.mjs'), '--issue', key, '--kind', 'commit', '--summary', '부분 수정', '--status', status,
+				], { env: { ...process.env, ENSEMBLE_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: 'helper', ENSEMBLE_HELPER_OF: helperOf } });
+				core.journal.syncFromDisk();
+				assert.equal(core.journal.statusOf(key), 'doing');
+			}
+			await append('join', 'parent', { fromSessionId: 'helper' });
+			await append('status', 'helper', { status: 'done' });
+			await append('commit', 'late', { status: 'review' });
+			await append('fork', 'parent', { toSessionId: 'late' });
+			assert.equal((await core.getTasks()).find(t => t.issueKey === key).status, 'doing');
+			const commits = (await core.getTaskEvents(key)).filter(e => e.kind === 'commit');
+			assert.equal(commits.length, 4);
+			assert.ok(commits.every(e => !e.status));
+			assert.equal(commits[0].cl, 'abc');
+			await append('status', 'parent', { status: 'review' });
+			assert.equal(core.journal.statusOf(key), 'review');
+			await append('feedback', 'parent', { actor: 'user', status: 'doing', toSessionId: 'parent' });
+			await append('commit', 'helper', { status: 'review' });
+			assert.equal(core.journal.fixingFeedback(key, 'parent'), true);
+			// 분담받은 세션이 이후 담당자가 되면 엔진이 확정한 검토를 유지한다.
+			await append('status', 'helper', { status: 'review', actor: 'system' });
+			assert.equal(core.journal.statusOf(key), 'review');
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
 	test('작업 기록 스크립트는 일하는 중에 생긴 일감을 세션 ID 로 찾는다', async () => {
 		const hub = await openHub();
 		try {

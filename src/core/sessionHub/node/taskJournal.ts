@@ -133,6 +133,19 @@ interface ITaskOverrides {
 
 const VALID_STATUS = new Set<TaskStatus>(['unknown', 'todo', 'doing', 'review', 'done']);
 
+// 도우미가 기록한 작업은 남기되, 그 작업의 검토 요청을 부모 일감의 검토로 해석하지 않는다.
+// 이미 완료한 예전 일감(done)과 사용자가 직접 바꾼 상태는 보존한다.
+function helperKey(event: ITaskEvent): string | undefined {
+	const id = event.kind === 'fork' ? event.toSessionId : event.kind === 'join' ? event.fromSessionId : undefined;
+	return id ? event.issueKey + ':' + id : undefined;
+}
+
+function taskEvent(event: ITaskEvent, helpers: Set<string>): ITaskEvent {
+	return event.status === 'review' && event.actor !== 'user' && event.actor !== 'system'
+		&& event.sessionId && helpers.has(event.issueKey + ':' + event.sessionId)
+		? { ...event, status: undefined } : event;
+}
+
 /** 사건이 마지막으로 남긴 상태와 그 시각. 화면에서 바꾼 상태가 더 새것이면 그것을 쓴다. */
 function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides | undefined): TaskStatus {
 	let status: TaskStatus = 'unknown';
@@ -164,6 +177,7 @@ export class TaskJournal {
 	private overrides: Record<string, ITaskOverrides> | undefined;
 	private loadedSize = -1;
 	private legacyBytes = 0;
+	private readonly helpers = new Set<string>();
 	private watcher: fs.FSWatcher | undefined;
 	private readonly changeScheduler = this.teardown.hold(new DelayedTask(() => this.onFileChanged(), 250));
 	/** 일감 키 → 상태. 기록이 바뀌면 다시 셈한다. */
@@ -244,7 +258,13 @@ export class TaskJournal {
 			this.loadedSize = 0;
 		}
 		events.sort((a, b) => a.ts - b.ts);
-		this.events = events;
+		// 스크립트와 엔진의 기록 순서가 뒤바뀌어도 먼저 분담 관계를 모두 확인한다.
+		this.helpers.clear();
+		for (const event of events) {
+			const key = helperKey(event);
+			if (key) this.helpers.add(key);
+		}
+		this.events = events.map(event => taskEvent(event, this.helpers));
 		this.statusCache = undefined;
 		this.overrides = this.readOverrides();
 	}
@@ -293,9 +313,19 @@ export class TaskJournal {
 	async append(event: Omit<ITaskEvent, 'id' | 'ts'> & { readonly title?: string }): Promise<ITaskEvent> {
 		await this.ensureLoaded();
 		const { title, ...rest } = event;
-		const full: ITaskEvent = { ...rest, id: randomUUID(), ts: Date.now() };
+		const full = taskEvent({ ...rest, id: randomUUID(), ts: Date.now() }, this.helpers);
 		// 디스크에 먼저 쓰고 메모리에 올린다. 쓰지 못했으면 오류를 돌려주어, 남지 않은 사건이 화면에만 보이지 않게 한다.
 		this.loadedSize += appendFileDurable(this.eventsPath, JSON.stringify(full) + '\n');
+		const key = helperKey(full);
+		if (key && !this.helpers.has(key)) {
+			this.helpers.add(key);
+			for (let i = this.events!.length - 1; i >= 0; i--) {
+				const previous = this.events![i];
+				if (previous.issueKey === full.issueKey && previous.status === 'review') {
+					this.events![i] = taskEvent(previous, this.helpers);
+				}
+			}
+		}
 		this.events!.push(full);
 		this.statusCache = undefined;
 		if (title && !this.overrides![full.issueKey]?.title) {

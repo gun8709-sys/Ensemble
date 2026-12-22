@@ -177,7 +177,7 @@ const event = {
 	progress,
 	purpose: values.purpose,
 	evidence: values.evidence,
-	status: values.status,
+	status: process.env.ENSEMBLE_HELPER_OF ? undefined : values.status,
 	causeId: values.cause,
 	title: values.title,
 };

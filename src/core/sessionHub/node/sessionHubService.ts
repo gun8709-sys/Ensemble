@@ -1188,7 +1188,7 @@ export class SessionHubCore implements ISessionHubService {
 		const work = record.work;
 		const steps = work && (work.taskAt ?? -1) >= (work.instructionAt ?? 0) ? work.steps : undefined;
 		const progress = stepProgress(steps);
-		const helping = this.helpersWorking(record.id);
+		const helping = this.helpersWorking(record.id) || runtime.queued.some(item => item.helperId && item.helperId !== record.sendingHelperId);
 		const fixing = !!record.issueKey && this.journal.fixingFeedback(record.issueKey);
 		const finishing = !(fixing && runtime.queued.some(item => item.feedbackKey === record.issueKey))
 			&& (progress === 100 || (fixing && progress === undefined)) && !record.helperOf && !helping;
@@ -1920,8 +1920,9 @@ export class SessionHubCore implements ISessionHubService {
 			if (this.options.taskEventScript) {
 				const node = this.busServer && !this.busServer.asElectronNode ? this.busServer.nodePath : 'node';
 				lines.push(
-					'대화·질문·인계·단계, git commit·push·p4 submit 은 자동으로 기록됩니다. 그 밖의 도구로 올린 변경처럼 드러나지 않는 진행이나, 검토 요청(--status review)은 아래 명령으로 남기세요.',
-					`"${node}" "${this.options.taskEventScript}" --kind commit --summary "<한 줄 요약>" [--repo <저장소>] [--cl <커밋 또는 변경 목록>] [--evidence <근거>] [--status todo|doing|review]`,
+					runtime.record.helperOf ? 'git commit·push·p4 submit 은 자동으로 기록됩니다. 도우미는 그 밖의 변경만 기록하고 일감 상태는 부모 세션이 정합니다. --status는 생략하세요.'
+						: '대화·질문·인계·단계, git commit·push·p4 submit 은 자동으로 기록됩니다. 그 밖의 도구로 올린 변경처럼 드러나지 않는 진행이나, 검토 요청(--status review)은 아래 명령으로 남기세요.',
+					`"${node}" "${this.options.taskEventScript}" --kind commit --summary "<한 줄 요약>" [--repo <저장소>] [--cl <커밋 또는 변경 목록>] [--evidence <근거>]${runtime.record.helperOf ? '' : ' [--status todo|doing|review]'}`,
 				);
 			}
 		}
@@ -2009,6 +2010,7 @@ export class SessionHubCore implements ISessionHubService {
 			SESSION_CHAT_STATE_DIR: this.options.busStateDir,
 			SESSION_CHAT_NOTICE_KEY: noticeKey ?? '',
 			ENSEMBLE_SESSION_ID: record.id,
+			ENSEMBLE_HELPER_OF: record.helperOf ?? '',
 			ENSEMBLE_TASK_DIR: this.options.taskDir,
 		};
 		if (record.issueKey) {
