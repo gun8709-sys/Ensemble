@@ -113,6 +113,7 @@ interface IStoredSession {
 
 /** 에이전트에게 넘기려고 줄 세운 메시지. */
 interface IQueuedMessage {
+	readonly feedbackKey?: string;
 	readonly helperId?: string;
 	readonly text: string;
 	readonly noticeKey?: string;
@@ -735,7 +736,7 @@ export class SessionHubCore implements ISessionHubService {
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
-				queued: runtime.queued.length ? runtime.queued.map(item => ({ helperId: item.helperId, noticeKey: item.noticeKey, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
+				queued: runtime.queued.length ? runtime.queued.map(item => ({ feedbackKey: item.feedbackKey, helperId: item.helperId, noticeKey: item.noticeKey, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
@@ -1155,7 +1156,8 @@ export class SessionHubCore implements ISessionHubService {
 		const progress = stepProgress(steps);
 		const helping = this.helpersWorking(record.id);
 		const fixing = !!record.issueKey && this.journal.fixingFeedback(record.issueKey);
-		const finishing = (progress === 100 || (fixing && progress === undefined)) && !record.helperOf && !helping;
+		const finishing = !(fixing && runtime.queued.some(item => item.feedbackKey === record.issueKey))
+			&& (progress === 100 || (fixing && progress === undefined)) && !record.helperOf && !helping;
 		const title = oneLine(text, 60);
 		void this.recordTask(runtime, title, issueKey => [
 			{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: oneLine(text), progress, actor: 'agent', durationMs, evidence: reportId },
@@ -2455,8 +2457,10 @@ export class SessionHubCore implements ISessionHubService {
 		if (!runtime.queued[0]?.helperId) { await runtime.taskQueue; }
 		this.journal.syncFromDisk();
 		if (this.inReview(runtime)) {
-			// 기존 일반 지시는 완료까지 보류하고 도우미 결과만 순서대로 전달한다.
-			const index = runtime.queued.findIndex(item => item.helperId);
+			// 검토 전 지시는 보류하고 도우미 결과와 이번 수정 지시만 전달한다.
+			const key = runtime.record.issueKey!;
+			const fixing = this.journal.fixingFeedback(key, runtime.record.id);
+			const index = runtime.queued.findIndex(item => item.helperId || (fixing && item.feedbackKey === key));
 			if (index < 0 || runtime.state === 'busy') { return; }
 			if (index > 0) runtime.queued.unshift(...runtime.queued.splice(index, 1));
 		}
@@ -2464,6 +2468,18 @@ export class SessionHubCore implements ISessionHubService {
 			return;
 		}
 		const first = runtime.queued[0];
+		if (first?.feedbackKey && first.feedbackKey === runtime.record.issueKey && this.journal.fixingFeedback(first.feedbackKey, runtime.record.id)) {
+			if (runtime.state === 'busy') { return; }
+			runtime.queued.shift();
+			try {
+				await this.deliver(runtime, first.text, first.attachments, undefined, undefined, first.feedbackKey);
+			} catch (error) {
+				runtime.queued.unshift(first);
+				await this.notice(runtime, 'error', String(error));
+			}
+			this.changed(true, true);
+			return;
+		}
 		if (first?.helperId) {
 			if (runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size || this.runtimes.has(first.helperId) || this.cliUpdater.isReplacing(runtime.record.kind)) { return; }
 			try {
@@ -2619,18 +2635,23 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 에이전트에게 메시지를 넘긴다. 쉬고 있으면 깨우고, Codex 가 작업 중이면 줄을 세운다. */
-	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime): Promise<void> {
+	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime, feedbackKey?: string): Promise<void> {
 		// 그 AI 의 CLI 파일을 바꾸는 중이면 끝난 뒤 띄운다 (바뀌는 중인 파일을 띄우지 않게). 기다리는 동안 대화에 알린다.
 		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
 			this.touch(runtime, 'CLI 업데이트가 끝나면 넘깁니다');
 			await this.notice(runtime, 'info', `${runtime.record.kind === SessionKind.Codex ? 'Codex' : 'Claude'} CLI 를 새 버전으로 바꾸는 중입니다. 끝나면 이 메시지를 넘깁니다.`);
 			await this.cliUpdater.whenIdle(runtime.record.kind);
 		}
-		if (!helperParent || runtime.record.helperOf !== helperParent.record.id || runtime.record.issueKey !== helperParent.record.issueKey) {
+		if (feedbackKey) {
+			this.journal.syncFromDisk();
+			if (runtime.record.issueKey !== feedbackKey || !this.journal.fixingFeedback(feedbackKey, runtime.record.id)) {
+				throw new Error('피드백 수정이 끝났습니다. 일감 상태를 확인하세요.');
+			}
+		} else if (!helperParent || runtime.record.helperOf !== helperParent.record.id || runtime.record.issueKey !== helperParent.record.issueKey) {
 			this.assertAvailable(runtime.record.issueKey);
 		}
 		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
-			runtime.queued.push({ text, attachments, noticeKey });
+			runtime.queued.push({ text, attachments, noticeKey, feedbackKey });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
 			return;
 		}
@@ -2642,18 +2663,21 @@ export class SessionHubCore implements ISessionHubService {
 
 	async sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
 		await this.ready;
-		await this.submit(this.runtime(sessionId), text, attachments, {});
+		await this.submit(this.runtime(sessionId), text, attachments, { chat: true });
 	}
 
 	/**
 	 * 사용자 메시지를 기록하고 에이전트에게 넘긴다.
 	 * answer: 질문에 대한 답이라 새 지시로 보지 않는다. broadcast: 관리창의 일괄 지시라 열린 질문의 답으로 보지 않는다.
 	 */
-	private async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly answer?: boolean; readonly broadcast?: boolean }): Promise<void> {
+	private async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly chat?: boolean; readonly answer?: boolean; readonly broadcast?: boolean }): Promise<void> {
 		const record = runtime.record;
 		const sessionId = record.id;
 		await runtime.taskQueue;
-		this.assertAvailable(record.issueKey);
+		this.journal.syncFromDisk();
+		const feedbackKey = options.chat && record.issueKey && !this.isHelper(runtime) && !record.reviewer
+			&& this.journal.fixingFeedback(record.issueKey, sessionId) ? record.issueKey : undefined;
+		if (!feedbackKey) { this.assertAvailable(record.issueKey); }
 		if (runtime.joiningHelper || record.helperResult) { throw new Error('결과를 이관 중인 도우미입니다.'); }
 		if (!text.trim() && !attachments.length) {
 			return;
@@ -2691,8 +2715,8 @@ export class SessionHubCore implements ISessionHubService {
 			this.resolveTextQuestions(runtime, text);
 		}
 		// 일감 키를 말했으면 그 일감을 따른다 (관리창은 맡길 때 이미 따랐다). 아니면 끝난 일감·도우미 일에서 떠나 새 일감으로 한다.
-		const adopted = !this.isHelper(runtime) && !options.broadcast && this.adoptMentionedTask(runtime, text);
-		if (!answering && !adopted) {
+		const adopted = !feedbackKey && !this.isHelper(runtime) && !options.broadcast && this.adoptMentionedTask(runtime, text);
+		if (!feedbackKey && !answering && !adopted) {
 			await this.leaveFinishedWork(runtime, text);
 		}
 		if (!answering) {
@@ -2707,7 +2731,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.appendTaskEvent({ issueKey: record.issueKey, kind: 'message', summary: oneLine(text), sessionId, sessionName: record.name, status: 'doing', actor: 'user' });
 		}
 		try {
-			await this.deliver(runtime, text, prepared);
+			await this.deliver(runtime, text, prepared, undefined, undefined, feedbackKey);
 		} catch (error) {
 			await this.notice(runtime, 'error', (error as Error).message);
 			throw error;

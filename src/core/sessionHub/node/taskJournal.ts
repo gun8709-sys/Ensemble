@@ -359,12 +359,12 @@ export class TaskJournal {
 	}
 
 	/** 수정 중에도 다른 일의 배정은 막고 질문과 도우미 결과만 받는다. */
-	fixingFeedback(key: string): boolean {
+	fixingFeedback(key: string, sessionId?: string): boolean {
 		if (this.statusOf(key) !== 'doing' || !this.events) { return false; }
 		for (let i = this.events.length - 1; i >= 0; i--) {
 			const e = this.events[i];
 			if (e.issueKey !== key) { continue; }
-			if (e.kind === 'feedback' && e.actor === 'user' && e.status === 'doing') { return true; }
+			if (e.kind === 'feedback' && e.actor === 'user' && e.status === 'doing') { return !sessionId || e.toSessionId === sessionId; }
 			if (e.status === 'review' || e.status === 'done') { break; }
 		}
 		return false;
