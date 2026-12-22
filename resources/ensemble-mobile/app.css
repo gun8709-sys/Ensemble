@@ -4521,6 +4521,21 @@ a.agent-main:active {
 
 /* ---- AI일감: 흐름 ---- */
 
+.task-zoom-tools {
+	display: none;
+}
+
+.task-zoom-reset {
+	min-width: 48px;
+	min-height: 40px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+
 .task-page {
 	flex: 1;
 	overflow-y: auto;
@@ -5203,6 +5218,13 @@ a.agent-main:active {
 	/* 일감 흐름: PC 처럼 왼쪽 시간 칸, 세션마다 세로 칸, 카드 사이 선 */
 	.task-page {
 		padding: 16px 20px 28px;
+		touch-action: pan-x pan-y;
+	}
+
+	.task-zoom-tools {
+		display: flex;
+		flex: none;
+		align-items: center;
 	}
 
 	.task-hero .task-facts {
