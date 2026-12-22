@@ -5142,7 +5142,7 @@ a.agent-main:active {
 		display: none;
 	}
 
-	#app.with-side .bar-back {
+	#app.with-side .bar-back:not(.keep) {
 		display: none;
 	}
 

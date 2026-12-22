@@ -169,7 +169,6 @@
 		/** 보고 검색어 (보고 화면·넓은 화면 왼쪽 목록이 같이 쓴다). */
 		reportQuery: '',
 		/** 보고 화면에서 뒤로 갈 곳과, 펼친 뒤 보여 줄 파일 번호. */
-		reportBack: '#/reports',
 		reportFocus: undefined,
 		lastHash: '#/',
 		/** AI일감 보드: 받은 일감, 못 받았을 때의 까닭, 상태 거르기. */
@@ -894,7 +893,9 @@
 		const bar = el('header', 'bar');
 		if (options && options.back) {
 			// 넓은 화면에서 왼쪽 목록이 보이면 뒤로 단추는 감춘다 (CSS).
-			bar.appendChild(iconButton('back', '뒤로', () => { location.hash = options.back; }, 'bar-back'));
+			// 다른 화면(일감 상세 등)에서 왔으면 목록이 보여도 남겨, 언제나 온 곳으로 돌아갈 수 있게 한다.
+			const away = pageOf(backTarget(options.back)) !== pageOf(location.hash || '#/');
+			bar.appendChild(iconButton('back', '뒤로', () => goBack(options.back), 'bar-back' + (away ? ' keep' : '')));
 		}
 		if (options && options.brand) {
 			// 첫 화면: "앙상블" 글 대신 앱 아이콘을 두고, 그 옆 제목에 연결된 PC 이름을 둔다.
@@ -1474,7 +1475,9 @@
 			}
 			toast('"' + session.name + '" 세션을 ' + (answer.checked ? '대화 기록까지 ' : '') + '지웠습니다.');
 			await loadSnapshot().catch(() => undefined);
-			location.replace(state.home || '#/');
+			const target = backTarget(state.home || '#/');
+			trail = trail.filter(item => item !== '#/s/' + sessionId);
+			location.replace(target);
 		} catch (error) {
 			toast(error instanceof NetworkError ? 'PC에 닿지 않아 지우지 못했습니다.' : (error.message || '지우지 못했습니다.'));
 		}
@@ -5647,7 +5650,7 @@
 	/** 보고 하나: 전문, 이미지, 영상, 문서. 받아 둔 보고는 PC 에 묻지 않고 바로 그린다. */
 	function renderReportPage(id) {
 		root.textContent = '';
-		const bar = header('보고', '', { back: state.reportBack || '#/reports' });
+		const bar = header('보고', '', { back: '#/reports' });
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
 		const page = el('main', 'report-page');
@@ -9243,6 +9246,56 @@
 		if (wrap) wrap.scrollLeft = position.left;
 	}
 
+	/*
+	 * 지나온 화면. 뒤로 단추는 늘 바로 앞 화면으로 간다 (일감 상세 → 대화 → 뒤로 = 그 일감 상세).
+	 * 지나온 화면에 다시 오면 거기까지 되감으므로 두 화면이 서로를 가리켜 맴돌지 않는다.
+	 * 화면을 새로 읽어도 남도록 sessionStorage 에 둔다.
+	 */
+	const TRAIL_KEY = 'ens-trail';
+	const TRAIL_ROOTS = ['#/', '#/sessions', '#/tasks', '#/reports'];
+	let trail = [];
+	let trailAt = null;
+	try {
+		const saved = JSON.parse(sessionStorage.getItem(TRAIL_KEY) || 'null');
+		if (saved && Array.isArray(saved.trail) && typeof saved.at === 'string') {
+			trail = saved.trail.filter(item => typeof item === 'string' && item.startsWith('#/'));
+			trailAt = saved.at;
+		}
+	} catch { /* 처음부터 쌓는다 */ }
+
+	function followTrail(hash) {
+		if (hash !== trailAt) {
+			const seen = trail.indexOf(hash);
+			if (TRAIL_ROOTS.includes(hash)) {
+				trail = [];
+			} else if (seen >= 0) {
+				trail = trail.slice(0, seen);
+			} else if (trailAt && trailAt !== '#/new') {
+				// 새 세션 화면은 만들고 나면 돌아갈 곳이 아니라 건너뛴다.
+				trail = trail.concat(trailAt).slice(-50);
+			}
+			// 브라우저 기록의 바로 앞이 어느 화면인지 적어 두면 뒤로 단추와 휴대폰의 뒤로 가기가 같은 기록을 쓴다.
+			if (!history.state && trailAt) {
+				history.replaceState({ ensembleFrom: trailAt }, '');
+			}
+			trailAt = hash;
+		}
+		try { sessionStorage.setItem(TRAIL_KEY, JSON.stringify({ trail, at: trailAt })); } catch { /* 이번 실행에만 기억 */ }
+	}
+
+	function backTarget(fallback) {
+		return trail[trail.length - 1] || fallback;
+	}
+
+	function goBack(fallback) {
+		const target = backTarget(fallback);
+		if (history.state && history.state.ensembleFrom === target) {
+			history.back();
+		} else {
+			location.hash = target;
+		}
+	}
+
 	function route() {
 		const old = root.querySelector(':scope > main:not(.placeholder), :scope > .form');
 		if (old && !old.querySelector(':scope > .boot')) {
@@ -9256,9 +9309,7 @@
 		const session = /^#\/s\/([A-Za-z0-9_-]{1,80})$/.exec(hash);
 		const report = /^#\/r\/([\w-]{1,80})$/.exec(hash);
 		const task = /^#\/t\/([A-Za-z0-9_%-]{1,80})$/.exec(hash);
-		if (report && !/^#\/r\//.test(state.lastHash)) {
-			state.reportBack = state.lastHash;
-		}
+		followTrail(hash);
 		state.lastHash = hash;
 		const previous = state.sessionId;
 		state.sessionId = session ? session[1] : null;
