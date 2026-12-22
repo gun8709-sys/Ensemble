@@ -6,8 +6,8 @@ import {
 	MoreHorizontal, Paperclip, Pencil, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { IProviderOptions, ISessionHubSession, IToolEntry, SessionEntry } from '@core/sessionHub';
-import { taskWorkSession } from '@core/taskFlow';
+import type { IProviderOptions, ISessionHubSession, IToolEntry, ITask, SessionEntry } from '@core/sessionHub';
+import { ApproveButton, useSessionReview } from '../components/ApproveTask';
 import { Menu } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
@@ -266,7 +266,8 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 
 // ---- 입력 ----
 
-function Composer({ session, options, reviewKey, locked }: { reviewKey?: string; locked: boolean; session: ISessionHubSession; options: IProviderOptions | undefined }) {
+function Composer({ session, options, review, locked }: { review: ITask | undefined; locked: boolean; session: ISessionHubSession; options: IProviderOptions | undefined }) {
+	const reviewKey = review?.issueKey;
 	const [text, setText, clear] = useDraft('chat:' + session.id);
 	const [sending, setSending] = useState(false);
 	const { attachments, setAttachments, remove: removeAttachment, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments();
@@ -333,7 +334,9 @@ function Composer({ session, options, reviewKey, locked }: { reviewKey?: string;
 				)}
 				{reviewKey && <div className="mb-2 flex items-center justify-between gap-2 px-2 text-xs text-muted">
 					<span className="font-medium text-accent">{reviewKey} · {locked ? '담당 세션에서 피드백을 보낼 수 있습니다' : '검토 피드백'}</span>
+					<span className="flex-1" />
 					<button onClick={() => navigate({ name: 'tasks', issueKey: reviewKey })}>일감 상세 열기</button>
+					{review && !locked && <ApproveButton task={review} size="xs" />}
 					{locked && busy && <IconButton icon={Square} label="멈추기" tone="danger" onClick={() => void attempt(hub.interrupt(session.id))} />}
 				</div>}
 				<fieldset hidden={locked} disabled={locked} {...(sending ? {} : dropProps)} className={cx('min-w-0 grad-focus glass rounded-2xl border bg-panel shadow-lg shadow-black/[0.03]', dragging ? 'border-accent' : 'border-line')}>
@@ -439,9 +442,7 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 const PAGE = 160;
 
 function ChatPanel({ session }: { session: ISessionHubSession }) {
-	const review = useStore(state => state.tasks.find(task => task.issueKey === session.issueKey && task.status === 'review'));
-	const locked = useStore(state => !!review && (!!session.reviewer || !!session.helperOf || session.origin === 'helper' ||
-		taskWorkSession(review.sessionIds, review.issueKey, new Map((state.snapshot?.sessions ?? []).map(s => [s.id, s])))?.id !== session.id));
+	const { review, locked } = useSessionReview(session);
 	const history = useStore(state => state.histories[session.id]);
 	const [options, setOptions] = useState<IProviderOptions | undefined>();
 	const [limit, setLimit] = useState(PAGE);
@@ -548,7 +549,7 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 						}} />
 				</div>
 			)}
-			<Composer key={session.id} reviewKey={review?.issueKey} locked={locked} session={session} options={options} />
+			<Composer key={session.id} review={review} locked={locked} session={session} options={options} />
 		</div>
 	);
 }

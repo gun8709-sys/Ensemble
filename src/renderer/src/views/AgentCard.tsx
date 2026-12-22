@@ -8,6 +8,7 @@ import {
 import { memo, useState } from 'react';
 import type { ISessionHubSession } from '@core/sessionHub';
 import { describeWork } from '@core/sessionWork';
+import { ApproveButton, useSessionReview } from '../components/ApproveTask';
 import { Menu, Tip } from '../components/Floating';
 import { confirmWithOption, type IConfirmOption, promptText } from '../components/Prompt';
 import { clearReviewer, openReviewerDialog } from '../components/ReviewerDialog';
@@ -136,6 +137,7 @@ function CardCompose({ session, onDone }: { session: ISessionHubSession; onDone:
 }
 
 export const AgentCard = memo(function AgentCard({ session, selected, onToggleSelect, selecting }: { session: ISessionHubSession; selected: boolean; selecting: boolean; onToggleSelect: () => void }) {
+	const { review, locked } = useSessionReview(session);
 	const [composing, setComposing] = useState(false);
 	const work = describeWork(session.work);
 	const busy = session.state === 'busy';
@@ -288,6 +290,7 @@ export const AgentCard = memo(function AgentCard({ session, selected, onToggleSe
 				<div className="flex items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
 					{busy && <IconButton icon={Zap} size="xs" label="서두르기 (나눌 수 있는 일은 도우미에게 맡김)" onClick={() => void attempt(hub.hurry(session.id)).then(() => toast(`${session.name}에게 서두르라고 했습니다`))} />}
 					{busy && <IconButton icon={Square} size="xs" tone="danger" label="멈추기" onClick={() => void attempt(hub.interrupt(session.id))} />}
+					{review && !locked && <ApproveButton task={review} size="xs" />}
 					<IconButton icon={MessageSquarePlus} size="xs" label="여기서 바로 말 걸기" active={composing} onClick={() => setComposing(value => !value)} />
 					<IconButton icon={ArrowUpRight} size="xs" label="대화 열기" onClick={() => openChat(session.id)} />
 				</div>

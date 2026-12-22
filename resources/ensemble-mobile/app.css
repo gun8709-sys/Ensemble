@@ -2045,6 +2045,19 @@ textarea {
 	}
 }
 
+.composer-review {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 6px;
+}
+
+.icon.chip-icon.task-approve, .icon.chip-icon.review-approve {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
 .composer textarea {
 	flex: 1;
 	min-width: 0;

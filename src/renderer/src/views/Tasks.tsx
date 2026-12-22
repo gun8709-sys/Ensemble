@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
 import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor, taskWorkSession } from '@core/taskFlow';
 import { taskReports } from '@core/taskReport';
+import { ApproveButton } from '../components/ApproveTask';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { useMediaDraft, clearMediaDraft } from '../components/MediaFeedback';
@@ -135,6 +136,7 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 				<span className="flex-1" />
 				<span className="@max-[600px]/board:hidden">{formatAgo(task.updatedAt)}</span>
 				{canHurry(task) && <HurryButton task={task} size="xs" />}
+				{task.status === 'review' && <ApproveButton task={task} size="xs" />}
 			</div>
 			<div className="mt-1 line-clamp-2 text-[12.5px] font-medium leading-snug">{task.title}</div>
 			{task.progress !== undefined && (
@@ -569,6 +571,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					<Tip label="에이전트마다 일한 시간을 더한 값"><span><Chip><Bot size={11} />합계 {formatDuration(task.agentMs)}</Chip></span></Tip>
 					<span className="flex-1" />
 					{canHurry(task) && <HurryButton task={task} />}
+					{task.status === 'review' && <ApproveButton task={task} />}
 					{!showReports && <IconButton icon={CheckCheck} tone="accent" label="이 일감을 하던 세션에 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task)} />}
 					{!showReports && <IconButton icon={ArrowRightLeft} label="클로드에게 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task, true)} />}
 					{(task.status !== 'review' || task.removedFromBoard) && <IconButton

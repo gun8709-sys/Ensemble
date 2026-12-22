@@ -2876,6 +2876,10 @@
 		input.value = state.drafts.get(sessionId) || '';
 		let reviewKey;
 		const label = el('div', 'bar-sub');
+		// 담당 세션에서 검토를 마치면 보드로 가지 않고 바로 완료로 보낸다.
+		const approve = iconButton('done', '검토 완료 · 완료로 보내기', () => reviewKey && approveTaskFromPhone(reviewKey), 'chip-icon review-approve');
+		const reviewLine = el('div', 'composer-review');
+		reviewLine.append(label, approve);
 		// 단추 하나: 쓴 글이 있으면 보내기(↑), 비어 있고 작업 중이면 멈추기(■).
 		const send = button('send-button', '', () => {
 			if (send.dataset.mode === 'stop') {
@@ -2898,7 +2902,8 @@
 			attach.disabled = state.sending;
 			input.placeholder = reviewKey ? '수정할 내용 입력' : '메시지';
 			input.setAttribute('aria-label', reviewKey ? '검토 피드백' : '메시지');
-			label.hidden = !reviewKey && !locked;
+			reviewLine.hidden = !reviewKey && !locked;
+			approve.hidden = !reviewKey || locked;
 			label.textContent = locked ? '담당 세션에서 피드백을 보낼 수 있습니다' : reviewKey ? reviewKey + ' · 검토 피드백 · 보내면 진행으로 전환' : '';
 			const hasContent = !!input.value.trim() || (!reviewKey && state.attachments.length > 0);
 			const mode = busy && (locked || !hasContent) ? 'stop' : 'send';
@@ -2966,7 +2971,7 @@
 			baseRefresh();
 			drawSettings(settings);
 		};
-		box.appendChild(label);
+		box.appendChild(reviewLine);
 		box.appendChild(previews);
 		box.appendChild(line);
 		box.appendChild(settings);
@@ -4207,6 +4212,9 @@
 					toast(error.message || '알리지 못했습니다.');
 				}
 			}, 'chip-icon'));
+		}
+		if (session.reviewing && session.issueKey) {
+			actions.appendChild(approveTaskButton(session.issueKey, '', 'chip-icon task-approve'));
 		}
 		actions.appendChild(awakeToggle(session, 'chip-icon'));
 		card.appendChild(actions);
@@ -6132,6 +6140,30 @@
 		return task.status !== 'review' && task.status !== 'done';
 	}
 
+	/** 검토 중인 일감을 완료로 보낸다. 되돌리기 어려우니 먼저 묻는다. */
+	async function approveTaskFromPhone(issueKey, title) {
+		if (!await ask('검토 완료', issueKey + (title ? ' ' + title : '') + ' 일감을 완료로 보낼까요?', '완료로 보내기')) {
+			return;
+		}
+		try {
+			await api('/api/approve-task', { issueKey });
+			toast(issueKey + ' 일감을 완료로 보냈습니다.');
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 완료 여부를 확인하지 못했습니다.' : (error.message || '완료로 보내지 못했습니다.'));
+		}
+		refreshTask();
+		refreshTasks();
+	}
+
+	function approveTaskButton(issueKey, title, className) {
+		return iconButton('done', '검토 완료 · 완료로 보내기', event => {
+			event.stopPropagation();
+			clearTimeout(taskTapPending.get(issueKey));
+			taskTapPending.delete(issueKey);
+			return approveTaskFromPhone(issueKey, title);
+		}, className);
+	}
+
 	function taskCard(task) {
 		const card = el('div', 'task-card ' + task.status);
 		card.setAttribute('role', 'link');
@@ -6168,6 +6200,9 @@
 		top.appendChild(el('span', 'task-time', ago(task.updatedAt)));
 		if (canHurryTask(task)) {
 			top.appendChild(hurryTaskButton(task, 'chip-icon task-hurry'));
+		}
+		if (task.status === 'review') {
+			top.appendChild(approveTaskButton(task.issueKey, task.title, 'chip-icon task-approve'));
 		}
 		card.appendChild(top);
 		card.appendChild(el('div', 'task-title', task.title || '(제목 없음)'));
@@ -6811,21 +6846,12 @@
 			});
 		}
 		if (task && task.status === 'review') {
-			const approve = button('tf-report tf-finish', null, async domEvent => {
+			const approve = button('tf-report tf-finish', null, domEvent => {
 				domEvent.stopPropagation();
-				if (!await ask('검토 완료', task.issueKey + ' ' + (task.title || '') + ' 일감을 완료로 옮길까요?', '완료로 이동')) {
-					return;
-				}
-				try {
-					await api('/api/approve-task', { issueKey: task.issueKey });
-					toast(task.issueKey + ' 일감을 완료로 옮겼습니다.');
-				} catch (error) {
-					toast(error instanceof NetworkError ? 'PC에 닿지 않아 완료 여부를 확인하지 못했습니다.' : (error.message || '완료로 옮기지 못했습니다.'));
-				}
-				refreshTask();
+				return approveTaskFromPhone(task.issueKey, task.title);
 			});
 			approve.appendChild(svgIcon('done'));
-			approve.appendChild(el('span', null, '완료로 이동'));
+			approve.appendChild(el('span', null, '완료로 보내기'));
 			const actions = el('div', 'tf-finish-actions');
 			const owner = work?.working && sessionOf(work.id);
 			if (owner && canAssign(owner) && owner.issueKey === task.issueKey) {
