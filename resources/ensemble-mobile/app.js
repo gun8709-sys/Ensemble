@@ -1717,6 +1717,10 @@
 			image.addEventListener('click', () => openMediaGroup(image, 'img.attach-image', document, { outside: item => open(item.attachment) }));
 			return image;
 		}
+		if (attachment.url && isModel(attachment.name)) {
+			// 첨부에는 크기가 없어 받을 때 상한을 본다.
+			return button('attach-file', '📎 ' + attachment.name, () => modelViewer({ url: attachment.url, name: attachment.name, size: 0, kind: 'file' }));
+		}
 		return button('attach-file', '📎 ' + attachment.name, () => open());
 	}
 
@@ -4789,6 +4793,10 @@
 	const FILE_KIND_LABEL = { image: '이미지', video: '영상', audio: '소리', document: '문서', file: '파일' };
 	const REPORT_KIND_LABEL = { done: '완료 보고', failed: '실패 보고', question: '질문', instruction: '지시', system: '앙상블 알림', answer: '즉시 답' };
 	const TEXT_EXTENSIONS = ['md', 'markdown', 'txt', 'csv', 'log'];
+	const MODEL_EXTENSIONS = ['glb', 'fbx', 'obj'];
+	/** 휴대폰에서 3D 로 여는 크기 상한. 더 크면 메모리가 모자라 화면이 죽을 수 있다. */
+	const MAX_MODEL_BYTES = 64 * 1024 * 1024;
+	const MODEL_TOO_BIG = '64MB 를 넘는 모델은 휴대폰에서 3D 로 열 수 없습니다. 다른 앱으로 여세요.';
 
 	/** 휴대폰에서 하나씩 지운 파일(받는 주소). 작은 이미지라도 저절로 다시 받지 않고, 누를 때만 받는다. */
 	const FORGOTTEN_KEY = 'ensemble.forgotten.v1';
@@ -4935,8 +4943,8 @@
 		return saved.files.get(file.url) || null;
 	}
 
-	/** 원본 파일을 받아 휴대폰에 남긴다. 같은 파일을 두 번 받지 않는다. onProgress(받은 바이트, 전체 바이트). */
-	function downloadFile(file, onProgress) {
+	/** 원본 파일을 받아 휴대폰에 남긴다. 같은 파일을 두 번 받지 않는다. onProgress(받은 바이트, 전체 바이트). maxBytes 를 넘으면 받지 않는다(3D 모델). */
+	function downloadFile(file, onProgress, maxBytes) {
 		const existing = savedFile(file);
 		if (existing) {
 			return Promise.resolve(existing);
@@ -4965,6 +4973,12 @@
 					throw new ApiError(message);
 				}
 				const total = Number(response.headers.get('Content-Length')) || file.size;
+				if (maxBytes && total > maxBytes) {
+					if (response.body) {
+						response.body.cancel().catch(() => { /* 이미 끊겼다 */ });
+					}
+					throw new ApiError(MODEL_TOO_BIG);
+				}
 				const chunks = [];
 				let loaded = 0;
 				if (response.body && response.body.getReader) {
@@ -4976,12 +4990,17 @@
 						}
 						chunks.push(part.value);
 						loaded += part.value.length;
+						if (maxBytes && loaded > maxBytes) {
+							void reader.cancel().catch(() => {});
+							throw new ApiError(MODEL_TOO_BIG);
+						}
 						job.listeners.forEach(listener => listener(loaded, total));
 					}
 				} else {
 					chunks.push(await response.arrayBuffer());
 				}
 				const blob = new Blob(chunks, { type: response.headers.get('Content-Type') || '' });
+				if (maxBytes && blob.size > maxBytes) throw new ApiError(MODEL_TOO_BIG);
 				const record = { key: file.url, blob, size: blob.size, name: file.name, kind: file.kind, savedAt: Date.now() };
 				try {
 					await idb('files', 'readwrite', store => store.put(record));
@@ -5175,6 +5194,138 @@
 		}, error => toast(error instanceof NetworkError ? 'PC에 닿지 않아 받지 못했습니다.' : (error && error.message) || '받지 못했습니다.'));
 	}
 
+	/** 3D 모델인지. 서버의 파일 종류는 file 그대로 두고 확장자로만 가린다. */
+	function isModel(name) {
+		return MODEL_EXTENSIONS.indexOf(extensionOf(name)) >= 0;
+	}
+
+	let modelScript = null;
+	/** 3D 보기 코드. 크므로 처음 3D 를 열 때만 받는다. 받지 못했으면 다음에 열 때 다시 받는다. */
+	function loadModelViewer() {
+		if (typeof window.ensembleModelViewer === 'function') {
+			return Promise.resolve();
+		}
+		if (!modelScript) {
+			modelScript = new Promise((resolve, reject) => {
+				const script = el('script');
+				const fail = () => {
+					modelScript = null;
+					script.remove();
+					reject(new NetworkError('3D 보기를 불러오지 못했습니다. PC 연결을 확인하고 다시 여세요.'));
+				};
+				script.src = '/m/modelViewer.js';
+				script.onload = () => typeof window.ensembleModelViewer === 'function' ? resolve() : fail();
+				script.onerror = fail;
+				document.head.appendChild(script);
+			});
+		}
+		return modelScript;
+	}
+
+	/**
+	 * 3D 모델을 화면 가득 본다. 받아 둔 것이 없으면 받아서 휴대폰에 남긴 뒤 연다.
+	 * file: { url, name, size, kind }. onSaved 는 파일이 휴대폰에 있게 되면 불린다.
+	 */
+	function modelViewer(file, onSaved) {
+		const overlay = el('div', 'viewer');
+		overlay.setAttribute('role', 'dialog');
+		overlay.setAttribute('aria-modal', 'true');
+		overlay.setAttribute('aria-label', '3D 모델 ' + file.name);
+		overlay.tabIndex = -1;
+		const body = el('div', 'viewer-body');
+		const head = el('div', 'viewer-head');
+		head.appendChild(el('div', 'viewer-caption', file.name));
+		const stage = el('div', 'viewer-stage');
+		const model = el('div', 'viewer-model');
+		const note = el('p', 'viewer-model-note', '모델을 준비하는 중…');
+		note.setAttribute('role', 'status');
+		stage.append(model, note);
+		let closed = false;
+		let dispose = null;
+		const cleanUp = () => {
+			const run = dispose;
+			dispose = null;
+			if (typeof run === 'function') {
+				try {
+					run();
+				} catch (error) {
+					console.error(error);
+				}
+			}
+		};
+		const close = fromHistory => {
+			if (closed) {
+				return;
+			}
+			closed = true;
+			document.removeEventListener('keydown', onKey);
+			window.removeEventListener('hashchange', onLeave);
+			window.removeEventListener('popstate', onLeave);
+			cleanUp();
+			overlay.remove();
+			// 열 때 넣은 뒤로 가기 자리를 걷어 낸다.
+			if (fromHistory !== true && history.state && history.state.ensembleViewer) {
+				history.back();
+			}
+		};
+		const onLeave = () => close(true);
+		const onKey = event => {
+			if (event.key === 'Escape') {
+				close();
+			}
+		};
+		head.appendChild(iconButton('external', '다른 앱으로 열기', () => openOutside(file), 'viewer-tool'));
+		head.appendChild(iconButton('close', '닫기', () => close(), 'viewer-close'));
+		body.append(head, stage);
+		overlay.appendChild(body);
+		document.addEventListener('keydown', onKey);
+		window.addEventListener('hashchange', onLeave);
+		history.pushState({ ensembleViewer: true }, '');
+		window.addEventListener('popstate', onLeave);
+		document.body.appendChild(overlay);
+		overlay.focus();
+
+		(async () => {
+			const entry = await downloadFile(file, (loaded, total) => {
+				note.textContent = '받는 중 ' + (total ? Math.min(100, Math.round(loaded / total * 100)) + '% · ' : '') + fileSize(loaded) + (total ? ' / ' + fileSize(total) : '');
+			}, MAX_MODEL_BYTES);
+			if (onSaved) {
+				onSaved();
+			}
+			if (closed) {
+				return;
+			}
+			if (entry.size > MAX_MODEL_BYTES) {
+				throw new ApiError(MODEL_TOO_BIG);
+			}
+			note.textContent = '모델을 여는 중…';
+			const [bytes] = await Promise.all([entry.blob.arrayBuffer(), loadModelViewer()]);
+			if (closed) {
+				return;
+			}
+			// 큰 모델은 읽는 동안 화면이 멈추므로 안내 글이 먼저 그려지게 한 박자 쉰다.
+			await new Promise(resolve => setTimeout(resolve, 50));
+			if (closed) {
+				return;
+			}
+			dispose = await window.ensembleModelViewer(model, bytes, file.name);
+			if (closed) {
+				cleanUp();
+				return;
+			}
+			note.remove();
+		})().catch(error => {
+			if (closed) {
+				return;
+			}
+			if (!(error instanceof NetworkError || error instanceof ApiError)) {
+				console.error(error);
+			}
+			model.textContent = '';
+			note.textContent = error instanceof NetworkError || error instanceof ApiError ? error.message : '3D 모델을 열지 못했습니다. 파일이 깨졌거나 휴대폰에서 열 수 없는 형식입니다.';
+		});
+	}
+
 	/** 보고 화면의 파일 하나. 받아 둔 것은 바로, 아니면 받거나 바로 재생한다. */
 	function fileView(file, index, sessionId, report) {
 		const box = el('div', 'rfile ' + file.kind);
@@ -5346,9 +5497,15 @@
 			} else if (!entry) {
 				saveButton('받아 두기', () => { /* 받아 두면 다른 앱으로 열 때도 바로 연다 */ });
 			}
+			const model = isModel(file.name) && file.size <= MAX_MODEL_BYTES;
+			if (model) {
+				actions.prepend(button('primary', '3D로 보기', () => modelViewer(file, markSaved)));
+			} else if (isModel(file.name)) {
+				media.appendChild(el('p', 'rfile-missing', MODEL_TOO_BIG));
+			}
 			// APK 는 "설치" 단추가 따로 있으니(휴대폰 앱) 다른 앱으로 열기를 두지 않는다 (검사 없는 설치 길이 되지 않게).
 			if (!(bridge && extension === 'apk')) {
-				actions.appendChild(button(textual || html ? 'secondary' : 'primary', extension === 'pdf' ? 'PDF 열기' : '다른 앱으로 열기', () => openOutside(file)));
+				actions.appendChild(button(textual || html || model ? 'secondary' : 'primary', extension === 'pdf' ? 'PDF 열기' : '다른 앱으로 열기', () => openOutside(file)));
 			}
 		}
 		// 휴대폰 앱이면 APK 는 받아서 바로 설치 화면을 띄운다 (브라우저는 설치할 수 없어 단추를 두지 않는다).
@@ -6956,7 +7113,8 @@
 	function savedRow(key, entry, redraw) {
 		const row = el('div', 'saved-row');
 		const viewable = entry.kind === 'image' || entry.kind === 'video';
-		const thumb = el(viewable ? 'button' : 'span', 'saved-thumb ' + (entry.kind || 'document'));
+		const model = isModel(entry.name) && entry.size <= MAX_MODEL_BYTES;
+		const thumb = el(viewable || model ? 'button' : 'span', 'saved-thumb ' + (entry.kind || 'document'));
 		if (entry.kind === 'image') {
 			const image = el('img');
 			image.alt = '';
@@ -6972,6 +7130,10 @@
 			thumb.ensembleMedia = { kind: entry.kind, src: entry.url, label: entry.name };
 			// 목록에 보이는 그림·영상을 한 묶음으로 열어 옆으로 밀어 넘긴다.
 			thumb.addEventListener('click', () => openMediaGroup(thumb, '.saved-thumb', thumb.closest('.saved-list, .page, main') || document));
+		} else if (model) {
+			thumb.type = 'button';
+			tip(thumb, entry.name + ' 3D로 보기');
+			thumb.addEventListener('click', () => modelViewer({ url: key, name: entry.name, size: entry.size, kind: entry.kind }));
 		}
 		row.appendChild(thumb);
 		const text = el('div', 'saved-text');

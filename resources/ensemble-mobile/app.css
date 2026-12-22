@@ -5385,6 +5385,23 @@ a.agent-main:active {
 	justify-content: center;
 }
 
+/* 3D 모델 보기 (modelViewer.js 가 이 안을 채운다). 손가락 동작은 모두 모델을 돌리고 키우는 데 쓴다. */
+.viewer-model {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	touch-action: none;
+}
+
+.viewer-model-note {
+	position: relative;
+	margin: 0;
+	padding: 24px;
+	font-size: 14px;
+	text-align: center;
+	pointer-events: none;
+}
+
 /* 창 안쪽 전체. 가로로 돌려 볼 때는 이것을 통째로 돌린다. */
 .viewer {
 	padding-top: 0;

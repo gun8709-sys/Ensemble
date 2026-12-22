@@ -9,7 +9,8 @@ import { Markdown } from '../components/Markdown';
 import { Chip, EASE, Empty, Segmented } from '../components/ui';
 import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration } from '../lib/format';
-import { localImageUrl, openLocalFile } from '../lib/localFiles';
+import { isModelPath, localImageUrl, openLocalFile } from '../lib/localFiles';
+import { openModelViewer } from '../components/ModelViewer';
 import { type IViewerImage, openImageViewer } from '../components/ImageViewer';
 import { openVideoViewer } from '../components/VideoViewer';
 import { openNewSession } from './NewSession';
@@ -46,7 +47,7 @@ function FileStrip({ report, onFeedback }: { report: ISessionReport; onFeedback:
 				const Icon = file.kind === 'image' ? ImageIcon : file.kind === 'video' ? Film : file.kind === 'audio' ? Music : FileText;
 				return (
 					<div key={file.path} className="flex max-w-full items-center gap-0.5">
-						<Tip label={`${file.path} (${file.kind === 'image' ? '눌러서 크게 보기' : '눌러서 열기'}, 우클릭은 폴더에서 보기)`}>
+						<Tip label={`${file.path} (${file.kind === 'image' ? '눌러서 크게 보기' : isModelPath(file.path) ? '눌러서 3D 로 보기' : '눌러서 열기'}, 우클릭은 폴더에서 보기)`}>
 							<button
 								type="button"
 								onClick={event => {
@@ -57,6 +58,8 @@ function FileStrip({ report, onFeedback }: { report: ISessionReport; onFeedback:
 										openImageViewer(images, at, report.sessionId, report.kind === 'done' ? report.text : undefined);
 									} else if (file.kind === 'video') {
 										openVideoViewer(file.path, report.sessionId, report.kind === 'done' ? report.text : undefined);
+									} else if (isModelPath(file.path)) {
+										openModelViewer(file.path);
 									} else {
 										openLocalFile(file.path);
 									}

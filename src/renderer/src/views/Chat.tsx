@@ -13,7 +13,8 @@ import { Markdown } from '../components/Markdown';
 import { ReviewerMark } from '../components/ReviewerDialog';
 import { KeepAwakeToggle } from '../components/SleepIcons';
 import { openVideoViewer } from '../components/VideoViewer';
-import { isVideoPath } from '../lib/localFiles';
+import { isModelPath, isVideoPath } from '../lib/localFiles';
+import { openModelViewer } from '../components/ModelViewer';
 import { attachmentImage, type IViewerImage, ZoomableImage } from '../components/ImageViewer';
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
@@ -202,6 +203,9 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 								{entry.attachments.map((attachment, index) => {
 									if (attachment.path && isVideoPath(attachment.path)) {
 										return <button key={index} type="button" className="truncate text-accent underline" onClick={() => openVideoViewer(attachment.path!, sessionId)}>{attachment.name}</button>;
+									}
+									if (attachment.path && isModelPath(attachment.path)) {
+										return <button key={index} type="button" className="truncate text-accent underline" onClick={() => openModelViewer(attachment.path!)}>{attachment.name}</button>;
 									}
 									const image = attachmentImage(attachment);
 									return image

@@ -39,6 +39,16 @@ export function isVideoPath(path: string): boolean {
 	return /\.(mp4|webm|mov|m4v|mkv|avi|wmv)$/i.test(path);
 }
 
+/** 3D 보기 창에서 다루는 로컬 경로 (보고 파일의 종류는 file 그대로이고 확장자로 가린다). */
+export function isModelPath(path: string): boolean {
+	return /\.(glb|fbx|obj)$/i.test(path);
+}
+
+/** 3D 보기 창이 원본을 읽어도 되는 경로인지. 드라이브 경로만 되고, 드라이브 문자 뒤의 ':'(대체 데이터 스트림)은 막는다. */
+export function isReadableModelPath(path: string): boolean {
+	return !!native && isAutoReadablePath(path) && isModelPath(path) && !path.slice(2).includes(':');
+}
+
 export function localVideoUrl(path: string): string | undefined {
 	return native && isAutoReadablePath(path) && isVideoPath(path) && !path.slice(2).includes(':') ? native.fileUrl(path) : undefined;
 }

@@ -572,6 +572,7 @@ export interface ISessionHubService {
 
 	getSnapshot(): Promise<ISessionHubSnapshot>;
 	getHistory(sessionId: string): Promise<SessionEntry[]>;
+	readModelFile(path: string): Promise<ArrayBuffer>;
 	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
 	getRecentFolders(): Promise<string[]>;
 

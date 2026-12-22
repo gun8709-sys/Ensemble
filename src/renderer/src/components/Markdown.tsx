@@ -9,8 +9,9 @@ import remarkGfm from 'remark-gfm';
 import { normalizeLocalLinks, toLocalPath } from '@core/markdownPaths';
 import { native } from '../lib/engine';
 import { localImageUrl, openLocalFile } from '../lib/localFiles';
-import { isVideoPath } from '../lib/localFiles';
+import { isModelPath, isVideoPath } from '../lib/localFiles';
 import { openVideoViewer } from './VideoViewer';
+import { openModelViewer } from './ModelViewer';
 import { ZoomableImage, openImageViewer } from './ImageViewer';
 
 /** 남길 주소: 로컬 파일 경로, 웹 주소, 메일, 글 안 앵커. 나머지(상대 경로, //서버 같은 프로토콜 상대 주소, 모르는 형식)는 지운다. */
@@ -34,6 +35,7 @@ const mediaComponents = (sessionId?: string, reportText?: string): Components =>
 				if (path) {
 					const src = localImageUrl(path);
 					if (isVideoPath(path)) openVideoViewer(path, sessionId, reportText);
+					else if (isModelPath(path)) openModelViewer(path);
 					else if (src && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path)) openImageViewer([{ src, path }], 0, sessionId, reportText);
 					else openLocalFile(path);
 				} else if (/^https?:/i.test(href)) {

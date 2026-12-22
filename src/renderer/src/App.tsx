@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { Tip } from './components/Floating';
 import { MediaFeedbackHost } from './components/MediaFeedback';
 import { VideoViewerHost } from './components/VideoViewer';
+import { ModelViewerHost } from './components/ModelViewer';
 import { ImageViewerHost } from './components/ImageViewer';
 import { PromptHost } from './components/Prompt';
 import { StatusBar } from './components/StatusBar';
@@ -257,6 +258,7 @@ export function App() {
 			<PromptHost />
 			<ImageViewerHost />
 			<VideoViewerHost />
+			<ModelViewerHost />
 			<MediaFeedbackHost />
 		</MotionConfig>
 	);

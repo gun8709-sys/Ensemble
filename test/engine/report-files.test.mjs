@@ -103,6 +103,17 @@ async function agentReports(hub, cwd, name) {
 
 describe('보고에 원본 파일을 붙인다', () => {
 	let hub;
+	test('3D 원본을 다시 읽고 다른 형식과 네트워크 경로는 거부한다', async () => {
+		const path = join(hub.dir, '원본.GLB');
+		assert.deepEqual(files.findFileMentions('[모델](<C:/a b/c.GLB>) C:/out/d.fbx [모델](<C:/out/e.obj>)'), ['C:/a b/c.GLB', 'C:/out/d.fbx', 'C:/out/e.obj']);
+		for (const value of ['A', 'BC']) {
+			await writeFile(path, value);
+			assert.equal(Buffer.from(await hub.core.readModelFile(path)).toString(), value);
+		}
+		for (const bad of ['//server/share/a.glb', path + ':hidden.obj', path + '.txt', 'relative.fbx']) {
+			await assert.rejects(hub.core.readModelFile(bad), /모델 경로/);
+		}
+	});
 	before(async () => hub = await openHub());
 	after(async () => {
 		await hub.close();
