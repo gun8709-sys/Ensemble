@@ -446,6 +446,58 @@ describe('일감의 일생 (세션 허브)', () => {
 		}
 	});
 
+	for (const kind of ['claude', 'codex']) {
+		test(`도우미·리뷰어의 답은 끝난 일감에 늦게 와도 새 일감을 만들지 않는다 (${kind})`, async () => {
+			const hub = await openHub();
+			try {
+				const { core } = hub;
+				const session = await core.createSession({ kind, name: '본 세션' });
+				const reviewer = await core.createSession({ kind: 'claude', name: '검토자' });
+				await core.updateSession(reviewer.id, { reviewer: { role: '코드 리뷰어', scope: '코드 작업' } });
+				const other = await core.createSession({ kind: 'claude', name: '다른 세션' });
+				await core.sendMessage(session.id, '로그인 버그 고쳐줘', []);
+				const issueKey = async () => (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey;
+				let step = 0;
+				const work = task => hub.agentFor(session.id).emit({ type: 'tool-start', id: `w${++step}`, name: WORK_STATUS, title: '작업 알림', rawInput: { task, steps: [{ text: task, status: 'active' }] } });
+				hub.agentFor(session.id).emit({ type: 'tool-start', id: 'h1', name: REQUEST_HELPERS, title: '도우미 요청', rawInput: { tasks: [{ title: '화면 확인', instruction: '화면을 확인하세요.' }] } });
+				const helper = await until(async () => (await core.getSnapshot()).sessions.find(item => item.helperOf === session.id), '도우미');
+				await until(() => hub.agentFor(helper.id)?.sent.length, '도우미 지시 전달');
+
+				// 도우미가 일을 알려도 본 세션의 일감에 이름만 올린다.
+				hub.agentFor(helper.id).emit({ type: 'tool-start', id: 'hw', name: WORK_STATUS, title: '작업 알림', rawInput: { task: '화면 확인 중' } });
+				await core.runtimes.get(helper.id).taskQueue;
+
+				// 일하는 중에 온 답이 줄을 섰다가 일감이 끝난 뒤 넘어가도 같다.
+				await core.sendBetweenSessions(reviewer.id, session.id, '중간 의견');
+				await core.setTaskStatus('AI-1', 'review');
+				await core.setTaskStatus('AI-1', 'done');
+				await hub.agentFor(session.id).reply('고쳤습니다.');
+				if (kind === 'codex') {
+					await until(() => hub.agentFor(session.id).sent.at(-1).text.includes('중간 의견'), '줄 선 답 전달');
+					await hub.agentFor(session.id).reply('의견을 봤습니다.');
+				}
+				await untilSettled(core, session.id);
+				for (const from of [helper, reviewer]) {
+					await core.sendBetweenSessions(from.id, session.id, '늦은 답');
+					work(`${from.name} 답 반영`);
+					await core.runtimes.get(session.id).taskQueue;
+					assert.equal(await issueKey(), 'AI-1');
+					await hub.agentFor(session.id).reply('확인했습니다.');
+					await untilSettled(core, session.id);
+				}
+				assert.deepStrictEqual((await core.getTasks()).map(item => [item.issueKey, item.status]), [['AI-1', 'done']]);
+
+				// 보통 세션이 맡긴 일은 지금처럼 새 일감이 된다.
+				await core.sendBetweenSessions(other.id, session.id, '결제 문서도 정리해줘');
+				work('결제 문서 정리');
+				await until(async () => await issueKey() === 'AI-2', '새 일감 AI-2');
+			} finally {
+				await hub.close();
+				await removeDir(hub.dir);
+			}
+		});
+	}
+
 	test('끝난 일감의 세션은 새 일을 받고 새 일감을 만든다. 지시에 일감 키를 적으면 그 일감으로 돌아간다', async () => {
 		const hub = await openHub();
 		try {

@@ -120,6 +120,8 @@ interface IQueuedMessage {
 	readonly helperId?: string;
 	readonly text: string;
 	readonly noticeKey?: string;
+	/** 도우미·리뷰어의 답이나 공지. 넘길 때 맡은 일감이 끝났어도 새 일감으로 떠나지 않는다. */
+	readonly keepTask?: boolean;
 	readonly attachments: readonly ISessionAttachment[];
 }
 
@@ -744,7 +746,7 @@ export class SessionHubCore implements ISessionHubService {
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
-				queued: runtime.queued.length ? runtime.queued.map(item => ({ feedbackKey: item.feedbackKey, hurryKey: item.hurryKey, helperId: item.helperId, noticeKey: item.noticeKey, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
+				queued: runtime.queued.length ? runtime.queued.map(item => ({ feedbackKey: item.feedbackKey, hurryKey: item.hurryKey, helperId: item.helperId, noticeKey: item.noticeKey, keepTask: item.keepTask, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
@@ -2560,7 +2562,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.scheduleIdle(runtime);
 			return;
 		}
-		await this.leaveFinishedWork(runtime, next.text);
+		if (!next.keepTask) { await this.leaveFinishedWork(runtime, next.text); }
 		if (runtime.queued[0] !== next || this.inReview(runtime)) { return; }
 		runtime.queued.shift();
 		this.changed(true, true);
@@ -2695,7 +2697,7 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 에이전트에게 메시지를 넘긴다. 쉬고 있으면 깨우고, Codex 가 작업 중이면 줄을 세운다. */
-	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime, feedbackKey?: string, hurryKey?: string): Promise<void> {
+	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime, feedbackKey?: string, hurryKey?: string, keepTask?: boolean): Promise<void> {
 		// 그 AI 의 CLI 파일을 바꾸는 중이면 끝난 뒤 띄운다 (바뀌는 중인 파일을 띄우지 않게). 기다리는 동안 대화에 알린다.
 		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
 			this.touch(runtime, 'CLI 업데이트가 끝나면 넘깁니다');
@@ -2711,7 +2713,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.assertAvailable(runtime.record.issueKey);
 		}
 		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
-			runtime.queued.push({ text, attachments, noticeKey, feedbackKey, hurryKey });
+			runtime.queued.push({ text, attachments, noticeKey, feedbackKey, hurryKey, keepTask });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
 			return;
 		}
@@ -3004,9 +3006,13 @@ export class SessionHubCore implements ISessionHubService {
 	 * raw: 글을 그대로 넘긴다 (세션 메시지 머리말을 붙이지 않는다).
 	 */
 	private async receiveFromSession(to: IRuntime, from: { id: string; name: string }, text: string, options: { readonly keepWork?: boolean; readonly raw?: boolean; readonly journal?: boolean; readonly keepAwaiting?: boolean; readonly noticeKey?: string } = {}): Promise<void> {
+		// 도우미와 리뷰어의 답은 맡긴 일감에 딸린 글이다. 일감이 끝난 뒤 늦게 와도 새 일감을 만들지 않는다.
+		// 기다리는 사이 도우미가 닫힐 수 있어 보낸 세션을 먼저 본다.
+		const sender = this.runtimes.get(from.id);
+		const keepTask = !!options.keepWork || (!!sender && (this.isHelper(sender) || !!sender.record.reviewer));
 		await to.taskQueue;
 		this.assertAvailable(to.record.issueKey);
-		if (!options.keepWork) { await this.leaveFinishedWork(to, text); }
+		if (!keepTask) { await this.leaveFinishedWork(to, text); }
 		await this.loadEntries(to);
 		if (to.joiningHelper || to.record.helperResult) { throw new Error('결과를 이관 중인 도우미입니다.'); }
 		await this.addEntry(to, { id: this.newEntryId(), ts: Date.now(), type: 'user', text, from });
@@ -3025,7 +3031,7 @@ export class SessionHubCore implements ISessionHubService {
 			});
 		}
 		const wrapped = options.raw ? text : `[세션 메시지] 보낸 세션: ${from.name} (ID ${from.id})\n\n${text}\n\n(답하려면 session_send 도구로 to="${from.id}" 에 보내세요.)`;
-		await this.deliver(to, wrapped, [], options.noticeKey).catch(error => this.notice(to, 'error', (error as Error).message));
+		await this.deliver(to, wrapped, [], options.noticeKey, undefined, undefined, undefined, keepTask).catch(error => this.notice(to, 'error', (error as Error).message));
 		this.changed();
 	}
 
