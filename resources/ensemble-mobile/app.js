@@ -265,6 +265,8 @@
 		codex: { fill: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z' },
 		back: 'M15 5l-7 7 7 7',
 		plus: 'M12 5v14M5 12h14',
+		zoomIn: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM15.5 15.5 20 20M10.5 7.5v6M7.5 10.5h6',
+		zoomOut: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM15.5 15.5 20 20M7.5 10.5h6',
 		more: 'M5 12h.01M12 12h.01M19 12h.01',
 		image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
 		attach: 'M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9',
@@ -6110,7 +6112,7 @@
 		root.textContent = '';
 		const bar = header(issueKey, '', {
 			back: '#/tasks',
-			actions: [{ node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
+			actions: [{ node: taskZoomTools() }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
 		});
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
@@ -6118,7 +6120,105 @@
 		page.appendChild(el('p', 'boot', '일감 흐름을 불러오는 중…'));
 		root.appendChild(page);
 		taskPage = { issueKey, bar, page, data: null, first: true, observer: null, frame: 0 };
+		bindTaskZoom(taskPage);
 		refreshTask();
+	}
+
+	// 넓은 화면(태블릿, PC 모드)의 일감 상세 배율. 두 손가락, Ctrl+휠, 머리줄 단추로 바꾸고 이 기기에 기억한다.
+	const TASK_ZOOM_KEY = 'ens-task-zoom';
+	const clampTaskZoom = value => Math.max(0.5, Math.min(2.5, value));
+	let taskZoom = 1;
+	let taskZoomSave = 0;
+	try { taskZoom = clampTaskZoom(Number(localStorage.getItem(TASK_ZOOM_KEY)) || 1); } catch { /* 기본 배율로 연다 */ }
+
+	function taskZoomTools() {
+		const tools = el('div', 'task-zoom-tools');
+		const step = delta => () => setTaskZoom(Math.round(taskZoom * 10 + delta) / 10);
+		const reset = button('task-zoom-reset', Math.round(taskZoom * 100) + '%', () => setTaskZoom(1));
+		tools.append(iconButton('zoomOut', '축소', step(-1)), tip(reset, '배율 ' + reset.textContent + ' · 원래 크기로'), iconButton('zoomIn', '확대', step(1)));
+		return tools;
+	}
+
+	/** 배율을 바꾼다. from 에 있던 내용이 to 자리에 오게 스크롤을 맞춘다 (없으면 화면 가운데를 지킨다). */
+	function setTaskZoom(next, from, to) {
+		const view = taskPage;
+		if (!view || !isWide()) {
+			return;
+		}
+		const body = view.page.querySelector('.task-zoom');
+		const box = view.page.getBoundingClientRect();
+		from = from || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+		to = to || from;
+		const hit = document.elementFromPoint(from.x, from.y);
+		const anchor = body && (body.contains(hit) ? hit : body);
+		const old = anchor && anchor.getBoundingClientRect();
+		taskZoom = clampTaskZoom(next);
+		const reset = view.bar.querySelector('.task-zoom-reset');
+		reset.textContent = Math.round(taskZoom * 100) + '%';
+		reset.setAttribute('aria-label', '배율 ' + reset.textContent + ' · 원래 크기로');
+		// 벌리는 동안 움직일 때마다 저장하지 않고 멈춘 뒤 한 번만 저장한다.
+		clearTimeout(taskZoomSave);
+		taskZoomSave = setTimeout(() => {
+			try { localStorage.setItem(TASK_ZOOM_KEY, String(taskZoom)); } catch { /* 이번 실행에만 적용 */ }
+		}, 300);
+		if (!body) {
+			return;
+		}
+		body.style.zoom = String(taskZoom);
+		const now = anchor.getBoundingClientRect();
+		view.page.scrollTop += now.top + (from.y - old.top) / (old.height || 1) * now.height - to.y;
+		const wrap = body.querySelector('.tflow-wrap');
+		if (wrap && wrap.contains(anchor)) {
+			wrap.scrollLeft += (now.left + (from.x - old.left) / (old.width || 1) * now.width - to.x) / taskZoom;
+		}
+		scheduleTaskEdges(view);
+	}
+
+	/** 넓은 화면에서만 붙인다. 폭이 700px 을 넘나들면 화면을 새로 그리며 다시 부른다. */
+	function bindTaskZoom(view) {
+		if (!isWide()) {
+			return;
+		}
+		const page = view.page;
+		let pinch = null;
+		const read = touches => {
+			const [a, b] = touches;
+			return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1 };
+		};
+		const start = event => {
+			pinch = event.touches.length === 2 ? { ...read(event.touches), zoom: taskZoom } : null;
+			view.pinching = !!pinch;
+			if (!pinch && view.redraw && taskPage === view) {
+				view.redraw = false;
+				drawTask(view);
+			}
+			if (pinch && event.cancelable) {
+				event.preventDefault();
+			}
+		};
+		page.addEventListener('touchstart', start, { passive: false });
+		page.addEventListener('touchmove', event => {
+			if (!pinch || event.touches.length !== 2) {
+				return;
+			}
+			if (event.cancelable) {
+				event.preventDefault();
+			}
+			const now = read(event.touches);
+			// 이미 스크롤 중이면(막을 수 없는 이벤트) 브라우저가 손가락을 따라 옮기므로 여기서 또 옮기지 않는다.
+			setTaskZoom(pinch.zoom * now.distance / pinch.distance, event.cancelable ? pinch : now, now);
+			pinch.x = now.x;
+			pinch.y = now.y;
+		}, { passive: false });
+		page.addEventListener('touchend', start);
+		page.addEventListener('touchcancel', start);
+		page.addEventListener('wheel', event => {
+			if (!event.ctrlKey) {
+				return;
+			}
+			event.preventDefault();
+			setTaskZoom(taskZoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) / 1000), { x: event.clientX, y: event.clientY });
+		}, { passive: false });
 	}
 
 	/** 잘못 만들어진 일감을 지운다. 그 일감을 든 세션은 일감에서 풀린다. */
@@ -6177,6 +6277,11 @@
 	}
 
 	function drawTask(view) {
+		// 벌리는 중에 본문을 새로 만들면 손가락이 닿은 요소가 사라져 이벤트가 끊긴다. 손을 뗀 뒤 그린다.
+		if (view.pinching) {
+			view.redraw = true;
+			return;
+		}
 		const data = view.data;
 		const task = data.task;
 		const page = view.page;
@@ -6195,9 +6300,12 @@
 			view.observer = null;
 		}
 		page.textContent = '';
-		page.appendChild(taskHero(task, data.events.length));
+		const body = el('div', 'task-zoom');
+		body.style.zoom = isWide() ? String(taskZoom) : '';
+		page.appendChild(body);
+		body.appendChild(taskHero(task, data.events.length));
 		if (!data.events.length) {
-			page.appendChild(el('p', 'section-empty', '아직 기록된 일이 없습니다. 에이전트가 이 일감의 일을 시작하면 사건이 카드로 쌓입니다.'));
+			body.appendChild(el('p', 'section-empty', '아직 기록된 일이 없습니다. 에이전트가 이 일감의 일을 시작하면 사건이 카드로 쌓입니다.'));
 			return;
 		}
 
@@ -6228,7 +6336,7 @@
 		edges.setAttribute('aria-hidden', 'true');
 		graph.appendChild(edges);
 		wrap.appendChild(graph);
-		page.appendChild(wrap);
+		body.appendChild(wrap);
 
 		const cards = new Map();
 		const nodes = data.flow.nodes.filter(node => events.has(node.id)).sort((a, b) => a.row - b.row || a.column - b.column);
@@ -6702,8 +6810,15 @@
 			return;
 		}
 		const origin = graph.getBoundingClientRect();
-		layer.setAttribute('width', String(graph.scrollWidth));
-		layer.setAttribute('height', String(graph.scrollHeight));
+		// 확대한 만큼 커진 화면 좌표를 선을 그리는 좌표로 되돌린다.
+		const zoom = graph.currentCSSZoom || origin.width / graph.offsetWidth || 1;
+		// 앞서 그린 선의 크기가 남아 있으면 줄였을 때 흐름 칸이 헛되이 스크롤된다. 비우고 잰다.
+		layer.setAttribute('width', '0');
+		layer.setAttribute('height', '0');
+		const width = graph.scrollWidth;
+		const height = graph.scrollHeight;
+		layer.setAttribute('width', String(width));
+		layer.setAttribute('height', String(height));
 		for (const edge of view.lines) {
 			const fromCard = view.cards.get(edge.from);
 			const toCard = view.cards.get(edge.to);
@@ -6712,10 +6827,10 @@
 			}
 			const from = fromCard.getBoundingClientRect();
 			const to = toCard.getBoundingClientRect();
-			const x1 = from.left + from.width / 2 - origin.left;
-			const y1 = from.bottom - origin.top;
-			const x2 = to.left + to.width / 2 - origin.left;
-			const y2 = to.top - origin.top;
+			const x1 = (from.left + from.width / 2 - origin.left) / zoom;
+			const y1 = (from.bottom - origin.top) / zoom;
+			const x2 = (to.left + to.width / 2 - origin.left) / zoom;
+			const y2 = (to.top - origin.top) / zoom;
 			const bend = Math.max(14, (y2 - y1) / 2);
 			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 			path.setAttribute('d', Math.abs(x1 - x2) < 1 ? 'M ' + x1 + ' ' + y1 + ' L ' + x2 + ' ' + y2 : 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + bend) + ', ' + x2 + ' ' + (y2 - bend) + ', ' + x2 + ' ' + y2);

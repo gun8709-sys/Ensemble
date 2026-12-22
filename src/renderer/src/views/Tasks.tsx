@@ -3,7 +3,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
 	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, ClipboardCheck, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
-	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X,
+	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
@@ -19,6 +19,7 @@ import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
 import { navigate, openChat } from '../lib/nav';
 import { attempt, toast, useStore } from '../lib/store';
+import { useDetailZoom } from '../components/useDetailZoom';
 import { usePanelWidth } from '../components/usePanelWidth';
 import { openNewSession } from './NewSession';
 import { ReportItem } from './Reports';
@@ -234,7 +235,7 @@ function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITas
 		return <div className="py-6 text-center text-[12px] text-faint">흐름이 없습니다</div>;
 	}
 	return (
-		<div className="overflow-auto pb-2">
+		<div data-zoom-scroll className="overflow-auto pb-2">
 			<div className="relative" style={{ width, height: height + 24 }}>
 				<div className="absolute left-0 right-0 top-0 flex">
 					{layout.lanes.map(lane => (
@@ -508,14 +509,21 @@ function TaskDetail({ task }: { task: ITask }) {
 	const units = useMemo(() => new Map((work?.units ?? []).map(unit => [unit.headId, unit])), [work]);
 	const team = useTaskTeam(task, events);
 	const previous = team.rows.find(row => !row.helper && row.session)?.session;
+	const { zoom, setZoom, stepZoom, pageRef, bodyRef } = useDetailZoom();
 	return (
 		<>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
 				<span className="font-mono text-[12px] text-muted">{task.issueKey}</span>
 				<div className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{task.title}</div>
+				<div className="flex shrink-0 items-center">
+					<IconButton icon={ZoomOut} label="축소 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(-1)} />
+					<button type="button" title="원래 크기" className="no-drag w-10 text-center text-[11px] tabular-nums text-muted hover:text-fg" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+					<IconButton icon={ZoomIn} label="확대 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(1)} />
+				</div>
 				<IconButton icon={X} label="닫기" onClick={() => navigate({ name: 'tasks' })} />
 			</div>
-			<div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+			<div ref={pageRef} className="min-h-0 flex-1 touch-pan-x touch-pan-y overflow-y-auto p-4">
+			<div ref={bodyRef} className="space-y-4" style={{ zoom }}>
 				{task.purpose && <div className="rounded-xl bg-sunken px-3 py-2 text-[12.5px]"><div className="mb-0.5 text-[11px] font-medium text-faint">목적</div><Markdown text={task.purpose} /></div>}
 				<div className="flex flex-wrap items-center gap-2">
 					<select aria-label="일감 상태" value={task.status} onChange={event => moveTask(task, event.target.value as TaskStatus)} className="h-7 rounded-lg border border-line bg-sunken px-2 text-[12px] outline-none">
@@ -572,6 +580,7 @@ function TaskDetail({ task }: { task: ITask }) {
 						<div className="flex flex-wrap gap-1">{task.changes.map(change => <Chip key={change}><GitCommitHorizontal size={11} />{change}</Chip>)}</div>
 					</div>
 				)}
+			</div>
 			</div>
 		</>
 	);
