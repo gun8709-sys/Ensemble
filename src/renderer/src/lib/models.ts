@@ -18,6 +18,7 @@ export function effortsFor(options: IProviderOptions, model: string | undefined)
 /**
  * 세션의 모델 고르기 목록. 에이전트가 알려 준 실제 모델(modelInUse)을 알면 고른 항목 이름에 판까지 보인다.
  * 모델을 고르지 않았으면 "기본 · Opus 5.5", 계열만 골랐으면(opus) "Opus 5.5".
+ * 고른 모델이 목록에서 빠졌어도(CLI 업데이트 등) 무엇을 골랐는지 보이게 끝에 붙인다.
  */
 export function sessionModelChoices(options: IProviderOptions, session: { readonly model?: string; readonly modelInUse?: string }): IChoice[] {
 	if (!options.models.length) {
@@ -25,5 +26,8 @@ export function sessionModelChoices(options: IProviderOptions, session: { readon
 	}
 	const inUse = session.modelInUse;
 	const first = { id: '', label: !session.model && inUse ? `기본 · ${inUse}` : defaultModelLabel(options) };
-	return [first, ...options.models.map(choice => choice.id === session.model && inUse && inUse.toLowerCase().startsWith(choice.label.toLowerCase()) ? { ...choice, label: inUse } : choice)];
+	const family = (label: string) => label.toLowerCase().split(' ')[0];
+	const models = options.models.map(choice => choice.id === session.model && inUse && family(inUse) === family(choice.label) ? { ...choice, label: inUse } : choice);
+	const missing = session.model && !options.models.some(choice => choice.id === session.model) ? [{ id: session.model, label: inUse ?? session.model }] : [];
+	return [first, ...models, ...missing];
 }

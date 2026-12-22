@@ -576,10 +576,13 @@ export function allowedHelperChoice(requested: string | undefined, ceiling: stri
 	return limit >= 0 && want >= limit ? requested : undefined;
 }
 
-/** Claude 모델 이름(별칭이나 claude-opus-5-5 같은 ID)을 별칭으로. 모르는 이름은 undefined. */
+/** 아는 Claude 모델 계열 (높은 것부터). */
+export const CLAUDE_FAMILIES: readonly string[] = ['fable', 'opus', 'sonnet', 'haiku'];
+
+/** Claude 모델 이름(별칭이나 claude-opus-5-5 같은 ID)을 별칭으로. 새 계열은 claude-<계열>-<판> 꼴에서 읽는다. 모르는 이름은 undefined. */
 export function claudeModelFamily(model: string | undefined): string | undefined {
 	const lower = model?.toLowerCase() ?? '';
-	return ['fable', 'opus', 'sonnet', 'haiku'].find(family => lower.includes(family));
+	return CLAUDE_FAMILIES.find(family => lower.includes(family)) ?? /^claude-(?<family>[a-z]+)-\d/.exec(lower)?.groups?.['family'];
 }
 
 /** 요청과 응답을 맞추는 열쇠. */

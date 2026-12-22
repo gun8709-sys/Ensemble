@@ -644,6 +644,7 @@
 		// 받았으면 닿은 것이다. 기다림 요청(최대 35초)이 돌아오기 전에도 끊김 띠를 내린다.
 		state.failures = 0;
 		setOffline(false);
+		refreshKindOptions(state.snapshot && state.snapshot.modelKeys, snapshot.modelKeys);
 		state.snapshot = snapshot;
 		state.gen = snapshot.gen;
 		renderForSnapshot();
@@ -2971,15 +2972,41 @@
 		}
 		loadingKinds.add(kind);
 		try {
-			state.kindOptions[kind] = await api('/api/options', { kind });
+			const options = await api('/api/options', { kind });
+			// 받는 사이에 새로 받은 것이 있으면 덮지 않는다.
+			state.kindOptions[kind] = state.kindOptions[kind] || options;
 			if (composer) {
 				composer.refresh();
 			}
 		} catch (error) {
 			// 옛 PC 앙상블은 이 기능이 없다. 설정 줄을 보이지 않는다.
-			state.kindOptions[kind] = null;
+			state.kindOptions[kind] = state.kindOptions[kind] || null;
 		} finally {
 			loadingKinds.delete(kind);
+		}
+	}
+
+	const kindRefreshes = {};
+
+	/** PC 의 모델 목록이 바뀌었으면(CLI 업데이트 등) 받아 둔 선택지를 새로 받는다. 받는 동안에는 쓰던 것을 보인다. */
+	function refreshKindOptions(before, after) {
+		for (const kind of Object.keys(after || {})) {
+			if (before && before[kind] !== after[kind] && (state.kindOptions[kind] || loadingKinds.has(kind) || kindOptionLoads[kind])) {
+				const turn = kindRefreshes[kind] = (kindRefreshes[kind] || 0) + 1;
+				api('/api/options', { kind }).then(options => {
+					// 늦게 온 옛 응답은 버린다.
+					if (kindRefreshes[kind] !== turn) { return; }
+					state.kindOptions[kind] = options;
+					const picked = state.dispatchSettings && state.dispatchSettings[kind];
+					if (picked) {
+						state.dispatchSettings[kind] = fitSettings(options, picked);
+					}
+					if (composer) {
+						composer.refresh();
+					}
+					drawPlan();
+				}, () => undefined);
+			}
 		}
 	}
 
@@ -3007,12 +3034,19 @@
 		}
 		if (!kindOptionLoads[kind]) {
 			kindOptionLoads[kind] = api('/api/options', { kind }).then(options => options, () => null).then(options => {
-				state.kindOptions[kind] = options;
+				state.kindOptions[kind] = state.kindOptions[kind] || options;
 				delete kindOptionLoads[kind];
-				return options;
+				return state.kindOptions[kind];
 			});
 		}
 		return kindOptionLoads[kind];
+	}
+
+	/** 새로 받은 목록에 없는 값은 기본으로 돌린다 (보낸 뒤 조용히 바뀌지 않게). */
+	function fitSettings(options, picked) {
+		const model = picked.model === options.defaultModel || options.models.some(choice => choice.id === picked.model && !choice.disabled) ? picked.model : '';
+		const effort = effortsFor(options, model).some(choice => choice.id === picked.effort) ? picked.effort : '';
+		return { ...picked, model, effort };
 	}
 
 	/** 새로 만들 세션의 처음 설정: 그 에이전트의 기본값. */
@@ -3087,7 +3121,7 @@
 		if (session && options === undefined) {
 			loadKindOptions(session.kind);
 		}
-		const signature = session && options ? JSON.stringify([session.id, session.kind, session.model, session.modelInUse, session.effort, session.permissionMode, session.autoCompact, session.pendingSettings, session.state, session.contextWindow]) : '';
+		const signature = session && options ? JSON.stringify([session.id, session.kind, session.model, session.modelInUse, session.effort, session.permissionMode, session.autoCompact, session.pendingSettings, session.state, session.contextWindow, options.models, options.modelEfforts]) : '';
 		if (container.dataset.signature === signature) {
 			return;
 		}
@@ -3100,8 +3134,11 @@
 		const change = setting => (picked, label) => changeSetting(container, session, setting, picked, label);
 		// 에이전트가 알려 준 실제 모델(modelInUse)을 알면 고른 항목 이름에 판까지 보인다 (기본 · Opus 5.5 / Opus 5.5).
 		const inUse = session.modelInUse;
+		const family = label => label.toLowerCase().split(' ')[0];
+		// 고른 모델이 목록에서 빠졌어도 무엇을 골랐는지 보이게 끝에 붙인다.
+		const missing = session.model && !options.models.some(choice => choice.id === session.model) ? [{ id: session.model, label: inUse || session.model }] : [];
 		const models = options.models.length ? [{ id: '', label: !session.model && inUse ? '기본 · ' + inUse : options.fallbackModel ? '기본 · ' + options.fallbackModel.label : '기본 모델' }]
-			.concat(options.models.map(choice => choice.id === session.model && inUse && inUse.toLowerCase().indexOf(choice.label.toLowerCase()) === 0 ? Object.assign({}, choice, { label: inUse }) : choice)) : [];
+			.concat(options.models.map(choice => choice.id === session.model && inUse && family(inUse) === family(choice.label) ? Object.assign({}, choice, { label: inUse }) : choice), missing) : [];
 		const efforts = options.efforts.length ? [{ id: '', label: '기본 깊이' }].concat(effortsFor(options, session.model)) : [];
 		if (models.length) {
 			container.appendChild(settingChip('cpu', options.modelNotice ? '모델 · ' + options.modelNotice : '모델', models, session.model || '', { pending: pending('model'), change: change('model') }));

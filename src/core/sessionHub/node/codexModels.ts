@@ -2,6 +2,7 @@
 // Codex 설정(config.toml)의 모델을 이 계정에서 쓸 수 없으면, 앙상블이 쓸 수 있는 모델을 골라 직접 넘긴다.
 
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import { join } from 'path';
 import { IChoice } from '../common/sessionHub.js';
 import { codexHome } from './providerStatus.js';
@@ -312,47 +313,79 @@ export async function loadCodexCatalog(): Promise<ICodexCatalog | undefined> {
 	return withNewerModels({ models, configuredModel: config.model, configuredEffort: config.effort, cliVersion, at: Date.now() }, caches);
 }
 
+/** 목록을 못 받은 뒤 다시 해 보기까지의 시간. */
+const RETRY_MS = 60_000;
+
 /**
  * 받아 온 목록을 들고 있는다. 처음 한 번만 기다리게 하고, 오래되면 들고 있는 값을 주면서 뒤에서 새로 받는다.
  */
-export class CodexModelCatalog {
+export class ModelCatalog<T extends { readonly models: readonly object[]; readonly at: number }> {
 
-	private current: ICodexCatalog | undefined;
-	private pending: Promise<ICodexCatalog | undefined> | undefined;
+	private current: T | undefined;
+	private pending: Promise<T | undefined> | undefined;
+	private failedAt = -Infinity;
+	/** 목록의 내용이 바뀌면 달라지는 값. */
+	key = '';
 
 	constructor(
-		private readonly loader: (() => Promise<ICodexCatalog | undefined>) | undefined,
+		private readonly loader: (() => Promise<T | undefined>) | undefined,
 		private readonly maxAgeMs = 30 * 60_000,
+		private readonly changed?: () => void,
 	) { }
 
-	get value(): ICodexCatalog | undefined {
+	get value(): T | undefined {
 		return this.current;
 	}
 
-	async ensure(force = false): Promise<ICodexCatalog | undefined> {
+	/** waitMs 를 주면 그만큼만 기다리고, 늦으면 들고 있는 값(없으면 undefined)을 준다. 받기는 뒤에서 이어진다. */
+	async ensure(force = false, waitMs?: number): Promise<T | undefined> {
 		if (!this.loader) {
 			return undefined;
 		}
 		if (!force && this.current) {
-			if (Date.now() - this.current.at > this.maxAgeMs) {
+			if (Date.now() - this.current.at > this.maxAgeMs && Date.now() - this.failedAt >= RETRY_MS) {
 				void this.load();
 			}
 			return this.current;
 		}
-		return this.load();
+		// 방금 못 받았으면 화면을 열 때마다 다시 기다리게 하지 않는다.
+		if (!force && !this.pending && Date.now() - this.failedAt < RETRY_MS) {
+			return undefined;
+		}
+		// 새로 받으라는 때(CLI 업데이트 등)에는 하던 받기가 옛 목록일 수 있어, 끝난 뒤 다시 받는다.
+		const loading = force && this.pending ? this.pending.then(() => this.load()) : this.load();
+		if (waitMs === undefined) {
+			return loading;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<T | undefined>(resolve => { timer = setTimeout(() => resolve(this.current), waitMs); });
+		return Promise.race([loading, late]).finally(() => clearTimeout(timer));
 	}
 
-	private load(): Promise<ICodexCatalog | undefined> {
+	private load(): Promise<T | undefined> {
 		if (!this.pending && this.loader) {
 			this.pending = this.loader()
 				.then(value => {
-					if (value) {
-						this.current = value;
+					if (!value) {
+						return this.failed();
 					}
-					return this.current;
-				}, () => this.current)
+					const { at: _at, ...content } = value;
+					const key = createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 12);
+					const differs = key !== this.key;
+					this.current = value;
+					this.key = key;
+					if (differs) {
+						this.changed?.();
+					}
+					return value;
+				}, () => this.failed())
 				.finally(() => this.pending = undefined);
 		}
 		return this.pending ?? Promise.resolve(this.current);
+	}
+
+	private failed(): T | undefined {
+		this.failedAt = Date.now();
+		return this.current;
 	}
 }

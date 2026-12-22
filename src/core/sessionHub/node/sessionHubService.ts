@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash, randomUUID } from 'crypto';
 import {
-	aliasFromText, allowedHelperChoice, claudeModelFamily, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
+	aliasFromText, allowedHelperChoice, DEFAULT_IDLE_CLEANUP_MS, helperRequestKey, IDispatchCandidate, IDispatchPlan, IHelperTask, isHelperRequestTool, isStale, modelDisplayName, requestedSettings, unreadSettings, withoutSettingRequests,
 	MAX_ACTIVE_HELPERS, MAX_HELPERS_PER_REQUEST, normalizeAlias, parseHelperRequest, planDispatch, withoutKindRequest,
 	DEFAULT_USAGE_ROUTING, IKindUsage, IUsagePreference, IUsageRouting, normalizeUsageRouting, remainingPercent, usagePreference,
 	DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder,
@@ -28,7 +28,8 @@ import { AgentEvent, AgentProcessFactory, CONCISE_STYLE, IAgentProcess, QUICK_FO
 import { IBusMessage, IBusSessionInfo, SessionHubBusClient } from './sessionHubBusClient.js';
 import { appendFileDurable, DurableAppender, writeFileDurable } from './durableFiles.js';
 import { TaskJournal } from './taskJournal.js';
-import { CODEX_UPDATE_COMMAND, CodexModelCatalog, codexEffortChoices, EFFORT_ORDER, codexModelChoices, codexModelLabel, codexModelNotice, defaultCodexModel, ICodexCatalog, loadCodexCatalog, looksUnsupportedModel, needsNewerCli, resolveCodexChoice } from './codexModels.js';
+import { claudeEffortChoices, claudeFamilyOf, claudeFamilyOrder, claudeListedFamilies, claudeModelChoices, claudeModelEfforts, claudeModelId, claudeWithin, IClaudeCatalog, loadClaudeCatalog } from './claudeModels.js';
+import { CODEX_UPDATE_COMMAND, ModelCatalog, codexEffortChoices, EFFORT_ORDER, codexModelChoices, codexModelLabel, codexModelNotice, defaultCodexModel, ICodexCatalog, loadCodexCatalog, looksUnsupportedModel, needsNewerCli, resolveCodexChoice } from './codexModels.js';
 import { CliUpdater } from './cliUpdater.js';
 import { ICliUpdatePolicy } from '../common/cliUpdate.js';
 import { limitResetFromText, looksLimited, looksLoggedOut, ProviderMonitor } from './providerStatus.js';
@@ -255,6 +256,8 @@ interface ISessionHubCoreOptions {
 	readonly checkProviders?: boolean;
 	/** Codex 모델 목록을 받는 방법. 없으면 checkProviders 일 때만 실제 Codex 에서 받는다. */
 	readonly codexModels?: () => Promise<ICodexCatalog | undefined>;
+	/** Claude 모델 목록을 받는 방법. 없으면 checkProviders 일 때만 실제 Claude CLI 에서 받는다. */
+	readonly claudeModels?: () => Promise<IClaudeCatalog | undefined>;
 	/**
 	 * PC 자원(CPU·메모리) 사용을 재는 방법. agentPids 는 떠 있는 모든 에이전트의 프로세스 번호다(그 자손까지 에이전트 몫으로 잰다).
 	 * 없으면 이 PC 를 직접 잰다. 도우미를 몇 개 띄울지 정할 때 쓴다.
@@ -264,14 +267,6 @@ interface ISessionHubCoreOptions {
 	readonly helperQueueCheckMs?: number;
 	log(message: string): void;
 }
-
-const CLAUDE_MODELS: IChoice[] = [
-	{ id: 'fable', label: 'Fable', description: '가장 지능이 높은 모델' },
-	{ id: 'opus', label: 'Opus' },
-	{ id: 'sonnet', label: 'Sonnet' },
-	{ id: 'haiku', label: 'Haiku', description: '가장 빠른 모델' },
-];
-const CLAUDE_EFFORTS: IChoice[] = ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, label: id }));
 
 /** 지시에 설정처럼 적었는데 읽지 못한 말을 알리는 한 줄 ("오퍼그 높음 으로" 등). 없으면 undefined. */
 function unreadSettingsNote(text: string, options: IProviderOptions, kind: SessionKind): string | undefined {
@@ -319,6 +314,9 @@ function permissionAllows(kind: string, mode: string, toolName: string | undefin
 	}
 	return mode === 'bypassPermissions' || (mode === 'acceptEdits' && EDIT_TOOLS.has(toolName));
 }
+
+/** Claude 모델 목록을 처음 받을 때 기다리는 시간. 늦으면 계열 이름 넷으로 먼저 보이고, 받는 대로 화면이 바뀐다. */
+const CLAUDE_MODELS_WAIT_MS = 3000;
 
 const KIND_LABELS: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 
@@ -394,7 +392,9 @@ export class SessionHubCore implements ISessionHubService {
 	private readonly providers: ProviderMonitor;
 	readonly onProviders: Listen<readonly IProviderStatus[]>;
 	/** 이 계정에서 쓸 수 있는 Codex 모델. */
-	private readonly codexModels: CodexModelCatalog;
+	private readonly codexModels: ModelCatalog<ICodexCatalog>;
+	/** 지금 Claude CLI 로 쓸 수 있는 모델. */
+	private readonly claudeModels: ModelCatalog<IClaudeCatalog>;
 
 	private readonly runtimes = new Map<string, IRuntime>();
 	private groups: ISessionHubGroup[] = [];
@@ -465,18 +465,22 @@ export class SessionHubCore implements ISessionHubService {
 		this.providers = new ProviderMonitor(options.dataDir, options.log);
 		this.teardown.add(() => this.providers.dispose());
 		this.onProviders = this.providers.onChange;
-		this.codexModels = new CodexModelCatalog(options.codexModels ?? (options.checkProviders ? loadCodexCatalog : undefined));
+		this.codexModels = new ModelCatalog(options.codexModels ?? (options.checkProviders ? loadCodexCatalog : undefined), undefined, () => this.changed(false));
+		const loadClaude = options.claudeModels ?? (options.checkProviders ? loadClaudeCatalog : undefined);
+		this.claudeModels = new ModelCatalog(loadClaude && (async () => {
+			// 업데이트로 바뀌는 중인 실행 파일을 띄우지 않는다.
+			await this.cliUpdater.whenIdle(SessionKind.Claude);
+			return loadClaude();
+		}), undefined, () => this.changed(false));
 		this.cliUpdater = new CliUpdater({
 			log: options.log,
 			// 그 AI 로 일하는 세션(줄 선 메시지가 있는 세션 포함)이 있으면 올리지 않는다.
 			busy: kind => [...this.runtimes.values()].some(runtime => runtime.record.kind === kind && (runtime.state === 'busy' || runtime.queued.length > 0)),
 			changed: () => this.changed(),
 			auto: !!options.cliUpdateCheckMs,
-			// 새 Codex 의 모델 목록과 버전 안내를 바로 새로 받는다.
+			// 새 CLI 의 모델 목록과 버전 안내를 바로 새로 받는다.
 			updated: kind => {
-				if (kind === SessionKind.Codex) {
-					void this.codexModels.ensure(true).then(() => this.changed(false), () => undefined);
-				}
+				void (kind === SessionKind.Codex ? this.codexModels : this.claudeModels).ensure(true).then(() => this.changed(false), () => undefined);
 			},
 		});
 		this.ready = this.load();
@@ -940,6 +944,7 @@ export class SessionHubCore implements ISessionHubService {
 			usageRouting: this.usageRouting,
 			folderSettings: this.folderSettings,
 			cliUpdates: this.cliUpdater.states(),
+			modelKeys: { [SessionKind.Claude]: this.claudeModels.key, [SessionKind.Codex]: this.codexModels.key },
 		};
 	}
 
@@ -1022,17 +1027,16 @@ export class SessionHubCore implements ISessionHubService {
 			};
 		}
 		const available = !!await resolveCommand('claude');
+		const catalog = await this.claudeModels.ensure(false, CLAUDE_MODELS_WAIT_MS);
 		const unavailableReason = available ? undefined : 'Claude CLI(claude)를 찾지 못했습니다. 설치하고 본인 계정으로 로그인한 뒤 다시 여세요.';
 		// Claude 의 기본 모델은 CLI 설정이 정해 미리 알 수 없다. 모델을 고르지 않은 세션이 가장 최근에 알려 준 모델로 보인다 (짐작).
 		// 기본 모델은 폴더별 .claude/settings.json 이나 사용자 settings.json 의 model 로 달라질 수 있어, 다른 폴더의 새 세션에는 틀릴 수 있다.
 		// 세션마다의 실제 모델은 그 세션의 modelInUse 가 정확하다.
-		const sample = [...this.runtimes.values()].map(runtime => runtime.record)
-			.filter(record => record.kind === kind && !record.model && record.liveModel)
-			.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]?.liveModel;
-		const fallbackId = claudeModelFamily(sample);
+		const { sample, id: fallbackId } = this.claudeFallback();
 		return {
 			kind, label, available, unavailableReason,
-			models: CLAUDE_MODELS, defaultModel: undefined, efforts: CLAUDE_EFFORTS, defaultEffort: undefined,
+			models: claudeModelChoices(catalog), defaultModel: undefined, efforts: claudeEffortChoices(catalog), defaultEffort: undefined,
+			modelEfforts: claudeModelEfforts(catalog),
 			fallbackModel: sample && fallbackId ? { id: fallbackId, label: modelDisplayName(sample)! } : undefined,
 			permissionModes: CLAUDE_PERMISSIONS, defaultPermissionMode: 'manual',
 			slashCommands: this.slashCommands.get(kind) ?? this.slashCommands.get(SessionKind.Claude) ?? [],
@@ -1531,7 +1535,8 @@ export class SessionHubCore implements ISessionHubService {
 			? await this.providerOptions(options.kind) : await this.getProviderOptions(options.kind);
 		const model = (options.model ?? provider.defaultModel) || undefined;
 		const effort = (options.effort ?? provider.defaultEffort) || undefined;
-		const allowed = provider.modelEfforts?.[model || provider.fallbackModel?.id || ''];
+		// 도우미의 깊이는 맡긴 세션의 실제 모델로 이미 맞췄다. 여기의 기본 모델은 다른 폴더의 것일 수 있어 다시 거르지 않는다.
+		const allowed = extra.origin === 'helper' ? undefined : provider.modelEfforts?.[model || provider.fallbackModel?.id || ''];
 		const id = randomUUID();
 		const predecessor = options.handoffFrom ? this.runtimes.get(options.handoffFrom) : undefined;
 		let cwd = options.cwd?.trim();
@@ -1957,7 +1962,9 @@ export class SessionHubCore implements ISessionHubService {
 		const override = this.economy.enabled ? this.economy[record.kind] : undefined;
 		// 교차 배정 때 환산한 상한을 실행 시에도 지킨다. 긴축 설정은 더 낮출 때만 적용한다.
 		if (override && record.helperOf && this.runtimes.get(record.helperOf)?.record.kind !== record.kind) {
-			const model = allowedHelperChoice(override.model, record.model, this.modelOrder(record.kind)) ?? record.model;
+			const model = record.kind === SessionKind.Claude
+				? this.allowedClaudeModel(override.model, record.model) ?? record.model
+				: allowedHelperChoice(override.model, record.model, this.modelOrder(record.kind)) ?? record.model;
 			const effort = allowedHelperChoice(override.effort, record.effort, [...EFFORT_ORDER].reverse()) ?? record.effort;
 			if (record.kind === SessionKind.Claude) { return { model, effort }; }
 			const choice = resolveCodexChoice(this.codexModels.value, model, effort);
@@ -3657,7 +3664,7 @@ export class SessionHubCore implements ISessionHubService {
 
 	/** AI 로그인과 사용량을 지금 다시 확인한다. */
 	async refreshProviders(): Promise<IProviderStatus[]> {
-		await Promise.all([this.providers.refresh(), this.codexModels.ensure(true)]);
+		await Promise.all([this.providers.refresh(), this.codexModels.ensure(true), this.claudeModels.ensure(true, CLAUDE_MODELS_WAIT_MS)]);
 		return this.providers.getAll();
 	}
 
@@ -4302,19 +4309,46 @@ export class SessionHubCore implements ISessionHubService {
 		return !!runtime.record.helperOf || runtime.record.origin === 'helper';
 	}
 
-	/** 그 AI 의 모델들 (높은 것부터). Codex 는 이 계정의 목록 순서(앞이 권하는 모델)를 따른다. */
+	/** 맡긴 세션의 모델(계열과 판)보다 높지 않으면 CLI 에 넘길 모델 이름. 판을 정한 이름은 그대로 지킨다. */
+	private allowedClaudeModel(requested: string | undefined, ceiling: string | undefined): string | undefined {
+		const catalog = this.claudeModels.value;
+		return claudeWithin(catalog, requested, ceiling) ? claudeModelId(catalog, requested) : undefined;
+	}
+
+	/** 모델을 고르지 않은 Claude 세션이 쓸 것으로 보는 모델 (짐작). sample 은 전체 ID, id 는 선택지의 ID. */
+	private claudeFallback(): { readonly sample?: string; readonly id?: string } {
+		const catalog = this.claudeModels.value;
+		const sample = [...this.runtimes.values()].map(runtime => runtime.record)
+			.filter(record => record.kind === SessionKind.Claude && !record.model && record.liveModel)
+			.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]?.liveModel ?? catalog?.defaultModel;
+		return { sample, id: claudeModelId(catalog, sample) ?? claudeModelId(catalog, claudeFamilyOf(catalog, sample)) };
+	}
+
+	/** 그 모델이 받는 생각 깊이. 모르면 undefined, 빈 목록은 받지 않는 모델. */
+	private modelEfforts(kind: SessionKind, model: string | undefined): readonly string[] | undefined {
+		if (kind === SessionKind.Claude) {
+			const catalog = this.claudeModels.value;
+			// 세션이 알려 준 실제 모델에는 [1m] 같은 꼬리표가 붙을 수 있다.
+			return claudeModelEfforts(catalog)?.[claudeModelId(catalog, model) ?? claudeModelId(catalog, model?.replace(/\[[^\]]*\]$/, '')) ?? ''];
+		}
+		const efforts = this.codexModels.value?.models.find(item => item.id === model)?.efforts;
+		return efforts?.length ? efforts : undefined;
+	}
+
+	/** 그 AI 의 모델들 (높은 것부터). Claude 는 계열 이름, Codex 는 이 계정의 목록 순서(앞이 권하는 모델)를 따른다. */
 	private modelOrder(kind: SessionKind): string[] {
 		if (kind === SessionKind.Codex) {
 			return (this.codexModels.value?.models ?? []).map(model => model.id);
 		}
-		return CLAUDE_MODELS.map(model => model.id);
+		return claudeFamilyOrder(this.claudeModels.value);
 	}
 
 	/** 그 AI 가 받는 생각 깊이 (높은 것부터). */
 	private effortOrder(kind: SessionKind): string[] {
 		const catalog = kind === SessionKind.Codex ? this.codexModels.value : undefined;
-		const ids = (kind === SessionKind.Codex ? (catalog ? codexEffortChoices(catalog) : CODEX_EFFORTS) : CLAUDE_EFFORTS).map(choice => choice.id);
-		const rank = (id: string) => EFFORT_ORDER.indexOf(id);
+		const ids = (kind === SessionKind.Codex ? (catalog ? codexEffortChoices(catalog) : CODEX_EFFORTS) : claudeEffortChoices(this.claudeModels.value)).map(choice => choice.id);
+		// 모르는 새 깊이는 가장 높다고 보아, 낮은 세션의 도우미가 쓰지 않게 한다.
+		const rank = (id: string) => EFFORT_ORDER.includes(id) ? EFFORT_ORDER.indexOf(id) : EFFORT_ORDER.length;
 		return ids.sort((a, b) => rank(b) - rank(a));
 	}
 
@@ -4330,7 +4364,8 @@ export class SessionHubCore implements ISessionHubService {
 				?? catalog.models.find(item => item.id === catalog.configuredModel) ?? defaultCodexModel(catalog);
 			return { model: model?.id ?? record.model, effort: record.effort ?? catalog.configuredEffort ?? model?.defaultEffort };
 		}
-		return { model: claudeModelFamily(record.model) ?? claudeModelFamily(record.liveModel), effort: record.effort };
+		const known = this.claudeModels.value;
+		return { model: claudeFamilyOf(known, record.model) ?? claudeFamilyOf(known, record.liveModel), effort: record.effort };
 	}
 
 	/**
@@ -4341,18 +4376,38 @@ export class SessionHubCore implements ISessionHubService {
 		const record = requester.record;
 		const mine = this.effectiveChoice(requester);
 		const models = this.modelOrder(record.kind);
-		const wanted = record.kind === SessionKind.Codex
-			? models.find(id => id.toLowerCase() === task.model?.toLowerCase())
-			: claudeModelFamily(task.model);
-		const model = allowedHelperChoice(wanted, mine.model, models, models.at(-1));
-		const effort = allowedHelperChoice(task.effort, mine.effort, this.effortOrder(record.kind), record.kind === SessionKind.Codex ? undefined : 'medium');
+		const model = record.kind === SessionKind.Codex
+			? allowedHelperChoice(models.find(id => id.toLowerCase() === task.model?.toLowerCase()), mine.model, models, models.at(-1))
+			: this.allowedClaudeModel(task.model, this.claudeCeiling(record) ?? models.at(-1));
+		const order = this.effortOrder(record.kind);
+		const effort = allowedHelperChoice(task.effort, mine.effort, order, record.kind === SessionKind.Codex ? undefined : 'medium');
 		if (task.model && !model) {
 			notes.push(`"${task.title}" 의 모델 ${task.model} 은(는) 이 세션(${mine.model ?? '기본 모델'})보다 높거나 모르는 모델이라 이 세션과 같게 둡니다.`);
 		}
 		if (task.effort && !effort) {
 			notes.push(`"${task.title}" 의 생각 깊이 ${task.effort} 은(는) 이 세션(${mine.effort ?? '기본'})보다 높거나 모르는 값이라 이 세션과 같게 둡니다.`);
 		}
-		return { model: model ?? record.model, effort: effort ?? record.effort };
+		const depth = effort ?? record.effort;
+		// 도우미가 실제로 쓸 모델로 본다. 고르지 않은 도우미는 같은 폴더에서 떠 맡긴 세션과 같은 기본 모델을 쓴다.
+		const levels = this.modelEfforts(record.kind, model ?? record.model
+			?? (record.kind === SessionKind.Claude ? this.claudeCeiling(record) ?? this.claudeFallback().id : mine.model));
+		if (!depth || !levels || levels.includes(depth)) {
+			return { model: model ?? record.model, effort: depth };
+		}
+		// 고른 모델이 그 깊이를 받지 않으면, 받는 것 가운데 그보다 낮은 가장 높은 깊이로 맞춘다.
+		const lower = order.slice(order.indexOf(depth) + 1).find(level => order.includes(depth) && levels.includes(level));
+		if (lower || !levels.length) {
+			notes.push(`"${task.title}" 의 모델은 생각 깊이 ${depth} 을(를) 받지 않아 ${lower ? `${lower} (으)로 낮춥니다` : '깊이 없이 맡깁니다'}.`);
+			return { model: model ?? record.model, effort: lower };
+		}
+		// 더 높은 깊이만 받는 모델이면 상한을 넘으므로 그 모델을 쓰지 않는다.
+		notes.push(`"${task.title}" 의 모델은 생각 깊이 ${depth} 이하를 받지 않아 이 세션과 같게 둡니다.`);
+		return { model: record.model, effort: record.effort };
+	}
+
+	/** Claude 도우미 모델의 상한. 고르지 않은 세션은 CLI 가 알려 준 실제 모델로 본다. */
+	private claudeCeiling(record: IStoredSession): string | undefined {
+		return this.agentChoice(record).model ?? record.liveModel;
 	}
 
 	/** 대기열에서도 실행 직전에 설치·로그인·잔량과 자동 배정 설정을 다시 본다. */
@@ -4389,21 +4444,27 @@ export class SessionHubCore implements ISessionHubService {
 		const catalog = this.codexModels.value;
 		const target = kind === SessionKind.Codex && catalog
 			? codexModelChoices(catalog).filter(choice => !choice.disabled).map(choice => choice.id)
-			: this.modelOrder(kind);
+			// 등급을 모르는 새 계열과 지금 CLI 에 없는 계열은 다른 AI 의 도우미에게 알아서 맡기지 않는다.
+			: kind === SessionKind.Claude ? claudeListedFamilies(this.claudeModels.value) : this.modelOrder(kind);
 		// 서로 다른 계정 목록의 상대 순위로 상한을 환산한다. 모르는 모델은 가장 낮은 등급으로 본다.
 		const index = mine.model ? source.indexOf(mine.model) : -1;
 		const rank = index < 0 || source.length < 2 ? 1 : index / (source.length - 1);
 		const ceiling = target[Math.ceil(rank * (target.length - 1))];
-		const wanted = kind === SessionKind.Claude ? claudeModelFamily(task.model)
+		const wanted = kind === SessionKind.Claude ? claudeModelId(this.claudeModels.value, task.model)
 			: target.find(id => id.toLowerCase() === task.model?.toLowerCase());
-		const model = allowedHelperChoice(wanted, ceiling, target) ?? ceiling;
-		const supported = kind === SessionKind.Codex ? this.codexModels.value?.models.find(item => item.id === model)?.efforts : undefined;
+		const model = kind === SessionKind.Claude
+			? this.allowedClaudeModel(task.model, ceiling) ?? claudeModelId(this.claudeModels.value, ceiling) ?? ceiling
+			: allowedHelperChoice(wanted, ceiling, target) ?? ceiling;
+		const supported = kind === SessionKind.Codex ? this.codexModels.value?.models.find(item => item.id === model)?.efforts
+			: claudeModelEfforts(this.claudeModels.value)?.[model];
 		const levels = supported?.length ? supported : this.effortOrder(kind);
 		const order = [...EFFORT_ORDER].reverse();
 		const cap = mine.effort && order.includes(mine.effort) ? mine.effort : 'medium';
 		const requested = allowedHelperChoice(task.effort, cap, order) ?? cap;
-		const effort = order.find(level => levels.includes(level) && allowedHelperChoice(level, requested, order));
-		if (!effort) { throw new Error('부모 세션의 생각 깊이 이하로 실행할 수 있는 모델 설정이 없습니다.'); }
+		// Claude 의 빈 목록은 모름이 아니라 깊이를 받지 않는 모델이다. 깊이 없이 맡긴다.
+		const noEffort = kind === SessionKind.Claude && supported?.length === 0;
+		const effort = noEffort ? undefined : order.find(level => levels.includes(level) && allowedHelperChoice(level, requested, order));
+		if (!effort && !noEffort) { throw new Error('부모 세션의 생각 깊이 이하로 실행할 수 있는 모델 설정이 없습니다.'); }
 		if ((task.model && (!wanted || model !== wanted)) || (task.effort && effort !== task.effort)) {
 			notes.push(`"${task.title}"의 요청 설정을 ${KIND_LABELS[kind]} 지원 범위와 부모 세션 상한에 맞췄습니다.`);
 		}
@@ -4417,7 +4478,9 @@ export class SessionHubCore implements ISessionHubService {
 	/** 도우미 권한은 같게, 모델·생각 깊이는 이 세션 이하로 제한한다. */
 	private helperRules(runtime: IRuntime): string[] {
 		const mine = this.effectiveChoice(runtime);
-		const models = this.modelOrder(runtime.record.kind).slice(0, 8);
+		// Claude 는 지금 CLI 목록에 있는 계열만 알린다.
+		const models = this.modelOrder(runtime.record.kind)
+			.filter(id => runtime.record.kind !== SessionKind.Claude || claudeModelId(this.claudeModels.value, id)).slice(0, 8);
 		const efforts = this.effortOrder(runtime.record.kind);
 		return [
 			`도우미 수는 정해져 있지 않습니다. 서로 기다리지 않고 따로 끝낼 수 있는 조각으로, 전체가 가장 빨리 끝나는 수만큼 나눠 요청하세요 (한 번에 ${MAX_HELPERS_PER_REQUEST}개까지). 너무 잘게 나누면 맡기고 합치는 품이 더 듭니다.`,
@@ -4527,7 +4590,10 @@ export class SessionHubCore implements ISessionHubService {
 		const record = requester.record;
 		const kind = this.helperKind(record.kind, task, notes);
 		if (!kind) { return undefined; }
-		if (kind !== record.kind) { await this.codexModels.ensure(); }
+		await Promise.all([
+			kind !== record.kind ? this.codexModels.ensure() : undefined,
+			kind === SessionKind.Claude || record.kind === SessionKind.Claude ? this.claudeModels.ensure(false, CLAUDE_MODELS_WAIT_MS) : undefined,
+		]);
 		const choice = kind === record.kind
 			? { ...this.helperChoice(requester, task, notes), permissionMode: record.permissionMode }
 			: this.crossHelperChoice(requester, kind, task, notes);

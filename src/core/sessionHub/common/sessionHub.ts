@@ -197,6 +197,8 @@ export interface ISessionHubSnapshot {
 	readonly folderSettings: IFolderSettings;
 	/** Claude·Codex CLI 자동 업데이트 조건과 상태 (common/cliUpdate). */
 	readonly cliUpdates: readonly ICliUpdateState[];
+	/** AI 마다 모델 목록이 바뀌면 달라지는 값. 화면이 들고 있던 선택지를 새로 받을 때를 안다. */
+	readonly modelKeys?: Readonly<Partial<Record<SessionKind, string>>>;
 }
 
 /** CLI 하나(Claude 또는 Codex)의 자동 업데이트 조건과 지금 상태. */

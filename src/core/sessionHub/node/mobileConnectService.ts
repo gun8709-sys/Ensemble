@@ -1310,6 +1310,8 @@ export class MobileConnectCore implements IMobileConnectService {
 			gen,
 			groups: snapshot.groups,
 			idleCleanupMs: snapshot.idleCleanupMs,
+			// 모델 목록이 바뀌면 휴대폰이 받아 둔 선택지를 새로 받는다.
+			modelKeys: snapshot.modelKeys,
 			// 위 상태 줄(PC 의 맨 위 상태 띠와 같다): 띄워 둔 에이전트 프로세스 수, 세션 버스. 버스 오류 글에는 PC 경로가 들 수 있어 있고 없음만 보낸다.
 			live: snapshot.liveProcesses,
 			maxLive: snapshot.maxLiveProcesses,

@@ -10,7 +10,7 @@ import { AttachButton, AttachmentStrip, useAttachments } from '../components/Att
 import { Menu } from '../components/Floating';
 import { confirmWithOption } from '../components/Prompt';
 import { Chip, EASE, Empty, IconButton, KindGlyph, Segmented } from '../components/ui';
-import { defaultNewSettings, type INewSessionSettings, NewSessionSettings } from '../components/SettingSelect';
+import { defaultNewSettings, fitNewSettings, type INewSessionSettings, NewSessionSettings } from '../components/SettingSelect';
 import { useDraft } from '../lib/drafts';
 import { CARD_MIN_WIDTH, useFillGrid } from '../lib/fillGrid';
 import { hub } from '../lib/engine';
@@ -113,11 +113,13 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 	}, [chosen, chosenSession]);
 	// 새 세션이 받을 지시면 그 세션의 모델·생각 깊이·권한을 미리 고른다. 고른 값은 지시를 보내기 전까지 AI 마다 남는다.
 	// 지시에 "코덱스로" 처럼 AI 를 말하면 새 세션은 그 AI 로 만들어지므로, 그 AI 의 목록을 보인다.
-	const [newOptions, setNewOptions] = useState<Partial<Record<SessionKind, IProviderOptions>>>({});
+	const [newOptions, setNewOptions] = useState<Partial<Record<SessionKind, { readonly options: IProviderOptions; readonly modelKey?: string }>>>({});
 	const [newSettings, setNewSettings] = useState<Partial<Record<SessionKind, INewSessionSettings>>>({});
 	const makesNew = !targets.length && !chosen && plan?.route === 'new';
 	const newKind = plan?.kind === SessionKind.Codex ? SessionKind.Codex : SessionKind.Claude;
-	const kindOptions = newOptions[newKind];
+	const modelKey = useStore(state => state.snapshot?.modelKeys?.[newKind]);
+	const loaded = newOptions[newKind];
+	const kindOptions = loaded?.options;
 	const kindSettings = newSettings[newKind];
 
 	useEffect(() => {
@@ -136,17 +138,21 @@ function CommandBar({ selected, clearSelection, sessions }: { selected: readonly
 	useEffect(() => { setNewOptions({}); setNewSettings({}); }, [defaultsKey]);
 
 	useEffect(() => {
-		if (!makesNew || kindOptions) {
+		// 모델 목록이 바뀌면 쓰던 선택지를 보인 채 새로 받고, 고른 값은 새 목록에 있으면 남긴다.
+		if (!makesNew || (loaded && loaded.modelKey === modelKey)) {
 			return;
 		}
 		let active = true;
 		void hub.getProviderOptions(newKind).then(options => {
 			if (!active) { return; }
-			setNewOptions(current => ({ ...current, [newKind]: options }));
-			setNewSettings(current => current[newKind] ? current : { ...current, [newKind]: defaultNewSettings(options) });
+			setNewOptions(current => ({ ...current, [newKind]: { options, modelKey } }));
+			setNewSettings(current => {
+				const picked = current[newKind];
+				return { ...current, [newKind]: picked ? fitNewSettings(options, picked) : defaultNewSettings(options) };
+			});
 		}, () => undefined);
 		return () => { active = false; };
-	}, [makesNew, newKind, kindOptions, defaultsKey]);
+	}, [makesNew, newKind, loaded, defaultsKey, modelKey]);
 
 	useEffect(() => {
 		const element = input.current;

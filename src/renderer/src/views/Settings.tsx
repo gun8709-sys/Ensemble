@@ -295,14 +295,23 @@ function BulkChoices({ options }: { options: IProviderOptions }) {
 function AiSettings({ economy }: { economy: IEconomySettings }) {
 	const [providers, setProviders] = useState<Partial<Record<SessionKind, IProviderOptions | null>>>({});
 	const [saving, setSaving] = useState(false);
+	const loads = useRef<Partial<Record<SessionKind, number>>>({});
 	const load = (kind: SessionKind, refresh = false) => {
+		// 늦게 온 옛 응답이 새 응답을 덮지 않게 한다.
+		const turn = loads.current[kind] = (loads.current[kind] ?? 0) + 1;
+		const latest = () => loads.current[kind] === turn;
 		if (!refresh) { setProviders(prev => ({ ...prev, [kind]: undefined })); }
 		return hub.getProviderOptions(kind).then(
-			options => setProviders(prev => ({ ...prev, [kind]: options })),
-			() => { if (!refresh) { setProviders(prev => ({ ...prev, [kind]: null })); } },
+			options => { if (latest()) { setProviders(prev => ({ ...prev, [kind]: options })); } },
+			() => { if (latest()) { setProviders(prev => prev[kind] ? prev : { ...prev, [kind]: null }); } },
 		);
 	};
-	useEffect(() => { AI_KINDS.forEach(kind => load(kind)); }, []);
+	const modelKeys = useStore(state => state.snapshot?.modelKeys);
+	const claudeKey = modelKeys?.[SessionKind.Claude];
+	const codexKey = modelKeys?.[SessionKind.Codex];
+	// 처음 열 때와 모델 목록이 바뀔 때 받는다.
+	useEffect(() => { void load(SessionKind.Claude, !!providers[SessionKind.Claude]); }, [claudeKey]);
+	useEffect(() => { void load(SessionKind.Codex, !!providers[SessionKind.Codex]); }, [codexKey]);
 	const save = async (next: IEconomySettings) => {
 		setSaving(true);
 		try {

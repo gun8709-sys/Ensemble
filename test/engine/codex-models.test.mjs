@@ -119,14 +119,14 @@ describe('Codex 모델 목록 읽기', () => {
 
 	test('목록은 처음 한 번만 기다리고, 오래되면 들고 있는 값을 주며 뒤에서 새로 받는다', async () => {
 		let calls = 0;
-		const holder = new codex.CodexModelCatalog(async () => ({ ...catalog(), at: Date.now() - (calls++ === 0 ? 10_000 : 0) }), 5_000);
+		const holder = new codex.ModelCatalog(async () => ({ ...catalog(), at: Date.now() - (calls++ === 0 ? 10_000 : 0) }), 5_000);
 		const [first, second] = await Promise.all([holder.ensure(), holder.ensure()]);
 		assert.equal(calls, 1, '동시에 불러도 한 번만 받는다');
 		assert.equal(first, second);
 		const stale = await holder.ensure();
 		assert.equal(stale, first, '오래된 값을 먼저 준다');
 		await until(() => calls === 2, '뒤에서 새로 받음');
-		assert.equal(await new codex.CodexModelCatalog(undefined).ensure(), undefined, '받는 방법이 없으면 모른다');
+		assert.equal(await new codex.ModelCatalog(undefined).ensure(), undefined, '받는 방법이 없으면 모른다');
 	});
 });
 

@@ -463,9 +463,12 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 		};
 	}, [session.id, hasHistory]);
 
+	const modelKey = useStore(state => state.snapshot?.modelKeys?.[session.kind]);
 	useEffect(() => {
-		void hub.getProviderOptions(session.kind).then(setOptions, () => undefined);
-	}, [session.kind]);
+		let active = true;
+		void hub.getProviderOptions(session.kind).then(value => { if (active) { setOptions(value); } }, () => undefined);
+		return () => { active = false; };
+	}, [session.kind, modelKey]);
 
 	useLayoutEffect(() => {
 		const element = scroller.current;

@@ -222,9 +222,10 @@ function spawnCli(launch: ICliLaunch, cwd: string, env: NodeJS.ProcessEnv): Chil
 
 /**
  * CLI 를 한 번 돌려 출력을 받는다 (로그인 확인 같은 짧은 명령용).
- * envOverride 에서 값이 undefined 인 이름은 환경에서 뺀다 (예: 업데이트 명령에서 DISABLE_AUTOUPDATER).
+ * envOverride 에서 값이 undefined 인 이름은 환경에서 뺀다 (예: 업데이트 명령에서 DISABLE_AUTOUPDATER). input 은 표준 입력으로 넘긴다.
+ * answered 가 참이 되면 끝나기를 기다리지 않고 돌려준다 (code 는 null). CLI 는 스스로 끝나게 두고, 시간이 지나도 남아 있으면 끈다.
  */
-export async function runCliOnce(command: string, args: readonly string[], timeoutMs: number, envOverride?: Readonly<Record<string, string | undefined>>): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
+export async function runCliOnce(command: string, args: readonly string[], timeoutMs: number, envOverride?: Readonly<Record<string, string | undefined>>, input?: string, answered?: (stdout: string) => boolean): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
 	const launch = await cliLaunch(command, args);
 	const env = createAgentEnvironment({});
 	for (const [key, value] of Object.entries(envOverride ?? {})) {
@@ -239,10 +240,17 @@ export async function runCliOnce(command: string, args: readonly string[], timeo
 		let stdout = '';
 		let stderr = '';
 		child.stdout?.setEncoding('utf8');
-		child.stdout?.on('data', (chunk: string) => stdout += chunk);
+		child.stdout?.on('data', (chunk: string) => {
+			stdout += chunk;
+			if (answered?.(stdout)) {
+				resolve({ code: null, stdout, stderr });
+			}
+		});
 		child.stderr?.setEncoding('utf8');
 		child.stderr?.on('data', (chunk: string) => stderr += chunk);
-		child.stdin?.end();
+		// 입력을 읽기 전에 끝난 CLI 는 아래 close 로 안다.
+		child.stdin?.on('error', () => undefined);
+		child.stdin?.end(input);
 		const timer = setTimeout(() => {
 			killTree(child);
 			reject(new Error(`${basename(command)} 응답이 없습니다.`));

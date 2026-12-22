@@ -46,6 +46,13 @@ export function defaultNewSettings(options: IProviderOptions): INewSessionSettin
 	return { model: options.defaultModel ?? '', effort: options.defaultEffort ?? '', permissionMode: options.defaultPermissionMode };
 }
 
+/** 새로 받은 목록에 없는 값은 기본으로 돌린다 (보낸 뒤 조용히 바뀌지 않게). */
+export function fitNewSettings(options: IProviderOptions, value: INewSessionSettings): INewSessionSettings {
+	const model = value.model === options.defaultModel || options.models.some(choice => choice.id === value.model && !choice.disabled) ? value.model : '';
+	const effort = effortsFor(options, model).some(choice => choice.id === value.effort) ? value.effort : '';
+	return { ...value, model, effort };
+}
+
 /** 새로 만들 세션의 모델 · 생각 깊이 · 권한 고르기. 모델을 바꾸면 그 모델이 받지 않는 생각 깊이는 기본으로 돌린다. */
 export function NewSessionSettings({ options, value, onChange }: { options: IProviderOptions; value: INewSessionSettings; onChange: (value: INewSessionSettings) => void }) {
 	const models = options.models.length ? [{ id: '', label: defaultModelLabel(options) }, ...options.models] : [];

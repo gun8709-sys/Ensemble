@@ -188,8 +188,13 @@ export class CliUpdater {
 
 	private finish(kind: SessionKind, message: string, failed: boolean, patch: Partial<ICliRecord> = {}): void {
 		const record = this.records.get(kind)!;
+		// 앙상블 밖(터미널 등)에서 올린 것도 알린다. 앙상블이 올린 것은 올린 자리에서 알린다.
+		const outside = !patch.updatedAt && !!patch.version && !!record.version && patch.version !== record.version;
 		Object.assign(record, patch, { message, failed: failed || undefined, checkedAt: this.now() });
 		this.options.log(`${LABEL[kind]} CLI 업데이트: ${message}`);
+		if (outside) {
+			this.options.updated?.(kind);
+		}
 	}
 
 	private async version(command: string): Promise<string | undefined> {
@@ -245,7 +250,11 @@ export class CliUpdater {
 		}
 		// 확인하는 사이에 일을 시작했으면 다음으로 미룬다 (Windows 는 쓰는 중인 파일을 바꾸지 못한다). 확인한 때는 남기지 않아 곧 다시 본다.
 		if (!manual && this.options.busy(kind)) {
+			const outside = !!before && !!record.version && before !== record.version;
 			Object.assign(record, { version: before, latest });
+			if (outside) {
+				this.options.updated?.(kind);
+			}
 			this.waiting.set(kind, `새 버전 ${latest} · 이 AI 로 일하는 세션이 끝나면 올립니다`);
 			return;
 		}
