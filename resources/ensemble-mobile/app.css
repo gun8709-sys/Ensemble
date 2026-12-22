@@ -6243,4 +6243,7 @@ input, textarea { caret-color: var(--accent); }
 	flex: 1;
 	min-width: 0;
 	font-size: 16px;
+	/* 어두운 뷰어의 글자색 대신 입력칸 배경과 짝인 테마 본문색을 쓴다. */
+	color: var(--text);
+	-webkit-text-fill-color: currentColor;
 }
