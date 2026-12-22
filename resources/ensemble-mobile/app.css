@@ -263,9 +263,9 @@ button:disabled {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	min-height: 56px;
-	padding: 6px 8px 6px 16px;
-	padding-top: calc(6px + var(--content-safe-top, env(safe-area-inset-top)));
+	min-height: 48px;
+	padding: 2px 8px 2px 16px;
+	padding-top: calc(2px + var(--content-safe-top, env(safe-area-inset-top)));
 	background: var(--side);
 	border-bottom: 1px solid var(--border);
 	flex: none;
@@ -372,8 +372,8 @@ button:disabled {
 /* 첫 화면 왼쪽 위의 앙상블 아이콘 (그 옆 제목은 연결된 PC 이름). */
 .bar-brand {
 	flex: none;
-	width: 34px;
-	height: 34px;
+	width: 30px;
+	height: 30px;
 	margin-right: 8px;
 }
 
@@ -2305,7 +2305,7 @@ textarea {
 	display: flex;
 	flex: none;
 	gap: 4px;
-	padding: 0 12px 8px;
+	padding: 4px 12px;
 	background: var(--side);
 	border-bottom: 1px solid var(--border);
 }
@@ -5147,6 +5147,7 @@ a.agent-main:active {
 	}
 
 	.bar {
+		min-height: 56px;
 		padding-left: 20px;
 	}
 
@@ -5788,7 +5789,7 @@ a.agent-main:active {
 	gap: 9px;
 	margin-top: 9px;
 }
-/* ?? ??? ???? ??? ? AI? ?? ?? ? ?? ??. */
+/* 모든 화면 맨 위의 띠: 상태 칸 · AI 사용량 · 새로고침을 한 줄에 둔다. 좁으면 app.js 의 fitTopUsage 가 data-fit 을 올려 줄인다. */
 body:has(> .usage-top:not([hidden])) {
 	--content-safe-top: 0px;
 }
@@ -5796,21 +5797,34 @@ body:has(> .usage-top:not([hidden])) {
 	position: fixed;
 	inset: 0 0 auto;
 	z-index: 65;
-	gap: 3px 8px;
-	max-height: 55dvh;
+	flex-wrap: nowrap;
+	align-items: center;
+	gap: 0 10px;
 	margin: 0;
-	padding: calc(3px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 5px max(10px, env(safe-area-inset-left));
+	padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
 	background: var(--side);
-	overflow-y: auto;
+	overflow: auto hidden;
+	scrollbar-width: none;
 	border-bottom: 1px solid var(--border);
+}
+/* 다 줄여도 넘치면 잘리지 않게 줄을 바꾼다. */
+.usage-strip.usage-top[data-fit="5"] {
+	flex-wrap: wrap;
 }
 .usage-top .usage-card {
 	display: contents;
 }
 .usage-top .usage-line {
-	flex: 1 1 220px;
-	gap: 3px 8px;
+	flex: none;
+	flex-wrap: nowrap;
+	gap: 6px;
+	min-height: 32px;
 	font-size: 12px;
+	white-space: nowrap;
+}
+.usage-top .agent-logo svg {
+	width: 14px;
+	height: 14px;
 }
 .usage-top .usage-plan {
 	display: none;
@@ -5821,8 +5835,24 @@ body:has(> .usage-top:not([hidden])) {
 .usage-top .usage-item .usage-bar {
 	width: 24px;
 }
+.usage-top:not([data-fit="0"]) .agent-logo + .usage-name,
+.usage-top:is([data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .usage-item .usage-bar,
+.usage-top:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .usage-item.spare,
+.usage-top:is([data-fit="4"], [data-fit="5"]) .top-stat.quiet {
+	display: none;
+}
+.usage-top:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) {
+	column-gap: 6px;
+}
+.usage-top:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .usage-line {
+	column-gap: 4px;
+}
+.usage-top:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .top-stat {
+	gap: 2px;
+	padding: 0 4px;
+}
 .usage-top .usage-detail {
-position: fixed;
+	position: fixed;
 	inset: var(--status-height) 0 auto;
 	background: var(--surface);
 	padding: 10px 14px;
@@ -5830,22 +5860,19 @@ position: fixed;
 	max-height: 40dvh;
 	overflow-y: auto;
 	margin-top: 0;
-}
-@media (max-width: 359px) {
-	.usage-top .usage-item .usage-bar { display: none; }
+	white-space: normal;
 }
 .top-stats {
 	display: flex;
-	flex: 1 0 100%;
+	flex: none;
 	align-items: center;
-	gap: 2px;
 	margin-left: -6px;
 }
 .top-stat {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-	height: 24px;
+	height: 32px;
 	padding: 0 6px;
 	border: 0;
 	border-radius: 6px;
@@ -5919,9 +5946,10 @@ button.top-stat:active {
 	animation: usage-spin 0.9s linear infinite;
 }
 .usage-refresh.compact {
+	flex: none;
 	align-self: center;
-	width: 28px;
-	height: 22px;
+	width: 32px;
+	height: 32px;
 	margin-left: auto;
 	padding: 0;
 	border: 0;

@@ -3589,12 +3589,15 @@
 			const card = el('div', 'usage-card');
 			const line = el('div', 'usage-line');
 			line.dataset.kind = provider.kind;
+			if (top) {
+				appendAgentLogo(line, provider);
+			}
 			line.appendChild(el('span', 'usage-name', provider.label));
 			if (provider.plan) {
 				line.appendChild(el('span', 'usage-plan', provider.plan));
 			}
 			if (!provider.installed || provider.loggedIn === false) {
-				line.appendChild(el('span', 'usage-need', !provider.installed ? '설치 필요 (PC 에서)' : '로그인 필요 (PC 에서)'));
+				line.appendChild(el('span', 'usage-need', (!provider.installed ? '설치 필요' : '로그인 필요') + (top ? '' : ' (PC 에서)')));
 			} else {
 				const windows = usageWindows(provider);
 				// 짧게는 5시간·1주 같은 큰 창 둘만 (나머지는 자세히에서). PC 의 띠와 같은 규칙
@@ -3602,8 +3605,10 @@
 				if (!shown.length) {
 					line.appendChild(el('span', 'usage-none', '—'));
 				}
+				// 맨 위 띠가 좁으면 가장 적게 남은 창만 남긴다 (fitTopUsage)
+				const tight = shown.slice().sort((a, b) => (b.status === 'rejected') - (a.status === 'rejected') || usageLeft(a) - usageLeft(b))[0];
 				for (const window of shown) {
-					const item = el('span', 'usage-item');
+					const item = el('span', 'usage-item' + (window === tight ? '' : ' spare'));
 					item.appendChild(el('span', 'usage-label', String(window.label || '').replace('시간', 'h').replace(/^1주.*/, '1주')));
 					item.appendChild(usageBar(window));
 					item.appendChild(el('span', 'usage-value ' + usageLevel(window), window.status === 'rejected' ? '소진' : usagePercent(usageLeft(window))));
@@ -3642,7 +3647,9 @@
 				});
 			}
 			if (open && provider.installed && provider.loggedIn !== false) {
-				card.appendChild(usageDetail(provider));
+				const detail = usageDetail(provider);
+				detail.dataset.kind = provider.kind;
+				card.appendChild(detail);
 			}
 			box.appendChild(card);
 		}
@@ -3675,7 +3682,17 @@
 	topUsage.setAttribute('role', 'region');
 	topUsage.setAttribute('aria-label', '상태와 AI 별 남은 사용량');
 	appRoot.before(topUsage);
+	/** 띠를 늘 한 줄로: 넘치면 AI 이름 → 막대 → 여유 있는 사용량 창 → 0인 상태 칸 순으로 줄이고, 그래도 넘치면 줄을 바꾼다 (app.css 의 data-fit). */
+	function fitTopUsage() {
+		for (let fit = 0; fit <= 5; fit++) {
+			topUsage.dataset.fit = String(fit);
+			if (topUsage.scrollWidth <= topUsage.clientWidth) {
+				return;
+			}
+		}
+	}
 	function sizeTopUsage() {
+		fitTopUsage();
 		document.documentElement.style.setProperty('--status-height', topUsage.offsetHeight + 'px');
 	}
 	if (typeof ResizeObserver === 'function') {
@@ -3690,25 +3707,19 @@
 		// 다시 그려도 키보드 포커스가 상태 칸에 있었으면 같은 칸으로 돌려준다 (AI 칸은 drawUsage 가 돌려준다).
 		const active = document.activeElement;
 		const stat = topUsage.contains(active) && active.dataset ? active.dataset.stat : undefined;
-		// 펼친 자세히를 띠 안에서 내려 보던 자리 (비우고 다시 채울 때 맨 위로 튀지 않게)
-		const scroll = topUsage.scrollTop;
+		// 펼친 자세히에서 내려 보던 자리 (비우고 다시 채울 때 맨 위로 튀지 않게)
+		const opened = topUsage.querySelector('.usage-detail');
+		const scroll = opened ? opened.scrollTop : 0;
 		drawUsage(topUsage, 'top');
 		const stats = topStats();
 		topUsage.insertBefore(stats, topUsage.firstChild);
-		// 새로고침 단추는 상태 칸 줄 끝에 (AI 카드는 그 아래 예전 관리 화면 모양 그대로).
-		// 옮기면 포커스가 풀리므로, drawUsage 가 돌려준 포커스가 그 단추였으면 옮긴 뒤 다시 준다.
-		const refresh = topUsage.querySelector(':scope > .usage-refresh');
-		if (refresh) {
-			const hadFocus = document.activeElement === refresh;
-			stats.appendChild(refresh);
-			if (hadFocus) {
-				refresh.focus({ preventScroll: true });
-			}
-		}
 		// 상태 칸이 있으므로 AI 사용량을 못 받아도 띠는 보인다.
 		topUsage.hidden = !state.snapshot;
 		sizeTopUsage();
-		topUsage.scrollTop = scroll;
+		const detail = topUsage.querySelector('.usage-detail');
+		if (detail && opened && detail.dataset.kind === opened.dataset.kind) {
+			detail.scrollTop = scroll;
+		}
 		const again = stat && stats.querySelector('[data-stat="' + stat + '"]');
 		if (again) {
 			again.focus({ preventScroll: true });
@@ -3759,6 +3770,9 @@
 		const className = 'top-stat' + (tone ? ' ' + tone : '');
 		const node = onClick ? button(className, '', () => onClick(node)) : el('span', className);
 		node.dataset.stat = id;
+		if (value === 0 || id === 'bus' && tone === 'ok') {
+			node.classList.add('quiet');
+		}
 		if (!onClick) {
 			// 단추가 아니어도 키보드(넓은 화면)로 닿아 이름표를 볼 수 있게
 			node.tabIndex = 0;
