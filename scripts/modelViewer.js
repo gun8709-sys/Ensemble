@@ -52,7 +52,7 @@ async function parse(data, name, urls, warn, ready) {
 	return result.scene;
 }
 
-window.ensembleModelViewer = function (host, data, name, onError) {
+window.ensembleModelViewer = function (host, data, name, onError, onReady) {
 	function add(parent, tag, css, label = '') {
 		const el = document.createElement(tag);
 		el.style.cssText = css;
@@ -158,7 +158,7 @@ window.ensembleModelViewer = function (host, data, name, onError) {
 			spin.setAttribute('aria-pressed', String(controls.autoRotate));
 		});
 		const clips = root.animations.filter(c => c.duration > 0 && c.tracks.length);
-		let playing = false, seek, action;
+		let playing = false, seek, action, pause;
 		if (clips.length) {
 			mixer = new AnimationMixer(root);
 			const select = add(bar, 'select', style + ';max-width:min(34vw,200px);font-size:14px', '애니메이션 선택');
@@ -169,6 +169,7 @@ window.ensembleModelViewer = function (host, data, name, onError) {
 				toggle.title = value ? '일시 정지' : '재생';
 				toggle.setAttribute('aria-label', toggle.title);
 			}
+			pause = () => play(false);
 			const toggle = button('재생', '▶', () => play(!playing));
 			seek = add(bar, 'input', 'width:clamp(85px,18vw,200px);accent-color:#83b6ff', '재생 위치');
 			seek.type = 'range';
@@ -201,6 +202,24 @@ window.ensembleModelViewer = function (host, data, name, onError) {
 			}
 			if (controls.autoRotate) controls.update(delta);
 			if (fitted && (playing || dirty)) renderer.render(scene, camera);
+			if (fitted && onReady) {
+				// WebGL 버퍼가 비워지기 전에 현재 시점으로 다시 그려 독립된 사본을 만든다.
+				onReady(() => {
+					if (closed || !canvas.width || !canvas.height) throw Error('화면 준비 중');
+					pause?.();
+					if (controls.autoRotate) spin.click();
+					renderer.render(scene, camera);
+					const image = document.createElement('canvas');
+					const scale = Math.min(1, 2048 / Math.max(canvas.width, canvas.height));
+					image.width = Math.max(1, Math.round(canvas.width * scale));
+					image.height = Math.max(1, Math.round(canvas.height * scale));
+					image.getContext('2d').drawImage(canvas, 0, 0, image.width, image.height);
+					const clip = action?.getClip();
+					const detail = clip ? ' · ' + (clip.name || '동작 ' + (clips.indexOf(clip) + 1)) + ' · ' + action.time.toFixed(3) + '초' : '';
+					return { image, detail };
+				});
+				onReady = undefined;
+			}
 			dirty = false;
 			frame = requestAnimationFrame(draw);
 		}

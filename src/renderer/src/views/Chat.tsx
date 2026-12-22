@@ -205,7 +205,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 										return <button key={index} type="button" className="truncate text-accent underline" onClick={() => openVideoViewer(attachment.path!, sessionId)}>{attachment.name}</button>;
 									}
 									if (attachment.path && isModelPath(attachment.path)) {
-										return <button key={index} type="button" className="truncate text-accent underline" onClick={() => openModelViewer(attachment.path!)}>{attachment.name}</button>;
+										return <button key={index} type="button" className="truncate text-accent underline" onClick={() => openModelViewer(attachment.path!, sessionId)}>{attachment.name}</button>;
 									}
 									const image = attachmentImage(attachment);
 									return image

@@ -35,7 +35,7 @@ const mediaComponents = (sessionId?: string, reportText?: string): Components =>
 				if (path) {
 					const src = localImageUrl(path);
 					if (isVideoPath(path)) openVideoViewer(path, sessionId, reportText);
-					else if (isModelPath(path)) openModelViewer(path);
+					else if (isModelPath(path)) openModelViewer(path, sessionId, reportText);
 					else if (src && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path)) openImageViewer([{ src, path }], 0, sessionId, reportText);
 					else openLocalFile(path);
 				} else if (/^https?:/i.test(href)) {

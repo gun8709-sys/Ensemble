@@ -59,7 +59,7 @@ function FileStrip({ report, onFeedback }: { report: ISessionReport; onFeedback:
 									} else if (file.kind === 'video') {
 										openVideoViewer(file.path, report.sessionId, report.kind === 'done' ? report.text : undefined);
 									} else if (isModelPath(file.path)) {
-										openModelViewer(file.path);
+										openModelViewer(file.path, report.sessionId, report.kind === 'done' ? report.text : undefined);
 									} else {
 										openLocalFile(file.path);
 									}

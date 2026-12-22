@@ -1719,7 +1719,7 @@
 		}
 		if (attachment.url && isModel(attachment.name)) {
 			// 첨부에는 크기가 없어 받을 때 상한을 본다.
-			return button('attach-file', '📎 ' + attachment.name, () => modelViewer({ url: attachment.url, name: attachment.name, size: 0, kind: 'file' }));
+			return button('attach-file', '📎 ' + attachment.name, () => modelViewer({ url: attachment.url, name: attachment.name, size: 0, kind: 'file' }, undefined, { sessionId }));
 		}
 		return button('attach-file', '📎 ' + attachment.name, () => open());
 	}
@@ -1982,8 +1982,8 @@
 		const { sessionId } = item;
 		const session = sessionOf(sessionId);
 		const video = item.kind === 'video';
-		const width = video ? target.videoWidth : target.naturalWidth;
-		const height = video ? target.videoHeight : target.naturalHeight;
+		const width = video ? target.videoWidth : item.kind === 'model' ? target.width : target.naturalWidth;
+		const height = video ? target.videoHeight : item.kind === 'model' ? target.height : target.naturalHeight;
 		if (!width || !height || (video && (target.readyState < 2 || target.seeking))) {
 			throw new Error('화면 준비 중');
 		}
@@ -2156,7 +2156,10 @@
 			if (send.disabled || fingers.size) {
 				return;
 			}
-			const busy = value => { send.disabled = recipient.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = value; };
+			const busy = value => {
+				panel.setAttribute('aria-busy', String(value));
+				send.disabled = recipient.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = value;
+			};
 			busy(true);
 			status.textContent = '전송 중…';
 			try {
@@ -5226,7 +5229,7 @@
 	 * 3D 모델을 화면 가득 본다. 받아 둔 것이 없으면 받아서 휴대폰에 남긴 뒤 연다.
 	 * file: { url, name, size, kind }. onSaved 는 파일이 휴대폰에 있게 되면 불린다.
 	 */
-	function modelViewer(file, onSaved) {
+	function modelViewer(file, onSaved, context = {}) {
 		const overlay = el('div', 'viewer');
 		overlay.setAttribute('role', 'dialog');
 		overlay.setAttribute('aria-modal', 'true');
@@ -5269,11 +5272,34 @@
 			}
 		};
 		const onLeave = () => close(true);
+		let editor, capture;
+		const leave = () => {
+			editor?.remove();
+			editor = null;
+			body.inert = false;
+			feedback.focus();
+		};
 		const onKey = event => {
 			if (event.key === 'Escape') {
-				close();
+				if (editor?.getAttribute('aria-busy') === 'true') return;
+				if (editor) leave();
+				else close();
 			}
 		};
+		const feedback = button('viewer-close', '피드백', () => {
+			if (!capture || editor) return;
+			try {
+				const { image, detail } = capture();
+				editor = feedbackPanel({ ...context, kind: 'model', label: '3D · ' + file.name + detail }, image, leave, close);
+				overlay.appendChild(editor);
+				body.inert = true;
+				editor.focus();
+			} catch {
+				toast('현재 3D 화면을 캡처하지 못했습니다.');
+			}
+		});
+		feedback.disabled = true;
+		head.appendChild(feedback);
 		head.appendChild(iconButton('external', '다른 앱으로 열기', () => openOutside(file), 'viewer-tool'));
 		head.appendChild(iconButton('close', '닫기', () => close(), 'viewer-close'));
 		body.append(head, stage);
@@ -5308,7 +5334,11 @@
 			if (closed) {
 				return;
 			}
-			dispose = await window.ensembleModelViewer(model, bytes, file.name);
+			dispose = await window.ensembleModelViewer(model, bytes, file.name, undefined, take => {
+				if (closed) return;
+				capture = take;
+				feedback.disabled = false;
+			});
 			if (closed) {
 				cleanUp();
 				return;
@@ -5499,7 +5529,7 @@
 			}
 			const model = isModel(file.name) && file.size <= MAX_MODEL_BYTES;
 			if (model) {
-				actions.prepend(button('primary', '3D로 보기', () => modelViewer(file, markSaved)));
+				actions.prepend(button('primary', '3D로 보기', () => modelViewer(file, markSaved, { sessionId, report, fileIndex: index })));
 			} else if (isModel(file.name)) {
 				media.appendChild(el('p', 'rfile-missing', MODEL_TOO_BIG));
 			}

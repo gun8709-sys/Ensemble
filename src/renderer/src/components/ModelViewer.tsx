@@ -1,7 +1,7 @@
 // 3D 모델(.glb·.fbx·.obj) 보기 창. 원본을 엔진(hub.readModelFile, 상한 64MiB)으로 읽어 modelViewer.js 의 window.ensembleModelViewer 에 넘긴다.
 // 뷰어 코드(three)는 처음 열 때만 불러온다.
 
-import { FolderOpen, X } from 'lucide-react';
+import { FolderOpen, PencilLine, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { hub, native } from '../lib/engine';
@@ -9,7 +9,11 @@ import { isReadableModelPath } from '../lib/localFiles';
 import { toast } from '../lib/store';
 import { IconButton } from './ui';
 
+import { isMediaFeedbackOpen, openModelFeedback } from './MediaFeedback';
+
 interface ModelSource {
+	sessionId?: string;
+	reportText?: string;
 	path: string;
 }
 
@@ -28,15 +32,25 @@ function setModel(source?: ModelSource): void {
 	}
 }
 
-export function openModelViewer(path: string): void {
+export function openModelViewer(path: string, sessionId?: string, reportText?: string): void {
 	if (!isReadableModelPath(path)) {
 		toast('PC 드라이브에 있는 3D 파일만 열 수 있습니다', 'error');
 		return;
 	}
-	setModel({ path });
+	setModel({ path, sessionId, reportText });
 }
 
-function Viewer({ path }: ModelSource) {
+function Viewer({ path, sessionId, reportText }: ModelSource) {
+	const [capture, setCapture] = useState<ModelCapture>();
+	function feedback() {
+		if (!capture) return;
+		try {
+			const { image, detail } = capture();
+			openModelFeedback(image, path + detail, () => setModel(), sessionId, reportText);
+		} catch {
+			toast('현재 3D 화면을 캡처하지 못했습니다', 'error');
+		}
+	}
 	const dialog = useRef<HTMLDivElement>(null);
 	const stage = useRef<HTMLDivElement>(null);
 	const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -74,6 +88,8 @@ function Viewer({ path }: ModelSource) {
 						setReason(message);
 						setState('failed');
 					}
+				}, take => {
+					if (!closed) setCapture(() => take);
 				});
 				const fn = typeof result === 'function' ? result : undefined;
 				if (closed) {
@@ -101,6 +117,7 @@ function Viewer({ path }: ModelSource) {
 		<div ref={dialog} role="dialog" aria-modal="true" data-media-viewer="" aria-label="3D 모델 보기" tabIndex={-1}
 			className="no-drag fixed inset-x-0 bottom-0 top-[var(--status-bar-height)] z-[80] flex flex-col bg-black/95 text-white outline-none"
 			onKeyDown={event => {
+				if (isMediaFeedbackOpen()) return;
 				if (event.key === 'Escape') {
 					event.stopPropagation();
 					setModel();
@@ -108,6 +125,7 @@ function Viewer({ path }: ModelSource) {
 			}}>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 pl-4 pr-[154px] [&_button]:text-white/80 [&_button:hover]:bg-white/10">
 				<div className="min-w-0 flex-1 truncate text-[13px]" title={path}>{name}</div>
+				<IconButton icon={PencilLine} label="현재 3D 화면에 피드백" placement="bottom" disabled={!capture || state !== 'ready'} onClick={feedback} />
 				<IconButton icon={FolderOpen} label="폴더에서 보기" placement="bottom" onClick={() => native?.showItemInFolder(path)} />
 				<IconButton icon={X} label="닫기 (Esc)" placement="bottom" onClick={() => setModel()} />
 			</div>
