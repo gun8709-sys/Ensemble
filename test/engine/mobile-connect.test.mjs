@@ -897,6 +897,19 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal(next.cwd, source.cwd);
 	});
 
+	test('휴대폰에서 일감을 빨리 진행하라고 시키고, 검토 중이면 거절한다', async () => {
+		const issueKey = 'MOB-3';
+		const session = await hub.core.createSession({ kind: 'claude', issueKey });
+		await hub.core.recordTaskEvent({ issueKey, kind: 'born', summary: '빨리 진행 시험', status: 'doing', sessionId: session.id, sessionName: session.name });
+		const hurry = key => api(mobile, phone.token, '/api/hurry-task', { issueKey: key });
+		assert.equal((await hurry(' ')).status, 400);
+		const result = await hurry(issueKey);
+		assert.equal(result.status, 200, result.text);
+		assert.equal(result.json.sessionId, session.id);
+		await hub.core.setTaskStatus(issueKey, 'review');
+		assert.equal((await hurry(issueKey)).status, 400);
+	});
+
 	test('멈춘 일 깨우기, 세션 지우기, 일감 지우기', async () => {
 		const woke = await api(mobile, phone.token, '/api/resume-stalled', {});
 		assert.equal(woke.status, 200, woke.text);

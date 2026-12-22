@@ -114,6 +114,8 @@ interface IStoredSession {
 /** 에이전트에게 넘기려고 줄 세운 메시지. */
 interface IQueuedMessage {
 	readonly feedbackKey?: string;
+	/** «빨리 진행» 을 시킨 일감. 넘길 때 그 일감이 검토·완료면 버린다. */
+	readonly hurryKey?: string;
 	readonly helperId?: string;
 	readonly text: string;
 	readonly noticeKey?: string;
@@ -422,6 +424,8 @@ export class SessionHubCore implements ISessionHubService {
 	private externalSessions: IBusSession[] = [];
 	private busServer: { nodePath: string; script: string; daemon: string; asElectronNode: boolean } | undefined;
 	private readonly claudeHandoffs = new Set<string>();
+	/** 일감마다 마지막으로 «빨리 진행» 을 보낸 때. 거듭 누른 요청을 막는다. */
+	private readonly hurryRequests = new Map<string, number>();
 	private busRetry: ReturnType<typeof setInterval> | undefined;
 	private idleCleanupMs = DEFAULT_IDLE_CLEANUP_MS;
 	private sessionDefaults: ISessionDefaults = { kind: SessionKind.Claude };
@@ -736,7 +740,7 @@ export class SessionHubCore implements ISessionHubService {
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
-				queued: runtime.queued.length ? runtime.queued.map(item => ({ feedbackKey: item.feedbackKey, helperId: item.helperId, noticeKey: item.noticeKey, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
+				queued: runtime.queued.length ? runtime.queued.map(item => ({ feedbackKey: item.feedbackKey, hurryKey: item.hurryKey, helperId: item.helperId, noticeKey: item.noticeKey, text: item.text, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined,
 			})),
 			recentFolders: this.recentFolders,
 			idleCleanupMs: this.idleCleanupMs,
@@ -2476,10 +2480,35 @@ export class SessionHubCore implements ISessionHubService {
 		return true;
 	}
 
+	/**
+	 * 줄 선 사이 뜻이 없어진 «빨리 진행» 을 버린다. 끝난 일을 다시 시키거나, 넘기지 못할 항목이 새 요청을 막지 않게 한다.
+	 * - 일감이 검토·완료로 갔거나 없어졌다. 검토 전에 줄 선 것은 피드백을 고치는 동안에도 넘기지 않으므로 함께 버린다.
+	 * - 세션이 그 일감을 떠났다.
+	 */
+	private dropStaleHurries(runtime: IRuntime): void {
+		const drop = (key: string, reason: string, test: (item: IQueuedMessage) => boolean) => {
+			const stale = runtime.queued.filter(item => item.hurryKey === key && test(item));
+			if (!stale.length) { return; }
+			for (const item of stale) {
+				runtime.queued.splice(runtime.queued.indexOf(item), 1);
+			}
+			this.changed(true, true);
+			// 뒤에 줄 선 도우미 결과의 전달이 늦어지지 않게 알림은 기다리지 않는다.
+			void this.notice(runtime, 'info', `${reason} 줄 서 있던 ${key} 빨리 진행 요청은 넘기지 않았습니다.`).catch(error => this.options.log(String(error)));
+		};
+		for (const key of new Set(runtime.queued.flatMap(item => item.hurryKey ?? []))) {
+			const status = this.journal.statusOf(key);
+			const fixing = this.journal.fixingFeedback(key);
+			drop(key, '세션이 다른 일로 옮겨', () => runtime.record.issueKey !== key);
+			drop(key, '일감이 이미 검토·완료로 넘어가', item => status === undefined || status === 'review' || status === 'done' || (fixing && item.feedbackKey !== key));
+		}
+	}
+
 	/** 줄 서 있던 다음 메시지를 넘긴다. 없으면 쉬게 한다. */
 	private async deliverNextQueued(runtime: IRuntime): Promise<void> {
 		if (!runtime.queued[0]?.helperId) { await runtime.taskQueue; }
 		this.journal.syncFromDisk();
+		this.dropStaleHurries(runtime);
 		if (this.inReview(runtime)) {
 			// 검토 전 지시는 보류하고 도우미 결과와 이번 수정 지시만 전달한다.
 			const key = runtime.record.issueKey!;
@@ -2659,7 +2688,7 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 에이전트에게 메시지를 넘긴다. 쉬고 있으면 깨우고, Codex 가 작업 중이면 줄을 세운다. */
-	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime, feedbackKey?: string): Promise<void> {
+	private async deliver(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], noticeKey?: string, helperParent?: IRuntime, feedbackKey?: string, hurryKey?: string): Promise<void> {
 		// 그 AI 의 CLI 파일을 바꾸는 중이면 끝난 뒤 띄운다 (바뀌는 중인 파일을 띄우지 않게). 기다리는 동안 대화에 알린다.
 		if (this.cliUpdater.isReplacing(runtime.record.kind)) {
 			this.touch(runtime, 'CLI 업데이트가 끝나면 넘깁니다');
@@ -2675,7 +2704,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.assertAvailable(runtime.record.issueKey);
 		}
 		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
-			runtime.queued.push({ text, attachments, noticeKey, feedbackKey });
+			runtime.queued.push({ text, attachments, noticeKey, feedbackKey, hurryKey });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
 			return;
 		}
@@ -2693,8 +2722,9 @@ export class SessionHubCore implements ISessionHubService {
 	/**
 	 * 사용자 메시지를 기록하고 에이전트에게 넘긴다.
 	 * answer: 질문에 대한 답이라 새 지시로 보지 않는다. broadcast: 관리창의 일괄 지시라 열린 질문의 답으로 보지 않는다.
+	 * hurryKey: 그 일감의 «빨리 진행». nudge: 하던 일을 재촉하는 말이라 받은 지시와 단계를 바꾸지 않는다.
 	 */
-	private async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly chat?: boolean; readonly answer?: boolean; readonly broadcast?: boolean }): Promise<void> {
+	private async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly chat?: boolean; readonly answer?: boolean; readonly broadcast?: boolean; readonly nudge?: boolean; readonly hurryKey?: string }): Promise<void> {
 		const record = runtime.record;
 		const sessionId = record.id;
 		await runtime.taskQueue;
@@ -2743,19 +2773,19 @@ export class SessionHubCore implements ISessionHubService {
 		if (!feedbackKey && !answering && !adopted) {
 			await this.leaveFinishedWork(runtime, text);
 		}
-		if (!answering) {
+		if (!answering && !options.nudge) {
 			const instruction = instructionSummary(text) ?? (prepared.length ? '첨부한 이미지 확인' : undefined);
 			if (instruction) {
 				this.newInstruction(runtime, instruction);
 			}
 		}
-		runtime.instructionOrigin = options.broadcast ? 'dispatch' : 'chat';
+		if (!options.nudge) runtime.instructionOrigin = options.broadcast ? 'dispatch' : 'chat';
 		// 질문에 한 답은 이미 answer 사건으로 남았다. 새 지시로 또 남기면 흐름에 같은 글이 두 번 보이고, 끝난 일감이 다시 열린다.
 		if (record.issueKey && !answering) {
 			this.appendTaskEvent({ issueKey: record.issueKey, kind: 'message', summary: oneLine(text), sessionId, sessionName: record.name, status: 'doing', actor: 'user' });
 		}
 		try {
-			await this.deliver(runtime, text, prepared, undefined, undefined, feedbackKey);
+			await this.deliver(runtime, text, prepared, undefined, undefined, feedbackKey, options.hurryKey);
 		} catch (error) {
 			await this.notice(runtime, 'error', (error as Error).message);
 			throw error;
@@ -2941,6 +2971,7 @@ export class SessionHubCore implements ISessionHubService {
 			this.resolveTextQuestions(to, message);
 			this.newInstruction(to, message);
 			await this.journal.append({ issueKey: reviewIssueKey, kind: 'feedback', status: 'doing', progress: 0, actor: 'user', summary: oneLine(message), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
+			this.hurryRequests.delete(reviewIssueKey);
 			await this.addEntry(to, {
 				id: this.newEntryId(), ts: Date.now(), type: 'user', text: message,
 				attachments: prepared.length ? prepared.map(({ name, mimeType, path }) => ({ name, mimeType, path })) : undefined,
@@ -3328,6 +3359,7 @@ export class SessionHubCore implements ISessionHubService {
 		const totals = status === 'done' ? await this.taskTotals(issueKey) : undefined;
 		await this.journal.append({ issueKey, kind: 'status', summary: `사용자가 ${labels[status]}(으)로 옮김`, status, actor: 'user', ...totals });
 		await this.journal.setStatus(issueKey, status);
+		this.hurryRequests.delete(issueKey);
 		if (status === 'done') {
 			for (const runtime of this.runtimes.values()) {
 				if (runtime.record.issueKey !== issueKey || runtime.state === 'busy' || !runtime.queued.length) { continue; }
@@ -3359,35 +3391,7 @@ export class SessionHubCore implements ISessionHubService {
 		if (toClaude && this.claudeHandoffs.has(key)) {
 			throw new Error(`${key} 일감을 클로드에 이미 인계 중입니다.`);
 		}
-		// 숨긴 세션은 사용자가 볼 수 없는 곳에서 일하게 되므로 고르지 않는다 (맡기기·이어 하기와 같다)
-		const holders = [...this.runtimes.values()].filter(runtime => runtime.record.issueKey === key);
-		let runtime = holders
-			.filter(candidate => !candidate.record.hidden && !this.isHelper(candidate) && !candidate.record.reviewer)
-			.sort((a, b) =>
-				(toClaude ? Number(b.record.kind === SessionKind.Claude) - Number(a.record.kind === SessionKind.Claude) : 0) ||
-				(b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
-		if (!runtime) {
-			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id) && !this.isHelper(this.runtime(id)));
-			const visible = [...known].reverse().map(id => this.runtime(id)).filter(item => !item.record.hidden);
-			const lastId = visible.find(item => !item.record.reviewer)?.record.id;
-			if (!lastId && (visible.length || holders.some(item => !item.record.hidden && item.record.reviewer))) {
-				throw new Error('리뷰어에게 남은 작업을 맡길 수 없습니다. 일반 세션에 일감을 연결하세요.');
-			}
-			if (!lastId) {
-				throw new Error(holders.length || known.length
-					? `${key} 일감을 하던 세션이 숨겨져 있습니다. 관리창에서 다시 보이게 한 뒤 누르세요.`
-					: `${key} 일감을 하던 세션이 남아 있지 않습니다. 새 세션에 이 일감을 이어 하라고 맡기세요.`);
-			}
-			runtime = this.runtime(lastId);
-			const refusal = this.reviewerRefusal(runtime);
-			if (refusal) {
-				throw new Error(refusal);
-			}
-			const other = runtime.record.issueKey;
-			if (runtime.state === 'busy' || (other && this.journal.statusOf(other) !== 'done')) {
-				throw new Error(`이 일감을 하던 "${runtime.record.name}" 세션이 지금 다른 일${other ? `(${other})` : ''}을 하고 있어 맡기지 않았습니다. 그 일이 끝난 뒤 다시 누르세요.`);
-			}
-		}
+		const runtime = this.taskWorker(key, task, toClaude);
 		// 같은 세션에 같은 일감의 완료 요청을 거듭 보내지 않는다 (알림을 못 보고 다시 누른 때). 그 세션이 하는 중이면 끝나기를 기다린다
 		const sent = runtime.finishRequest;
 		if ((!toClaude || runtime.record.kind === SessionKind.Claude) && sent?.key === key && (runtime.state === 'busy' || Date.now() - sent.at < FINISH_REQUEST_REPEAT_MS)) {
@@ -3425,6 +3429,96 @@ export class SessionHubCore implements ISessionHubService {
 		await this.submit(runtime, text, [], { broadcast: true });
 		runtime.finishRequest = { key, at: Date.now() };
 		this.addReport({ kind: 'instruction', text: `${key} 완료까지 하기${title}`, targets: [runtime.record.name] });
+		return { sessionId: runtime.record.id, sessionName: runtime.record.name };
+	}
+
+	/**
+	 * 일감의 남은 일을 맡을 세션을 고른다 («완료까지 하기»·«빨리 진행»).
+	 * 든 세션 가운데 최근에 일한 세션, 없으면 이 일감에서 마지막으로 일한 세션. 맡길 수 없으면 까닭을 알린다.
+	 */
+	private taskWorker(key: string, task: ITask | undefined, preferClaude = false): IRuntime {
+		// 숨긴 세션은 사용자가 볼 수 없는 곳에서 일하게 되므로 고르지 않는다 (맡기기·이어 하기와 같다)
+		const holders = [...this.runtimes.values()].filter(runtime => runtime.record.issueKey === key);
+		let runtime = holders
+			.filter(candidate => !candidate.record.hidden && !this.isHelper(candidate) && !candidate.record.reviewer)
+			.sort((a, b) =>
+				// 피드백을 고치는 중이면 그 피드백을 받은 세션만 지시를 받을 수 있다
+				Number(this.journal.fixingFeedback(key, b.record.id)) - Number(this.journal.fixingFeedback(key, a.record.id)) ||
+				(preferClaude ? Number(b.record.kind === SessionKind.Claude) - Number(a.record.kind === SessionKind.Claude) : 0) ||
+				(b.record.lastActivityAt ?? 0) - (a.record.lastActivityAt ?? 0))[0];
+		if (!runtime) {
+			const known = (task?.sessionIds ?? []).filter(id => this.runtimes.has(id) && !this.isHelper(this.runtime(id)));
+			const visible = [...known].reverse().map(id => this.runtime(id)).filter(item => !item.record.hidden);
+			const lastId = visible.find(item => !item.record.reviewer)?.record.id;
+			if (!lastId && (visible.length || holders.some(item => !item.record.hidden && item.record.reviewer))) {
+				throw new Error('리뷰어에게 남은 작업을 맡길 수 없습니다. 일반 세션에 일감을 연결하세요.');
+			}
+			if (!lastId) {
+				throw new Error(holders.length || known.length
+					? `${key} 일감을 하던 세션이 숨겨져 있습니다. 관리창에서 다시 보이게 한 뒤 누르세요.`
+					: `${key} 일감을 하던 세션이 남아 있지 않습니다. 새 세션에 이 일감을 이어 하라고 맡기세요.`);
+			}
+			runtime = this.runtime(lastId);
+			const refusal = this.reviewerRefusal(runtime);
+			if (refusal) {
+				throw new Error(refusal);
+			}
+			const other = runtime.record.issueKey;
+			if (runtime.state === 'busy' || (other && this.journal.statusOf(other) !== 'done')) {
+				throw new Error(`이 일감을 하던 "${runtime.record.name}" 세션이 지금 다른 일${other ? `(${other})` : ''}을 하고 있어 맡기지 않았습니다. 그 일이 끝난 뒤 다시 누르세요.`);
+			}
+		}
+		return runtime;
+	}
+
+	/** 진행 중인 일감을 더 빨리 하라고 그 일감을 맡은 세션에 시킨다. 검토·완료 일감은 거절한다. */
+	async hurryTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }> {
+		await this.ready;
+		await this.journal.ensureLoaded();
+		this.journal.syncFromDisk();
+		const key = issueKey.trim();
+		const status = key ? this.journal.statusOf(key) : undefined;
+		if (status === undefined) {
+			throw new Error(`${key || '그'} 일감을 찾지 못했습니다.`);
+		}
+		if (status === 'review' || status === 'done') {
+			throw new Error(`${key} 일감은 ${status === 'review' ? '검토 중이라' : '이미 완료되어'} 빨리 진행을 요청할 수 없습니다.`);
+		}
+		const task = (await this.getTasks()).find(item => item.issueKey === key);
+		const runtime = this.taskWorker(key, task);
+		for (const item of this.runtimes.values()) {
+			this.dropStaleHurries(item);
+			// 오류·한도로 멈춘 세션의 줄은 저절로 넘어가지 않는다. 남은 요청을 빼고 아래에서 새로 보내 하던 대화를 잇는다 (두 번 넘기지 않게).
+			const stuck = item.state === 'busy' ? [] : item.queued.filter(queued => queued.hurryKey === key);
+			for (const queued of stuck) {
+				item.queued.splice(item.queued.indexOf(queued), 1);
+			}
+			if (stuck.length) {
+				this.hurryRequests.delete(key);
+				this.changed(true, true);
+			}
+		}
+		if ([...this.runtimes.values()].some(item => item.queued.some(queued => queued.hurryKey === key))) {
+			throw new Error(`${key} 빨리 진행 요청이 이미 줄 서 있습니다. 지금 차례가 끝나면 전달됩니다.`);
+		}
+		if (Date.now() - (this.hurryRequests.get(key) ?? 0) < FINISH_REQUEST_REPEAT_MS) {
+			throw new Error(`${key} 빨리 진행을 방금 요청했습니다.`);
+		}
+		this.hurryRequests.set(key, Date.now());
+		const title = task?.title ? ` 「${oneLine(task.title, 80)}」` : '';
+		const text = `[${key} 빨리 진행] 일감 ${key}${title} 의 남은 일을 더 빨리 진행해 주세요. 나눠서 할 수 있는 일은 session-chat 의 request_helpers 도구로 도우미 세션을 받아 나눠 맡기고, 결과를 모아 보고하세요.`;
+		try {
+			// 하던 지시와 단계(진행률)는 그대로 둔다. 일감을 떠난 세션은 먼저 되돌리고 새 지시로 본다.
+			const nudge = runtime.record.issueKey === key;
+			if (!nudge) {
+				this.adoptMentionedTask(runtime, text);
+			}
+			await this.submit(runtime, text, [], { chat: true, broadcast: true, nudge, hurryKey: key });
+		} catch (error) {
+			this.hurryRequests.delete(key);
+			throw error;
+		}
+		this.addReport({ kind: 'instruction', text: `${key} 빨리 진행${title}`, targets: [runtime.record.name] });
 		return { sessionId: runtime.record.id, sessionName: runtime.record.name };
 	}
 

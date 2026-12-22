@@ -64,6 +64,7 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
 	deleteTask(issueKey: string): Promise<void>;
 	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
+	hurryTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }>;
 	resumeStalled(): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
 	getProviders?(): Promise<IProviderStatus[]>;
@@ -1886,6 +1887,11 @@ export class MobileConnectCore implements IMobileConnectService {
 				await hub.setTaskStatus(issueKey, 'done');
 				return { ok: true };
 			}
+			case '/api/hurry-task':
+				if (!text('issueKey').trim()) {
+					throw new RequestError(400, '빨리 진행할 일감을 고르세요.');
+				}
+				return hub.hurryTask(text('issueKey'));
 			case '/api/finish-task':
 			case '/api/finish-task-with-claude':
 				// 클로드 요청은 이름이 다른 경로로 받는다. 옛 PC 에서 기존 담당 세션으로 잘못 보내는 일을 막는다.

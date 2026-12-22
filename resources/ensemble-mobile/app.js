@@ -6048,6 +6048,31 @@
 		});
 	}
 
+	/** 일감을 맡은 세션에 더 빨리 하라고 시킨다 (받을 세션은 PC 가 고른다). 검토·완료 일감에는 두지 않는다. */
+	function hurryTaskButton(task, className) {
+		const node = iconButton('hurry', '빨리 진행 · 나눌 수 있는 일은 도우미 세션이 받습니다', async event => {
+			event.stopPropagation();
+			clearTimeout(taskTapPending.get(task.issueKey));
+			taskTapPending.delete(task.issueKey);
+			if (node.disabled) {
+				return;
+			}
+			node.disabled = true;
+			try {
+				const result = await api('/api/hurry-task', { issueKey: task.issueKey });
+				toast(result.sessionName + '에게 ' + task.issueKey + ' 빨리 진행을 요청했습니다.');
+			} catch (error) {
+				toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '보내지 못했습니다.'));
+			}
+			node.disabled = false;
+		}, className);
+		return node;
+	}
+
+	function canHurryTask(task) {
+		return task.status !== 'review' && task.status !== 'done';
+	}
+
 	function taskCard(task) {
 		const card = el('div', 'task-card ' + task.status);
 		card.setAttribute('role', 'link');
@@ -6082,6 +6107,9 @@
 		const top = el('div', 'task-top');
 		top.appendChild(el('span', 'chip issue', task.issueKey));
 		top.appendChild(el('span', 'task-time', ago(task.updatedAt)));
+		if (canHurryTask(task)) {
+			top.appendChild(hurryTaskButton(task, 'chip-icon task-hurry'));
+		}
 		card.appendChild(top);
 		card.appendChild(el('div', 'task-title', task.title || '(제목 없음)'));
 		if (task.purpose && task.purpose !== task.title) {
@@ -6140,9 +6168,12 @@
 
 	function renderTask(issueKey) {
 		root.textContent = '';
+		// 기록을 어디까지 내려 읽든 보이게 머리줄에 둔다. 일감을 받아 상태를 안 뒤에 보인다.
+		const hurry = hurryTaskButton({ issueKey }, 'task-hurry');
+		hurry.hidden = true;
 		const bar = header(issueKey, '', {
 			back: '#/tasks',
-			actions: [{ node: taskZoomTools() }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
+			actions: [{ node: taskZoomTools() }, { node: hurry }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
 		});
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
@@ -6317,6 +6348,7 @@
 		const page = view.page;
 		const titles = view.bar.querySelector('.bar-titles');
 		view.bar.querySelector('.task-delete').hidden = task?.status === 'review';
+		view.bar.querySelector('.task-hurry').hidden = !task || !canHurryTask(task);
 		titles.textContent = '';
 		titles.appendChild(el('div', 'bar-title', task && task.title ? task.title : view.issueKey));
 		titles.appendChild(el('div', 'bar-sub', view.issueKey + (task ? ' · ' + taskStatusLabel(task.status) : '')));

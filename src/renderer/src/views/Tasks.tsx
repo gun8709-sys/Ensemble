@@ -3,7 +3,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
 	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, ClipboardCheck, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
-	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X, ZoomIn, ZoomOut,
+	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X, Zap, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
@@ -53,6 +53,32 @@ function useWorkSession(task: ITask) {
 	}, [sessions, task.sessionIds, task.issueKey]);
 }
 
+/** 빨리 진행을 시킬 수 있는 일감 (검토·완료는 뺀다). */
+function canHurry(task: ITask): boolean {
+	return task.status !== 'review' && task.status !== 'done';
+}
+
+/** 일감을 맡은 세션에 더 빨리 하라고 시킨다 (받을 세션은 엔진이 고른다). */
+function HurryButton({ task, size }: { task: ITask; size?: 'xs' }) {
+	const sending = useRef(false);
+	const send = async () => {
+		if (sending.current) {
+			return;
+		}
+		sending.current = true;
+		const result = await attempt(hub.hurryTask(task.issueKey), '보내지 못했습니다');
+		sending.current = false;
+		if (result) {
+			toast(`${result.sessionName}에게 ${task.issueKey} 빨리 진행을 요청했습니다`, 'ok');
+		}
+	};
+	// 보내는 동안 disabled 로 두면 누름이 단추를 지나 카드에 닿는다. 그래서 ref 로만 막는다. 빈 title 은 카드의 풍선을 가린다.
+	return <IconButton icon={Zap} size={size} title="" aria-label={`${task.issueKey} 빨리 진행`} label="빨리 진행 (나눌 수 있는 일은 도우미에게 맡김)"
+		onClick={event => { event.stopPropagation(); void send(); }}
+		onDoubleClick={event => event.stopPropagation()}
+		onKeyDown={event => event.stopPropagation()} />;
+}
+
 /** 자세히 칸이 닫혀 있을 때 첫 누름 뒤 두 번째 누름을 기다리는 시간 (휴대폰과 같다). */
 const DOUBLE_CLICK_MS = 250;
 
@@ -80,27 +106,35 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 		}
 	};
 	return (
-		<motion.button
+		<motion.div
 			layout="position"
 			layoutId={`task-${task.issueKey}`}
-			type="button"
+			role="button"
+			tabIndex={0}
 			draggable
 			onDragStartCapture={event => {
 				event.dataTransfer.setData('text/task', task.issueKey);
 			}}
 			onClick={onClick}
 			onDoubleClick={openWork}
+			onKeyDown={event => {
+				if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+					event.preventDefault();
+					openDetail();
+				}
+			}}
 			title={work ? `두 번 누르면 ${work.session.name} 대화로 갑니다` : undefined}
 			initial={{ opacity: 0, y: 6 }}
 			animate={{ opacity: 1, y: 0 }}
 			exit={{ opacity: 0, scale: 0.96 }}
 			transition={{ duration: 0.22, ease: EASE }}
-			className={cx('w-full rounded-xl border bg-panel p-2.5 @max-[800px]/board:p-1 text-left [overflow-wrap:anywhere] transition-[border-color,box-shadow] hover:border-line-strong', active ? 'border-accent shadow-[0_0_0_3px_var(--c-accent-soft)]' : 'border-line', task.removedFromBoard && 'opacity-50')}
+			className={cx('w-full cursor-pointer rounded-xl border bg-panel p-2.5 @max-[800px]/board:p-1 text-left [overflow-wrap:anywhere] transition-[border-color,box-shadow] hover:border-line-strong', active ? 'border-accent shadow-[0_0_0_3px_var(--c-accent-soft)]' : 'border-line', task.removedFromBoard && 'opacity-50')}
 		>
 			<div className="flex items-center gap-1.5 text-[11px] text-faint">
 				<span className="font-mono font-medium text-muted">{task.issueKey}</span>
 				<span className="flex-1" />
 				<span className="@max-[600px]/board:hidden">{formatAgo(task.updatedAt)}</span>
+				{canHurry(task) && <HurryButton task={task} size="xs" />}
 			</div>
 			<div className="mt-1 line-clamp-2 text-[12.5px] font-medium leading-snug">{task.title}</div>
 			{task.progress !== undefined && (
@@ -120,7 +154,7 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 				<Tip label={task.status === 'done' ? '총 작업 시간' : '지금까지 작업 시간'}><span className="inline-flex items-center gap-0.5"><Clock size={11} />{formatDuration(task.workMs)}</span></Tip>
 				{task.changes.length > 0 && <Tip label="올린 변경"><span className="inline-flex items-center gap-0.5"><GitCommitHorizontal size={11} />{task.changes.length}</span></Tip>}
 			</div>
-		</motion.button>
+		</motion.div>
 	);
 }
 
@@ -534,6 +568,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					<Chip><Users size={11} />에이전트 {task.agentCount}</Chip>
 					<Tip label="에이전트마다 일한 시간을 더한 값"><span><Chip><Bot size={11} />합계 {formatDuration(task.agentMs)}</Chip></span></Tip>
 					<span className="flex-1" />
+					{canHurry(task) && <HurryButton task={task} />}
 					{!showReports && <IconButton icon={CheckCheck} tone="accent" label="이 일감을 하던 세션에 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task)} />}
 					{!showReports && <IconButton icon={ArrowRightLeft} label="클로드에게 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task, true)} />}
 					{(task.status !== 'review' || task.removedFromBoard) && <IconButton

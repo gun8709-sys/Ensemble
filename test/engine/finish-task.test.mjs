@@ -233,6 +233,110 @@ describe('일감 완료까지 하기', () => {
 		await untilSettled(hub.core, first.session.id);
 	});
 
+	test('빨리 진행은 맡은 세션에 단계를 지우지 않고 보내며, 검토·완료 일감은 거절한다', async () => {
+		const { session, agent, key } = await stalledTask('서두를 일', '목록 정렬 고쳐줘');
+		const before = await taskOf(key);
+		const work = (await sessionOf(session.id)).work;
+		const outcomes = await Promise.allSettled([hub.core.hurryTask(key), hub.core.hurryTask(key)]);
+		assert.deepEqual(outcomes.map(item => item.status).sort(), ['fulfilled', 'rejected'], '거듭 누르면 한 번만 보낸다');
+		await until(() => agent.sent.at(-1).text.startsWith(`[${key} 빨리 진행]`), '빨리 진행 전달');
+		assert.match(agent.sent.at(-1).text, /request_helpers/);
+		assert.equal((await taskOf(key)).progress, before.progress, '진행률을 유지한다');
+		assert.deepEqual((await sessionOf(session.id)).work?.steps, work?.steps);
+		assert.equal((await hub.core.getHistory(session.id)).filter(entry => entry.type === 'user').at(-1).broadcast, true);
+		await agent.reply('나눠서 진행했습니다.');
+		await untilSettled(hub.core, session.id);
+
+		await hub.core.setTaskStatus(key, 'review');
+		const count = agent.sent.length;
+		await assert.rejects(hub.core.hurryTask(key), /검토 중이라/);
+		await hub.core.setTaskStatus(key, 'done');
+		await assert.rejects(hub.core.hurryTask(key), /이미 완료되어/);
+		await assert.rejects(hub.core.hurryTask('AI-999'), /일감을 찾지 못했습니다/);
+		assert.equal(agent.sent.length, count);
+	});
+
+	test('검토 피드백을 고치는 중인 일감도 빨리 진행을 받고 진행 상태를 지킨다', async () => {
+		const { session, agent, key } = await stalledTask('피드백 서두르기', '아이콘 고쳐줘');
+		await hub.core.setTaskStatus(key, 'review');
+		await hub.core.sendBetweenSessions(undefined, session.id, '색 수정', key);
+		assert.equal((await taskOf(key)).status, 'doing');
+		await hub.core.hurryTask(key);
+		await until(() => agent.sent.at(-1).text.startsWith(`[${key} 빨리 진행]`), '수정 중 전달');
+		assert.equal((await taskOf(key)).status, 'doing');
+	});
+
+	test('작업 중인 코덱스에 줄 선 빨리 진행은 한 번만 서고, 그사이 끝난 일감이면 버린다', async () => {
+		const { session, agent, key } = await stalledTask('줄 서기', '창 크기 고쳐줘', 'codex');
+		const { core } = hub;
+		const runtime = core.runtimes.get(session.id);
+		await core.sendMessage(session.id, '계속', []);
+		await core.hurryTask(key);
+		assert.equal(runtime.queued.length, 1);
+		core.hurryRequests.clear(); // 1분이 지난 것과 같다
+		await assert.rejects(core.hurryTask(key), /이미 줄 서 있습니다/);
+		await core.setTaskStatus(key, 'review');
+		await agent.reply('끝냈습니다.');
+		await untilSettled(core, session.id);
+		await core.setTaskStatus(key, 'done');
+		assert.equal(runtime.queued.length, 0);
+		assert.equal(agent.sent.some(item => item.text.includes('빨리 진행')), false, '끝난 일감을 다시 시키지 않는다');
+		assert.equal((await taskOf(key)).status, 'done');
+
+		// 일감이 아직 진행 중이면 차례가 끝난 뒤 넘긴다
+		const next = await stalledTask('줄 전달', '글꼴 고쳐줘', 'codex');
+		await core.sendMessage(next.session.id, '계속', []);
+		await core.hurryTask(next.key);
+		await next.agent.reply('아직 남았습니다.');
+		await until(() => next.agent.sent.at(-1).text.startsWith(`[${next.key} 빨리 진행]`), '차례가 끝난 뒤 전달');
+	});
+
+	test('검토 전에 줄 선 빨리 진행이 남아도 피드백 수정 중에 새 요청을 막지 않는다', async () => {
+		const { session, agent, key } = await stalledTask('줄에 갇힘', '여백 고쳐줘', 'codex');
+		const { core } = hub;
+		const runtime = core.runtimes.get(session.id);
+		await core.sendMessage(session.id, '계속', []);
+		await core.hurryTask(key);
+		agent.emit({ type: 'exit', code: 1, error: '비정상 종료' });
+		await until(async () => (await sessionOf(session.id)).state === 'error', '오류 종료');
+		assert.equal(runtime.queued.length, 1);
+		await core.setTaskStatus(key, 'review');
+		await core.sendBetweenSessions(undefined, session.id, '여백 다시', key);
+		await core.hurryTask(key); // 피드백으로 다시 열렸으니 1분을 기다리지 않는다
+		assert.deepEqual(runtime.queued.map(item => [item.hurryKey, item.feedbackKey]), [[key, key]]);
+		await hub.agentFor(session.id).reply('여백 반쯤 고침');
+		await until(() => hub.agentFor(session.id).sent.at(-1).text.startsWith(`[${key} 빨리 진행]`), '수정 중 전달');
+		assert.equal(runtime.queued.length, 0);
+	});
+
+	test('오류로 멈춘 세션에 줄 선 빨리 진행은 다시 누르면 바로 한 번만 전달한다', async () => {
+		const { session, agent, key } = await stalledTask('오류로 멈춤', '정렬 순서 고쳐줘', 'codex');
+		const { core } = hub;
+		const runtime = core.runtimes.get(session.id);
+		await core.sendMessage(session.id, '계속', []);
+		await core.hurryTask(key);
+		agent.emit({ type: 'exit', code: 1, error: '비정상 종료' });
+		await until(async () => (await sessionOf(session.id)).state === 'error', '오류 종료');
+		assert.equal(runtime.queued.length, 1);
+		await core.hurryTask(key);
+		assert.equal(runtime.queued.length, 0);
+		const delivered = () => [...new Set([agent, hub.agentFor(session.id)])].flatMap(item => item.sent).filter(item => item.text.startsWith(`[${key} 빨리 진행]`)).length;
+		await until(() => delivered() === 1, '멈춘 대화를 이어 전달');
+		await hub.agentFor(session.id).reply('이어서 하는 중입니다.');
+		await untilSettled(core, session.id);
+		assert.equal(delivered(), 1, '다음 차례에 거듭 넘기지 않는다');
+	});
+
+	test('피드백을 고치는 중이면 최근에 움직인 다른 세션이 아니라 피드백을 받은 세션에 보낸다', async () => {
+		const { session, key } = await stalledTask('피드백 받을 세션', '간격 고쳐줘');
+		const other = await hub.core.createSession({ kind: 'claude', name: '같이 든 세션', issueKey: key });
+		await hub.core.setTaskStatus(key, 'review');
+		hub.core.runtimes.get(other.id).record.lastActivityAt = 1; // 피드백은 최근에 일한 세션이 받는다
+		await hub.core.sendBetweenSessions(undefined, session.id, '간격 다시', key);
+		hub.core.runtimes.get(other.id).record.lastActivityAt = Date.now() + 60000;
+		assert.equal((await hub.core.hurryTask(key)).sessionId, session.id);
+	});
+
 	test('숨긴 세션에는 보내지 않는다', async () => {
 		const { session, agent, key } = await stalledTask('숨길 세션', '설정 화면 글자 크기 고쳐줘');
 		await hub.core.updateSession(session.id, { hidden: true });
