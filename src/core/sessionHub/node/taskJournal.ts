@@ -4,6 +4,7 @@ import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { DelayedTask, Listen, Signal, Teardown } from '../common/signal.js';
 import { ITask, ITaskEvent, TaskStatus } from '../common/sessionHub.js';
+import { ITalkSpan, taskTalkSpans } from '../common/conversationSearch.js';
 import { summarizeTaskEvents, taskProgress } from '../common/taskFlow.js';
 import { appendFileDurable, writeFileDurable } from './durableFiles.js';
 
@@ -164,6 +165,18 @@ function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides |
 	return status;
 }
 
+/** 사건에 실려 온 제목 (scripts/task-event.mjs --title). 여럿이면 마지막 것, 없으면 빈 글. */
+function resolveTitle(events: readonly ITaskEvent[]): string {
+	let title = '';
+	for (const event of events) {
+		const candidate = (event as ITaskEvent & { title?: unknown }).title;
+		if (typeof candidate === 'string' && candidate) {
+			title = candidate;
+		}
+	}
+	return title;
+}
+
 export class TaskJournal {
 
 	private readonly teardown = new Teardown();
@@ -180,8 +193,8 @@ export class TaskJournal {
 	private readonly helpers = new Set<string>();
 	private watcher: fs.FSWatcher | undefined;
 	private readonly changeScheduler = this.teardown.hold(new DelayedTask(() => this.onFileChanged(), 250));
-	/** 일감 키 → 상태. 기록이 바뀌면 다시 셈한다. */
-	private statusCache: Map<string, TaskStatus> | undefined;
+	/** 일감 키 → 상태와 사건에 실려 온 제목. 기록이 바뀌면 다시 셈한다. */
+	private digestCache: Map<string, { readonly status: TaskStatus; readonly title: string }> | undefined;
 	private loading: Promise<void> | undefined;
 	private disposed = false;
 
@@ -265,7 +278,7 @@ export class TaskJournal {
 			if (key) this.helpers.add(key);
 		}
 		this.events = events.map(event => taskEvent(event, this.helpers));
-		this.statusCache = undefined;
+		this.digestCache = undefined;
 		this.overrides = this.readOverrides();
 	}
 
@@ -327,7 +340,7 @@ export class TaskJournal {
 			}
 		}
 		this.events!.push(full);
-		this.statusCache = undefined;
+		this.digestCache = undefined;
 		if (title && !this.overrides![full.issueKey]?.title) {
 			this.overrides![full.issueKey] = { ...this.overrides![full.issueKey], title };
 			this.saveOverrides();
@@ -353,7 +366,7 @@ export class TaskJournal {
 	async setStatus(issueKey: string, status: TaskStatus): Promise<void> {
 		await this.ensureLoaded();
 		this.overrides![issueKey] = { ...this.overrides![issueKey], status, statusAt: Date.now() };
-		this.statusCache = undefined;
+		this.digestCache = undefined;
 		this.saveOverrides();
 		this.changeSignal.send();
 	}
@@ -378,7 +391,7 @@ export class TaskJournal {
 	async setDeleted(issueKey: string, deleted: boolean): Promise<void> {
 		await this.ensureLoaded();
 		this.overrides![issueKey] = { ...this.overrides![issueKey], deleted: deleted || undefined };
-		this.statusCache = undefined;
+		this.digestCache = undefined;
 		this.saveOverrides();
 		this.changeSignal.send();
 	}
@@ -405,10 +418,19 @@ export class TaskJournal {
 	 * 세션 고르기처럼 기다릴 수 없는 곳에서 쓴다.
 	 */
 	statusOf(issueKey: string): TaskStatus | undefined {
+		return this.digest(issueKey)?.status;
+	}
+
+	/** 읽어 둔 기록으로 본 일감 이름 (화면·에이전트가 정한 제목이 먼저). 이름이 없거나 지운 일감이면 빈 글. */
+	titleOf(issueKey: string): string {
+		return this.isDeleted(issueKey) ? '' : this.overrides?.[issueKey]?.title ?? this.digest(issueKey)?.title ?? '';
+	}
+
+	private digest(issueKey: string): { readonly status: TaskStatus; readonly title: string } | undefined {
 		if (!this.events || this.isDeleted(issueKey)) {
 			return undefined;
 		}
-		if (!this.statusCache) {
+		if (!this.digestCache) {
 			const byKey = new Map<string, ITaskEvent[]>();
 			for (const event of this.events) {
 				const list = byKey.get(event.issueKey);
@@ -418,9 +440,9 @@ export class TaskJournal {
 					byKey.set(event.issueKey, [event]);
 				}
 			}
-			this.statusCache = new Map([...byKey].map(([key, events]) => [key, resolveStatus(events, this.overrides?.[key])]));
+			this.digestCache = new Map([...byKey].map(([key, events]) => [key, { status: resolveStatus(events, this.overrides?.[key]), title: resolveTitle(events) }]));
 		}
-		return this.statusCache.get(issueKey);
+		return this.digestCache.get(issueKey);
 	}
 
 	/** 지금까지 기록된 일감 키. */
@@ -432,6 +454,17 @@ export class TaskJournal {
 	async getEvents(issueKey: string): Promise<ITaskEvent[]> {
 		await this.ensureLoaded();
 		return this.events!.filter(event => event.issueKey === issueKey);
+	}
+
+	/** 세션마다 그 일감의 대화가 오간 때. */
+	async getTalkSpans(issueKey: string): Promise<Map<string, ITalkSpan[]>> {
+		await this.ensureLoaded();
+		return taskTalkSpans(this.events!, issueKey);
+	}
+
+	/** 사건에 마지막으로 적힌 세션 이름 (issueKey 를 주면 그 일감의 사건에서만). 닫힌 세션의 이름을 알아낼 때 쓴다. */
+	sessionNameOf(sessionId: string, issueKey?: string): string | undefined {
+		return this.events?.findLast(event => event.sessionId === sessionId && event.sessionName && (!issueKey || event.issueKey === issueKey))?.sessionName;
 	}
 
 	/**
@@ -471,17 +504,10 @@ export class TaskJournal {
 			const lastEvent = value.events[value.events.length - 1];
 			const status = resolveStatus(value.events, override);
 			const summary = summarizeTaskEvents(value.events, status);
-			// 제목은 화면에서 정한 값이 먼저고, 없으면 사건에 실려 온 제목(scripts/task-event.mjs --title)을 쓴다.
-			let eventTitle = '';
-			for (const event of value.events) {
-				const candidate = (event as ITaskEvent & { title?: unknown }).title;
-				if (typeof candidate === 'string' && candidate) {
-					eventTitle = candidate;
-				}
-			}
 			tasks.push({
 				issueKey,
-				title: override.title ?? eventTitle,
+				// 제목은 화면에서 정한 값이 먼저고, 없으면 사건에 실려 온 제목을 쓴다.
+				title: override.title ?? resolveTitle(value.events),
 				status,
 				sessionIds: [...value.sessions],
 				eventCount: value.events.length,

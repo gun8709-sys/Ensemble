@@ -15,7 +15,7 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '../common/sessionDispatch.js';
 import {
-	IBroadcastResult, IChoice, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
+	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
 import { layoutTaskFlow, measureTaskWork, taskWorkSession } from '../common/taskFlow.js';
@@ -46,6 +46,7 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	getTasks(): Promise<ITask[]>;
 	getTaskEvents(issueKey: string): Promise<ITaskEvent[]>;
 	getHistory(sessionId: string): Promise<SessionEntry[]>;
+	searchConversations(query: string, scope: IConversationScope): Promise<IConversationSearch>;
 	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
 	createSession(options: ICreateSessionOptions): Promise<ISessionHubSession>;
 	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
@@ -186,6 +187,10 @@ const PAIRING_MS = 10 * 60 * 1000;
 const APPROVAL_MS = 2 * 60 * 1000;
 const WAIT_MS = 25 * 1000;
 const HISTORY_LIMIT = 150;
+/** 한 번에 내려주는 대화 항목의 최대 수. */
+const HISTORY_MAX = 1000;
+/** 찾은 글을 열 때 그 앞에 함께 내려주는 항목 수. */
+const HISTORY_LEAD = 40;
 /** 관리 화면에 함께 내려주는 최근 보고 수. */
 const OVERVIEW_REPORTS = 30;
 /** 일감의 보고 사건을 보고 흐름의 보고와 이을 때 찾아보는 보고 수 (앙상블이 남기는 최대). */
@@ -201,6 +206,24 @@ const MIME: Record<string, string> = {
 	'.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
 	'.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
 };
+
+/**
+ * 휴대폰에 내려줄 대화의 범위 (start 부터 end 앞까지). 요청이 없으면 최근 것만.
+ * around: 이 항목이 보이는 범위. start·end: 앞서 받은 범위를 넓힐 때. end 가 없으면 새 글을 따라 끝까지 준다.
+ */
+function historyRange(entries: readonly SessionEntry[], data: Record<string, unknown>): { start: number; end: number } {
+	const total = entries.length;
+	const limit = Math.min(Math.max(Number(data['limit']) || HISTORY_LIMIT, 20), HISTORY_MAX);
+	const at = typeof data['around'] === 'string' ? entries.findIndex(entry => entry.id === data['around']) : -1;
+	if (at >= 0) {
+		const start = Math.max(0, at - HISTORY_LEAD);
+		return { start, end: Math.min(total, start + limit) };
+	}
+	const index = (value: unknown, fallback: number) => typeof value === 'number' && Number.isInteger(value) ? Math.min(Math.max(value, 0), total) : fallback;
+	const end = index(data['end'], total);
+	const start = Math.min(index(data['start'], end - limit), end);
+	return { start: Math.max(0, start, end - HISTORY_MAX), end };
+}
 
 /** 휴대폰에 보내는 보고. 원본 경로 대신 이 서버에서 받을 주소를 준다. */
 function mobileReport(report: ISessionReport): object {
@@ -1951,12 +1974,24 @@ export class MobileConnectCore implements IMobileConnectService {
 				// 번호는 기록을 읽기 전에 읽는다. 읽는 사이에 바뀌면 휴대폰이 바로 다시 받는다.
 				const rev = this.revisions.get(sessionId) ?? 0;
 				const entries = await hub.getHistory(sessionId);
-				const limit = Math.min(Math.max(Number(data['limit']) || HISTORY_LIMIT, 20), 1000);
+				const { start, end } = historyRange(entries, data);
 				return {
 					rev,
 					total: entries.length,
-					entries: await Promise.all(entries.slice(-limit).map(entry => this.mobileEntryWithFiles(sessionId, entry))),
+					start,
+					end,
+					entries: await Promise.all(entries.slice(start, end).map(entry => this.mobileEntryWithFiles(sessionId, entry))),
 				};
+			}
+			case '/api/conversation-search': {
+				const query = text('query').trim();
+				const issueKey = text('issueKey');
+				const sessionId = text('sessionId');
+				if (!query || query.length > 256 || !issueKey === !sessionId) {
+					throw new RequestError(400, '검색어를 확인하세요.');
+				}
+				const result = await hub.searchConversations(query, issueKey ? { issueKey } : { sessionId });
+				return { total: result.total, hits: result.hits.map(hit => ({ ...hit, text: hit.text && withoutImageMarkdown(hit.text) })) };
 			}
 			case '/api/send': {
 				await hub.sendMessage(text('sessionId'), text('text'), phoneAttachments(data['attachments']));

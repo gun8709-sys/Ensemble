@@ -122,8 +122,27 @@ export function useNavTargets(): { readonly back: Route | undefined; readonly fo
 	};
 }
 
-export function openChat(sessionId: string): void {
+/** 대화에서 찾은 글과 그 검색어. */
+export interface IFoundEntry {
+	readonly query: string;
+	readonly entryId?: string;
+}
+
+let found: { readonly sessionId: string; readonly entry: IFoundEntry } | undefined;
+
+/** 세션의 대화를 연다. entry 를 주면 그 글을 보인다. */
+export function openChat(sessionId: string, entry?: IFoundEntry): void {
+	found = entry && { sessionId, entry };
 	navigate({ name: 'chat', sessionId });
+}
+
+/** 대화를 열 때 보일 글. 대화 화면이 열리면서 한 번 읽고 clearFound 로 지운다. */
+export function foundIn(sessionId: string): IFoundEntry | undefined {
+	return found?.sessionId === sessionId ? found.entry : undefined;
+}
+
+export function clearFound(): void {
+	found = undefined;
 }
 
 /** 마지막으로 연 대화 세션. 대화 화면을 세션 없이 열면 이것을 보인다. */

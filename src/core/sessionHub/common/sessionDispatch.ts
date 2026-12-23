@@ -9,8 +9,9 @@ import { ISessionWork } from './sessionWork.js';
 // 지시에 "코덱스로", "GPT 로", "클로드에게" 처럼 맡길 AI 를 말하면 그 AI 의 세션만 고르고, 새 세션도 그 AI 로 만든다.
 // 말하지 않았으면 남은 사용량이 많은 AI 쪽에 더 준다 (아래 "남은 사용량에 따라 AI 고르기").
 //
-// 세션 이름(별칭)은 하는 일에 맞춰 바뀐다. 에이전트가 work_status 의 alias 로 정하고,
-// 알려 주지 않으면 작업 내용이나 지시에서 짧게 줄여 붙인다.
+// 일감을 받은 세션은 대화를 비우고 시작하고, 이름은 그 일감이 끝날 때까지 일감 이름과 같다 (사용자가 지은 이름은 그대로 둔다).
+// 일감 이름은 에이전트가 work_status 의 alias 로 정하고, 알려 주지 않으면 알린 작업에서 짓는다.
+// 일감이 생기기 전까지는 지시에서 짧게 줄인 임시 이름을 쓴다.
 // 일을 나눠야 하면 에이전트가 request_helpers 로 도우미 세션을 받는다.
 // 오래 쉰 세션은 정리하되, 항상 깨어 있게 한 세션은 남긴다.
 
@@ -98,7 +99,10 @@ export const MAX_HELPERS_PER_REQUEST = 16;
 /** 한 세션이 함께 부릴 수 있는 도우미 수 (일하는 것과 자원을 기다리는 것을 합쳐). 잘못된 요청이 끝없이 늘지 않게 막는 안전장치다. */
 export const MAX_ACTIVE_HELPERS = 32;
 
-const MAX_ALIAS = 24;
+/** 일감·세션 이름의 최대 글자 수. */
+const MAX_ALIAS = 60;
+/** 지시에서 지은 임시 이름의 최대 글자 수. */
+const MAX_DRAFT_ALIAS = 24;
 const ISSUE_KEY = /\b([A-Z][A-Z0-9_]+-\d+)\b/g;
 
 // 맡길 AI 를 말하는 말: "코덱스로", "GPT-5 로", "지피티한테 맡겨", "codex 세션으로", "use codex", "클로드에게".
@@ -180,12 +184,18 @@ function dispatchTerms(text: string): string[] {
 	return [...terms];
 }
 
-/** 에이전트가 정한 별칭을 다듬는다. 따옴표와 줄바꿈을 없애고 짧게 자른다. */
-export function normalizeAlias(alias: unknown): string {
-	return flat(typeof alias === 'string' ? alias.replace(/\s+/g, ' ').trim().replace(/^["'“‘「]+|["'”’」]+$/g, '') : '', MAX_ALIAS);
+/** 에이전트가 정한 이름을 다듬는다. 따옴표와 줄바꿈을 없애고 너무 길면 자른다. */
+export function normalizeAlias(alias: unknown, max = MAX_ALIAS): string {
+	return flat(typeof alias === 'string' ? alias.replace(/\s+/g, ' ').trim().replace(/^["'“‘「]+|["'”’」]+$/g, '') : '', max);
 }
 
-/** 지시나 작업 한 줄에서 세션 별칭을 만든다. 명령형 어미와 "~하는 중"을 떼고 앞 낱말 몇 개만 쓴다. */
+/** 이름 없이 알린 작업 한 줄로 일감 이름을 짓는다. "로그인 오류 원인 찾는 중" → "로그인 오류 원인 찾기", "문서 정리 중" → "문서 정리". */
+export function titleFromTask(task: string): string {
+	return normalizeAlias(task.replace(/\s+/g, ' ').trim().replace(/[.!?~。…]+$/, '')
+		.replace(/\s*하는 ?중$/, '').replace(/드는 ?중$/, '들기').replace(/는 ?중$/, '기').replace(/ 중$/, '')) || normalizeAlias(task);
+}
+
+/** 지시 한 줄에서 세션의 임시 이름을 만든다. 명령형 어미와 "~하는 중"을 떼고 앞 낱말 몇 개만 쓴다. */
 export function aliasFromText(text: string): string {
 	const line = text.replace(/\r\n/g, '\n').split('\n').map(part => part.trim()).find(part => part && !part.startsWith('/')) ?? '';
 	let value = line.replace(/[*_`#>]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -219,7 +229,7 @@ export function aliasFromText(text: string): string {
 		}
 		value = next;
 	}
-	return normalizeAlias(value.replace(/[\s:：;,·\-–—]+$/, ''));
+	return normalizeAlias(value.replace(/[\s:：;,·\-–—]+$/, ''), MAX_DRAFT_ALIAS);
 }
 
 function contextOf(candidate: IDispatchCandidate): { name: string; rest: string } {

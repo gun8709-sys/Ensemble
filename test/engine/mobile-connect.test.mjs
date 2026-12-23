@@ -527,6 +527,48 @@ describe('휴대폰에서 세션 다루기', () => {
 		await untilSettled(hub.core, sessionId);
 	});
 
+	test('대화 내용을 찾고, 찾은 글이 보이는 범위의 대화를 받는다', async () => {
+		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '검색 시험' })).json.id;
+		await hub.core.sendMessage(sessionId, '바늘을 찾아 줘', []);
+		const agent = hub.agentFor(sessionId);
+		for (let i = 0; i < 230; i++) {
+			agent.emit({ type: 'text-start', id: 'n' + i, thinking: false });
+			agent.emit({ type: 'text-end', id: 'n' + i, text: '답 ' + i, thinking: false });
+		}
+		await agent.reply('![바늘 그림](<C:/pc/needle.png>) 바늘을 찾았습니다');
+		await untilSettled(hub.core, sessionId);
+
+		const found = (await api(mobile, phone.token, '/api/conversation-search', { query: ' 바늘 ', sessionId })).json;
+		assert.equal(found.total, 2);
+		assert.deepEqual(found.hits.map(hit => hit.by), ['agent', 'user'], '새것부터');
+		for (const data of [{ query: '', sessionId }, { query: '바늘' }, { query: '바늘', sessionId, issueKey: 'AI-1' }, { query: '가'.repeat(300), sessionId }]) {
+			assert.equal((await api(mobile, phone.token, '/api/conversation-search', data)).status, 400);
+		}
+
+		const history = async data => (await api(mobile, phone.token, '/api/history', { sessionId, ...data })).json;
+		const latest = await history();
+		assert.equal(latest.end, latest.total);
+		assert.equal(latest.entries.length, latest.end - latest.start);
+		const order = found.hits[1].entryId;
+		assert.ok(!latest.entries.some(entry => entry.id === order), '처음에는 최근 것만 받는다');
+
+		const around = await history({ around: order });
+		assert.ok(around.entries.some(entry => entry.id === order));
+		assert.ok(around.end < around.total, '멀리 떨어진 글이면 끝까지 받지 않는다');
+		const more = await history({ start: around.start, end: around.end + 20 });
+		assert.deepEqual([more.start, more.end], [around.start, around.end + 20], '범위를 넓혀 받는다');
+		const rest = await history({ start: 10 });
+		assert.deepEqual([rest.start, rest.end], [10, rest.total], '끝을 정하지 않으면 새 글까지 받는다');
+		const last = await history({ around: found.hits[0].entryId });
+		assert.equal(last.end, last.total);
+		assert.ok(last.start > 0 && last.entries.findIndex(entry => entry.id === found.hits[0].entryId) === 40, '찾은 글 앞의 대화도 함께 받는다');
+		assert.deepEqual([(await history({ around: 'none' })).start, (await history({ start: 'x', end: -5 })).entries.length], [latest.start, 0]);
+
+		await hub.core.updateSession(sessionId, { hidden: true });
+		const closed = (await api(mobile, phone.token, '/api/conversation-search', { query: '찾았습니다', sessionId })).json.hits[0];
+		assert.equal(closed.text, '[이미지: 바늘 그림] 바늘을 찾았습니다', 'PC 의 그림 경로는 보내지 않는다');
+	});
+
 	test('권한 요청에 휴대폰에서 답한다', async () => {
 		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '권한 시험', firstMessage: '파일을 지워 줘' })).json.id;
 		await until(() => hub.agentFor(sessionId)?.sent.length === 1, '메시지 전달');

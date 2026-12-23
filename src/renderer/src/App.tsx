@@ -14,6 +14,7 @@ import { EASE } from './components/ui';
 import { LoginGuideDialog } from './components/Usage';
 import { connected, native } from './lib/engine';
 import { cx, oneLine } from './lib/format';
+import { dialogOpen } from './lib/hooks';
 import { goBack, goForward, navigate, Route, useNavTargets, useRoute } from './lib/nav';
 import { onReport, useStore } from './lib/store';
 import { ChatView } from './views/Chat';
@@ -86,11 +87,6 @@ function HistoryButtons() {
 			))}
 		</div>
 	);
-}
-
-/** 대화상자가 떠 있으면 그 뒤 화면을 바꾸지 않는다. */
-function dialogOpen(): boolean {
-	return !!document.querySelector('[role="dialog"]');
 }
 
 /** Alt+←/→(맥은 ⌘[ ⌘]), 키보드의 뒤로·앞으로 키, 마우스 4·5번(뒤로·앞으로) 단추. */

@@ -264,6 +264,11 @@
 		codex: { fill: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z' },
 		back: 'M15 5l-7 7 7 7',
 		plus: 'M12 5v14M5 12h14',
+		search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM15.5 15.5 20 20',
+		up: 'M6 15l6-6 6 6',
+		down: 'M6 9l6 6 6-6',
+		toTop: 'M5 4h14M12 20V8M6 14l6-6 6 6',
+		toEnd: 'M5 20h14M12 4v12M6 10l6 6 6-6',
 		zoomIn: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM15.5 15.5 20 20M10.5 7.5v6M7.5 10.5h6',
 		zoomOut: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM15.5 15.5 20 20M7.5 10.5h6',
 		more: 'M5 12h.01M12 12h.01M19 12h.01',
@@ -657,19 +662,131 @@
 		}
 	}
 
-	async function loadHistory() {
+	/** 더 보기로 한 번에 받는 대화 수와, 화면에 두는 가장 많은 수. */
+	const TALK_MORE = 100;
+	const TALK_MAX = 1000;
+	let talkRequest = 0;
+	/** 누른 더 보기·찾은 글·최신 대화를 받는 일. 그동안 온 새 글이 앞지르면 누른 것이 버려지므로, 새 글은 그 뒤에 받는다. */
+	let talkMove = null;
+
+	/** 새 글과 떨어진 앞부분을 보고 있는가. */
+	function talkApart() {
+		return !!state.talk && state.talk.end < state.talk.total;
+	}
+
+	/** 이어진 두 범위의 대화를 합친다. 겹치는 곳은 새로 받은 것을 쓴다. 사이가 비었으면 null. */
+	function joinTalk(seen, got) {
+		if (got.start > seen.end || got.end < seen.start) {
+			return null;
+		}
+		return {
+			start: Math.min(seen.start, got.start),
+			end: Math.max(seen.end, got.end),
+			// 끝까지 이어져 있던 대화는 이전 대화를 더 받는 사이 새 글이 와도 이어진 채로 둔다. 새 글은 곧 받는다.
+			total: seen.end === seen.total && got.end < seen.end ? seen.total : got.total,
+			entries: seen.entries.slice(0, Math.max(0, got.start - seen.start)).concat(got.entries, seen.entries.slice(got.end - seen.start)),
+		};
+	}
+
+	/**
+	 * 보고 있는 세션의 대화를 받는다. 맨 끝을 보고 있으면 최근 글만 두고, 앞부분을 읽는 중이면 보던 대화 뒤에 새 글을 잇는다.
+	 * range: { around } 는 그 글 둘레로, { latest } 는 최근 글로 옮기고, { start, end } 는 보던 대화 앞뒤에 잇는다.
+	 */
+	async function loadHistory(range) {
+		if (range) {
+			const move = talkMove = fetchTalk(range).finally(() => {
+				if (talkMove === move) {
+					talkMove = null;
+				}
+			});
+			return move;
+		}
+		const sessionId = state.sessionId;
+		while (talkMove) {
+			await talkMove.catch(() => {});
+		}
+		if (state.sessionId === sessionId) {
+			await fetchTalk();
+		}
+	}
+
+	async function fetchTalk(range) {
 		const sessionId = state.sessionId;
 		if (!sessionId) {
 			return;
 		}
-		const result = await api('/api/history', { sessionId });
-		if (state.sessionId !== sessionId) {
+		if (!range && state.talk) {
+			range = talkApart() ? { start: state.talk.start, end: state.talk.end } : {};
+		} else if (!range) {
+			// 처음 열 때: 검색해서 찾은 글이 있으면 그 둘레, 읽다가 나간 대화면 그때 보이던 범위.
+			const found = state.chatFind && state.chatFind.at;
+			const left = positions.get(state.lastHash);
+			range = found ? { around: found } : left && left.talk || {};
+		}
+		const more = range.start !== undefined;
+		const request = ++talkRequest;
+		const result = await api('/api/history', { sessionId, ...range });
+		if (state.sessionId !== sessionId || request !== talkRequest) {
 			return;
 		}
+		const seen = state.talk;
+		// 범위를 모르는 옛 PC 는 최근 글만 준다. 더 받을 수 없으니 그것이 전부인 것으로 본다.
+		const { entries, end = entries.length } = result;
+		const total = result.end === undefined ? end : result.total;
+		const got = { start: end - entries.length, end, total, entries };
+		let next = got;
+		if (seen && !range.around && !range.latest && (more || !chatAtEnd())) {
+			next = joinTalk(seen, got);
+			if (!next) {
+				// 그새 새 글이 많이 쌓여 사이가 비었다. 새 글과 떨어진 채로 두고, 쓰다 만 답이 남지 않게 보던 대화를 다시 받는다.
+				state.talk = { ...seen, total };
+				return fetchTalk();
+			}
+			const over = next.entries.length - TALK_MAX;
+			if (over > 0 && more && got.end > seen.end) {
+				next.entries = next.entries.slice(over);
+				next.start += over;
+			} else if (over > 0) {
+				next.entries = next.entries.slice(0, TALK_MAX);
+				next.end -= over;
+			}
+		} else if (more && got.start !== range.start) {
+			positions.delete(state.lastHash); // 나간 뒤 글이 너무 많이 쌓여 보던 자리까지 받지 못했다.
+		}
+		state.talk = next;
 		// 내용이 남지 않은 생각(끝난 것)은 보여 줄 것이 없다.
-		state.entries = result.entries.filter(entry => !(entry.type === 'thinking' && !entry.streaming && !String(entry.text || '').trim()));
-		state.rev = result.rev;
-		renderEntries();
+		state.entries = next.entries.filter(entry => !(entry.type === 'thinking' && !entry.streaming && !String(entry.text || '').trim()));
+		if (got.end >= next.end) {
+			state.rev = result.rev; // 이전 대화만 받았으면 그새 온 새 글은 아직 받지 않은 것이다.
+		}
+		renderEntries(more);
+		if (range.around) {
+			showFound();
+		}
+	}
+
+	/** 이전(older)이나 다음 대화를 더 받아 잇는다. */
+	async function moreTalk(older) {
+		const { start, end } = state.talk;
+		try {
+			await loadHistory(older ? { start: Math.max(0, start - TALK_MORE), end: start } : { start: end, end: end + TALK_MORE });
+		} catch (error) {
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 받지 못했습니다.' : (error.message || '대화를 받지 못했습니다.'));
+		}
+	}
+
+	async function showLatest() {
+		if (talkApart()) {
+			try {
+				await loadHistory({ latest: true });
+			} catch (error) {
+				toast(error instanceof NetworkError ? 'PC에 닿지 않아 받지 못했습니다.' : (error.message || '대화를 받지 못했습니다.'));
+				return;
+			}
+		}
+		if (chatBox) {
+			chatBox.scrollTop = chatBox.scrollHeight;
+		}
 	}
 
 	let waitAbort = null;
@@ -696,7 +813,11 @@
 					await loadSnapshot();
 				}
 				if (sessionId && sessionId === state.sessionId && result.rev !== undefined && result.rev !== state.rev) {
-					await loadHistory();
+					if (talkApart()) {
+						state.rev = result.rev; // 새 글과 떨어진 앞부분은 바뀌지 않는다.
+					} else {
+						await loadHistory();
+					}
 				}
 				await sleep(300); // 글자가 쏟아질 때 너무 자주 묻지 않는다.
 			} catch (error) {
@@ -1414,6 +1535,10 @@
 
 	let chatNodes = new Map();
 	let chatBox = null;
+	/** 앞뒤에 남은 대화를 더 받는 단추. 대화 칸의 처음과 끝에 둔다. */
+	let chatOlder = null;
+	let chatNewer = null;
+	let chatLatest = null;
 	let chatStatus = null;
 	let chatAwake = null;
 	let chatReviewer = null;
@@ -1430,14 +1555,20 @@
 		chatReviewer = el('span', 'bar-slot');
 		const bar = header(session ? session.name : '세션', '', {
 			back: state.home,
-			actions: [{ node: chatReviewer }, { node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
+			actions: [{ icon: 'search', label: '대화 내용 검색', run: () => state.chatFind ? closeChatFind() : openChatFind() }, { node: chatReviewer }, { node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
 		});
+		bar.classList.add('chat-bar');
 		chatStatus = bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
 		chatBox = el('main', 'chat');
 		chatBox.appendChild(el('p', 'boot', '대화를 불러오는 중…'));
 		root.appendChild(chatBox);
+		chatOlder = button('chat-more', '', () => moreTalk(true));
+		chatNewer = button('chat-more', '', () => moreTalk(false));
+		const ends = root.appendChild(el('div', 'scroll-ends'));
+		chatLatest = ends.appendChild(iconButton('down', '최신 대화로 이동', showLatest, 'round off'));
+		chatBox.addEventListener('scroll', drawLatest, { passive: true });
 		// 작업 중에 보내 아직 읽지 않은 메시지가 있으면 대화와 입력창 사이에 나온다 (대화를 가리지 않는다).
 		waitingBar = el('div', 'waiting-bar');
 		waitingBar.hidden = true;
@@ -1446,6 +1577,10 @@
 		updateChatHeader();
 		if (state.entries) {
 			renderEntries();
+		}
+		if (state.chatFind) {
+			openChatFind();
+			showFound(); // 화면 폭이 바뀌어 다시 그렸으면 보던 글이 밀려나 있다.
 		}
 	}
 
@@ -2678,21 +2813,50 @@
 		}
 	}
 
-	function renderEntries() {
+	function chatAtEnd() {
+		return !!chatBox && !talkApart() && chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 120;
+	}
+
+	function drawLatest() {
+		chatLatest.classList.toggle('off', chatAtEnd() || !chatNodes.size);
+	}
+
+	/** 화면 위쪽에 걸린 글의 자리를 적어 두고, 부르면 그 글을 같은 자리로 되돌리는 함수를 준다. */
+	function holdChatPlace() {
+		const edge = chatBox.getBoundingClientRect().top;
+		const item = Array.from(chatNodes).find(([, { node }]) => node.getBoundingClientRect().bottom > edge && node.getBoundingClientRect().top < edge + chatBox.clientHeight);
+		const top = item && item[1].node.getBoundingClientRect().top;
+		return () => {
+			const kept = item && chatNodes.get(item[0]);
+			const moved = kept ? kept.node.getBoundingClientRect().top - top : 0;
+			if (moved) {
+				chatBox.scrollTop += moved;
+			}
+		};
+	}
+
+	/** 맨 끝을 보고 있으면 새 글을 따라가고, 아니면 보던 글이 제자리에 있게 한다. hold: 앞뒤 대화를 더 받아 이을 때는 끝이어도 따라가지 않는다. */
+	function renderEntries(hold) {
 		if (!chatBox || !state.entries) {
 			return;
 		}
-		const nearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 120;
+		const nearBottom = chatAtEnd();
 		const first = !chatNodes.size;
+		const restore = !first && (hold || !nearBottom) ? holdChatPlace() : null;
 		if (first) {
 			chatBox.textContent = '';
+			chatBox.append(chatOlder, chatNewer);
+		}
+		for (const [node, count, name] of [[chatOlder, state.talk.start, '이전'], [chatNewer, state.talk.total - state.talk.end, '다음']]) {
+			node.hidden = !count;
+			node.textContent = name + ' 대화 ' + count + '개 더 보기';
 		}
 		const seen = new Set();
-		let previous = null;
+		let previous = chatOlder;
 		for (const entry of state.entries) {
 			seen.add(entry.id);
-			const signature = JSON.stringify(entry);
 			let item = chatNodes.get(entry.id);
+			const signature = item && item.entry === entry ? item.signature : JSON.stringify(entry);
 			if (!item || item.signature !== signature) {
 				// 답을 쓰고 있던 질문 카드는 내용이 같으면 건드리지 않는다 (위 비교에서 걸러진다).
 				const node = entryNode(entry);
@@ -2706,7 +2870,8 @@
 				item = { node, signature };
 				chatNodes.set(entry.id, item);
 			}
-			const expectedNext = previous ? previous.nextSibling : chatBox.firstChild;
+			item.entry = entry;
+			const expectedNext = previous.nextSibling;
 			if (item.node !== expectedNext) {
 				chatBox.insertBefore(item.node, expectedNext);
 			}
@@ -2728,11 +2893,336 @@
 				empty.remove();
 			}
 		}
-		if (first || nearBottom) {
+		if (restore) {
+			restore();
+		} else if (first || nearBottom) {
 			chatBox.scrollTop = chatBox.scrollHeight;
 		}
 		if (first) restorePosition(chatBox);
 		drawWaiting();
+		drawLatest();
+		paintFound();
+	}
+
+	// ---- 대화 내용 검색 ----
+	// 대화 화면에서는 그 세션의 대화에서, 일감 상세에서는 그 일감을 한 모든 세션의 대화에서 찾는다. 찾는 일은 PC 가 한다.
+
+	/** 글을 치는 동안 기다리는 시간. */
+	const FIND_WAIT_MS = 350;
+
+	/** 검색어를 띄어쓰기로 나눈 낱말. 대소문자는 가리지 않는다. */
+	function queryWords(query) {
+		return [...new Set(String(query || '').toLowerCase().split(/\s+/).filter(Boolean))];
+	}
+
+	/** 요소 안에서 낱말이 적힌 자리들. */
+	function wordRanges(node, words) {
+		const ranges = [];
+		const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+		while (walker.nextNode()) {
+			const text = walker.currentNode;
+			const lower = text.data.toLowerCase();
+			if (lower.length !== text.data.length) {
+				continue; // 소문자로 바꾸며 길이가 달라지는 글자가 있으면 자리를 맞출 수 없다.
+			}
+			for (const word of words) {
+				for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + word.length)) {
+					const range = new Range();
+					range.setStart(text, at);
+					range.setEnd(text, at + word.length);
+					ranges.push(range);
+				}
+			}
+		}
+		return ranges;
+	}
+
+	/** 요소들 안의 낱말을 칠한다(글의 요소는 바꾸지 않는다). 앞서 칠한 것은 지워진다. 옛 웹뷰에는 이 기능이 없어 칠하지 않는다. */
+	function paintWords(nodes, words) {
+		if (window.Highlight && window.CSS && CSS.highlights) {
+			const marks = new Highlight();
+			for (const node of nodes) {
+				wordRanges(node, words).forEach(range => marks.add(range));
+			}
+			CSS.highlights.set('found-words', marks);
+		}
+	}
+
+	/** 검색 줄. 글을 멈추거나 자판의 검색을 누르면 run(검색어) 을 부른다. tools: 닫기 앞에 둘 단추들. */
+	function findBar(label, query, run, close, tools) {
+		const node = el('div', 'find-bar');
+		const input = el('input', 'report-search-input');
+		input.type = 'search';
+		input.enterKeyHint = 'search';
+		input.maxLength = 200;
+		input.placeholder = label;
+		input.setAttribute('aria-label', label);
+		input.value = query;
+		const count = el('span', 'find-count');
+		count.setAttribute('role', 'status');
+		let timer = 0;
+		let asked = query;
+		const ask = () => {
+			clearTimeout(timer);
+			if (input.value !== asked && node.isConnected) {
+				asked = input.value;
+				run(asked);
+			}
+		};
+		input.addEventListener('input', () => {
+			clearTimeout(timer);
+			timer = setTimeout(ask, FIND_WAIT_MS);
+		});
+		input.addEventListener('keydown', event => {
+			if (event.isComposing) {
+				return;
+			}
+			if (event.key === 'Enter') {
+				ask();
+				input.blur();
+			} else if (event.key === 'Escape') {
+				close();
+			}
+		});
+		node.append(input, count, ...tools, iconButton('close', '검색 닫기', close));
+		return { node, input, count };
+	}
+
+	function findError(error) {
+		return error instanceof NetworkError ? 'PC에 닿지 않아 찾지 못했습니다.' : (error.message || '찾지 못했습니다.');
+	}
+
+	/** 찾은 글과 그 안의 낱말을 표시한다. 대화를 다시 그릴 때마다 부른다. */
+	function paintFound() {
+		const find = state.chatFind;
+		if (!find) {
+			return;
+		}
+		const ids = new Set(find.hits.map(hit => hit.entryId).concat(find.at));
+		const nodes = [];
+		for (const [id, item] of chatNodes) {
+			item.node.classList.toggle('found', id === find.at);
+			if (ids.has(id)) {
+				nodes.push(item.node);
+			}
+		}
+		paintWords(nodes, queryWords(find.query));
+	}
+
+	/** 찾은 글의 낱말이 화면 위에서 3분의 1 자리에 오게 한다. */
+	function showFound() {
+		const item = chatBox && state.chatFind && chatNodes.get(state.chatFind.at);
+		if (item) {
+			paintFound();
+			const spot = wordRanges(item.node, queryWords(state.chatFind.query))[0] || item.node;
+			chatBox.scrollTop += spot.getBoundingClientRect().top - chatBox.getBoundingClientRect().top - chatBox.clientHeight / 3;
+		}
+	}
+
+	/** 대화 안 검색 줄을 연다. state.chatFind: 검색어, 찾은 글들(새것부터), 지금 보고 있는 글(at). */
+	function openChatFind() {
+		const sessionId = state.sessionId;
+		const find = state.chatFind = state.chatFind || { query: '', hits: [], total: 0, at: '' };
+		const draw = finding => {
+			const index = find.hits.findIndex(hit => hit.entryId === find.at);
+			bar.count.textContent = finding ? '찾는 중' : !queryWords(find.query).length ? '' : find.total ? (index < 0 ? '–' : index + 1) + '/' + find.total : '없음';
+			older.disabled = newer.disabled = !find.hits.length;
+			paintFound();
+		};
+		const go = async entryId => {
+			find.at = entryId;
+			draw();
+			if (chatNodes.has(entryId)) {
+				showFound();
+				return;
+			}
+			try {
+				await loadHistory({ around: entryId });
+			} catch (error) {
+				toast(findError(error));
+			}
+		};
+		const step = delta => {
+			const index = find.hits.findIndex(hit => hit.entryId === find.at);
+			go(find.hits[(index + delta + find.hits.length) % find.hits.length].entryId);
+		};
+		/** stay: 일감에서 찾아 온 글을 그대로 보면서 나머지 글만 찾는다. */
+		const run = async (query, stay) => {
+			find.query = query;
+			let result = { hits: [], total: 0 };
+			if (queryWords(query).length) {
+				draw(true);
+				try {
+					result = await api('/api/conversation-search', { sessionId, query });
+				} catch (error) {
+					if (state.chatFind === find && find.query === query) {
+						draw();
+						toast(findError(error));
+					}
+					return;
+				}
+				if (state.chatFind !== find || find.query !== query) {
+					return;
+				}
+			}
+			find.hits = result.hits;
+			find.total = result.total;
+			if (!stay) {
+				find.at = '';
+			}
+			draw();
+			if (!stay && find.hits.length) {
+				await go(find.hits[0].entryId);
+			}
+		};
+		const older = iconButton('up', '이전 글', () => step(1));
+		const newer = iconButton('down', '다음 글', () => step(-1));
+		const bar = findBar('대화 내용 검색', find.query, run, closeChatFind, [older, newer]);
+		chatBox.before(bar.node);
+		draw();
+		if (find.query && !find.hits.length) {
+			run(find.query, !!find.at);
+		} else if (!find.query) {
+			bar.input.focus();
+		}
+	}
+
+	function closeChatFind() {
+		state.chatFind = null;
+		const bar = root.querySelector('.find-bar');
+		if (bar) {
+			bar.remove();
+		}
+		paintWords([], []);
+		for (const item of chatNodes.values()) {
+			item.node.classList.remove('found');
+		}
+	}
+
+	/** 일감 상세에서 연 검색. 찾은 글을 보러 대화로 갔다가 돌아오면 보던 자리부터 잇는다. */
+	let taskFind = null;
+
+	const HIT_ICON = { user: 'message', agent: 'cpu', question: 'question', session: 'forward' };
+
+	/** 찾은 글 하나. 누르면 그 대화로 가고, 닫힌 세션의 글은 그 자리에서 펼친다. */
+	function hitCard(hit, opened, select) {
+		const closed = typeof hit.text === 'string';
+		const card = el('div', 'find-hit by-' + hit.by);
+		const head = button('find-hit-head', '', select);
+		const line = head.appendChild(el('span', 'find-hit-line'));
+		line.appendChild(svgIcon(HIT_ICON[hit.by] || 'message'));
+		line.appendChild(el('span', 'find-hit-who', (hit.by === 'user' ? '나 → ' : hit.by === 'session' ? hit.from + ' → ' : '') + hit.name));
+		const day = dayText(hit.ts);
+		line.appendChild(el('span', 'find-hit-at', (day === dayText(Date.now()) ? '' : day + ' ') + clockText(hit.ts)));
+		line.appendChild(svgIcon(closed ? (opened ? 'up' : 'down') : 'chevron'));
+		if (closed) {
+			head.setAttribute('aria-expanded', String(opened));
+		}
+		tip(head, closed ? (opened ? '접기' : '닫힌 세션의 남은 기록 · 글 전체 보기') : '대화에서 이 글 보기');
+		card.appendChild(head);
+		if (opened) {
+			const body = card.appendChild(markdown(hit.text));
+			body.classList.add('find-hit-text');
+		} else {
+			head.appendChild(el('span', 'find-hit-text clamp', hit.excerpt));
+		}
+		return card;
+	}
+
+	function openTaskFind(view) {
+		const { issueKey, page } = view;
+		const find = taskFind = taskFind || { home: location.hash, chat: '', query: '', result: null, opened: new Set(), scroll: 0 };
+		const panel = el('section', 'find-panel');
+		const list = el('div', 'find-list');
+		const paint = () => paintWords(list.querySelectorAll('.find-hit-text'), queryWords(find.query));
+		const card = hit => {
+			const id = hit.sessionId + ' ' + hit.entryId;
+			const node = hitCard(hit, find.opened.has(id), () => {
+				if (typeof hit.text !== 'string') {
+					find.chat = '#/s/' + hit.sessionId;
+					state.found = { query: find.query, at: hit.entryId };
+					location.hash = find.chat;
+					return;
+				}
+				if (!find.opened.delete(id)) {
+					find.opened.add(id);
+				}
+				node.replaceWith(card(hit));
+				paint();
+			});
+			return node;
+		};
+		const draw = note => {
+			const result = find.result;
+			bar.count.textContent = result ? result.total + '개' : '';
+			list.textContent = '';
+			const text = note || (!result ? '이 일감을 한 모든 세션과 도우미의 대화에서 찾습니다. 닫힌 세션에 남은 기록도 찾습니다.'
+				: !result.hits.length ? '맞는 글이 없습니다. 적은 낱말이 모두 든 글만 찾고, 도구 기록과 생각은 찾지 않습니다.' : '');
+			if (text) {
+				list.appendChild(el('p', 'section-empty', text));
+				return;
+			}
+			result.hits.forEach(hit => list.appendChild(card(hit)));
+			if (result.total > result.hits.length) {
+				list.appendChild(el('p', 'section-empty', result.total + '개 가운데 최근 ' + result.hits.length + '개만 보입니다. 낱말을 더 적으면 좁혀집니다.'));
+			}
+			list.scrollTop = find.scroll;
+			paint();
+		};
+		const run = async query => {
+			find.query = query;
+			let result = null;
+			if (queryWords(query).length) {
+				bar.count.textContent = '찾는 중';
+				try {
+					result = await api('/api/conversation-search', { issueKey, query });
+				} catch (error) {
+					if (find.query === query && panel.isConnected) {
+						find.result = null;
+						draw(findError(error));
+					}
+					return;
+				}
+				if (find.query !== query || !panel.isConnected) {
+					return;
+				}
+			}
+			Object.assign(find, { result, opened: new Set(), scroll: 0 });
+			draw();
+		};
+		const bar = findBar('이 일감의 대화 내용 검색', find.query, run, () => closeTaskFind(view), []);
+		list.addEventListener('scroll', () => { find.scroll = list.scrollTop; }, { passive: true });
+		panel.append(bar.node, list);
+		page.after(panel);
+		page.classList.add('covered');
+		page.inert = true;
+		view.ends.hidden = true;
+		draw();
+		if (!find.query) {
+			bar.input.focus();
+		}
+	}
+
+	function closeTaskFind(view) {
+		taskFind = null;
+		root.querySelector('.find-panel').remove();
+		view.page.classList.remove('covered');
+		view.page.inert = false;
+		view.ends.hidden = false;
+		view.page.dispatchEvent(new Event('scroll'));
+	}
+
+	/** 긴 본문의 맨 위·맨 아래로 가는 단추. 본문 바로 아래에 두면 그 오른쪽 아래에 떠 있고, 그쪽이 반 화면 넘게 남았을 때만 보인다. */
+	function scrollEnds(page) {
+		const box = el('div', 'scroll-ends');
+		const up = box.appendChild(iconButton('toTop', '맨 위로', () => { page.scrollTop = 0; }, 'round off'));
+		const down = box.appendChild(iconButton('toEnd', '맨 아래로', () => { page.scrollTop = page.scrollHeight; }, 'round off'));
+		page.addEventListener('scroll', () => {
+			const near = page.clientHeight / 2;
+			up.classList.toggle('off', page.scrollTop <= near);
+			down.classList.toggle('off', page.scrollHeight - page.clientHeight - page.scrollTop <= near);
+		}, { passive: true });
+		return box;
 	}
 
 	// ---- 입력 ----
@@ -2948,7 +3438,7 @@
 				state.attachments = [];
 				showPreviews();
 				grow();
-				await loadHistory();
+				await loadHistory({ latest: true });
 				if (chatBox) {
 					chatBox.scrollTop = chatBox.scrollHeight;
 				}
@@ -3224,7 +3714,7 @@
 	const FILTERS = [['all', '전체'], ['busy', '작업 중'], ['waiting', '답 필요'], ['ready', '대기'], ['idle', '쉬는 중'], ['error', '오류']];
 	/** 보고 검색어: 공백으로 나눈 낱말이 모두 들어 있는 보고만 (대소문자 무시). 글·세션 이름·지시 대상·파일 이름에서 찾는다. */
 	function reportMatches(report, query) {
-		const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+		const words = queryWords(query);
 		if (!words.length) {
 			return true;
 		}
@@ -6285,15 +6775,19 @@
 		hurry.hidden = true;
 		const bar = header(issueKey, '', {
 			back: '#/tasks',
-			actions: [{ node: taskZoomTools() }, { node: hurry }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
+			actions: [{ node: taskZoomTools() }, { icon: 'search', label: '대화 내용 검색', run: () => taskFind ? closeTaskFind(taskPage) : openTaskFind(taskPage) }, { node: hurry }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
 		});
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
 		const page = el('main', 'task-page');
 		page.appendChild(el('p', 'boot', '일감 흐름을 불러오는 중…'));
 		root.appendChild(page);
-		taskPage = { issueKey, bar, page, data: null, first: true, observer: null, frame: 0 };
+		const ends = root.appendChild(scrollEnds(page));
+		taskPage = { issueKey, bar, page, ends, data: null, first: true, observer: null, frame: 0 };
 		bindTaskZoom(taskPage);
+		if (taskFind) {
+			openTaskFind(taskPage);
+		}
 		refreshTask();
 	}
 
@@ -6574,6 +7068,7 @@
 			page.scrollTop = atEnd ? page.scrollHeight : scrollTop;
 			wrap.scrollLeft = scrollLeft;
 		}
+		page.dispatchEvent(new Event('scroll'));
 	}
 
 	function taskHero(task, eventCount) {
@@ -9267,7 +9762,8 @@
 		}
 	} catch { /* 처음부터 쌓는다 */ }
 
-	function followTrail(hash) {
+	/** onward: 지나온 화면이라도 되감지 않고 앞으로 나아간 것으로 본다. 일감에서 찾은 글을 보러 갈 때, 뒤로 가면 그 검색으로 돌아오게 한다. */
+	function followTrail(hash, onward) {
 		if (hash !== trailAt) {
 			const seen = trail.indexOf(hash);
 			const kept = history.state && history.state.ensembleTrail;
@@ -9276,7 +9772,7 @@
 				trail = kept.filter(item => !goneScreens.has(item));
 			} else if (TRAIL_ROOTS.includes(hash)) {
 				trail = [];
-			} else if (seen >= 0) {
+			} else if (seen >= 0 && !onward) {
 				trail = trail.slice(0, seen);
 			} else if (trailAt && trailAt !== '#/new') {
 				// 새 세션 화면은 만들고 나면 돌아갈 곳이 아니라 건너뛴다.
@@ -9314,18 +9810,20 @@
 
 	function route() {
 		const old = root.querySelector(':scope > main:not(.placeholder), :scope > .form');
+		const hash = location.hash || '#/';
 		if (old && !old.querySelector(':scope > .boot')) {
 			positions.delete(state.lastHash);
-			if (!old.classList.contains('chat') || old.scrollHeight - old.clientHeight - old.scrollTop > 8) {
-				positions.set(state.lastHash, readPosition(old));
+			const talk = old.classList.contains('chat') ? state.talk : null;
+			if (!talk || talkApart() || old.scrollHeight - old.clientHeight - old.scrollTop > 8) {
+				// 대화는 보이던 범위도 적어 두었다가, 다시 열 때 그만큼 받는다.
+				positions.set(state.lastHash, { ...readPosition(old), talk: talk && { start: talk.start, end: talkApart() ? talk.end : undefined } });
 			}
 			if (positions.size > 200) positions.delete(positions.keys().next().value);
 		}
-		const hash = location.hash || '#/';
 		const session = /^#\/s\/([A-Za-z0-9_-]{1,80})$/.exec(hash);
 		const report = /^#\/r\/([\w-]{1,80})$/.exec(hash);
 		const task = /^#\/t\/([A-Za-z0-9_%-]{1,80})$/.exec(hash);
-		followTrail(hash);
+		followTrail(hash, !!state.found);
 		state.lastHash = hash;
 		const previous = state.sessionId;
 		state.sessionId = session ? session[1] : null;
@@ -9339,8 +9837,15 @@
 		reportPage = null;
 		tasksView = null;
 		closeTaskPage();
+		if (taskFind && hash !== taskFind.home && hash !== taskFind.chat) {
+			taskFind = null;
+		}
 		if (state.sessionId !== previous) {
 			state.entries = null;
+			state.talk = null;
+			talkMove = null;
+			state.chatFind = session && state.found ? { ...state.found, hits: [], total: 0 } : null;
+			state.found = null;
 			state.rev = 0;
 			state.attachments = [];
 			restartWait();

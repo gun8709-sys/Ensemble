@@ -20,7 +20,7 @@ function open(store = {}) {
 	};
 	const sessionStorage = { getItem: key => store[key] ?? null, setItem: (key, value) => { store[key] = value; } };
 	const app = new Function('location', 'history', 'sessionStorage', code + '\nreturn { followTrail, goBack, backTarget, leaveNew };')(location, history, sessionStorage);
-	return { store, app, replace(hash) { app.leaveNew(); entries[at] = { hash, state: null }; app.followTrail(hash); return this; }, depth: () => at, go(...hashes) { for (const hash of hashes) location.hash = hash; return this; }, back(fallback = '#/') { app.goBack(fallback); return location.hash; }, system() { history.back(); return location.hash; } };
+	return { store, app, replace(hash) { app.leaveNew(); entries[at] = { hash, state: null }; app.followTrail(hash); return this; }, depth: () => at, go(...hashes) { for (const hash of hashes) location.hash = hash; return this; }, find(hash) { entries.splice(++at, Infinity, { hash, state: null }); app.followTrail(hash, true); return this; }, back(fallback = '#/') { app.goBack(fallback); return location.hash; }, system() { history.back(); return location.hash; } };
 }
 
 test('일감 상세에서 연 대화는 그 일감 상세로, 다음은 보드로 돌아간다', () => {
@@ -35,6 +35,13 @@ test('일감 → 대화 → 보고 → 다른 대화를 거슬러 차례로 돌�
 	assert.deepEqual([t.back(), t.back(), t.back(), t.back()], ['#/r/r1', '#/s/a', '#/t/AI-1', '#/tasks']);
 	const loop = open().go('#/tasks', '#/t/AI-1', '#/s/a', '#/r/r1', '#/s/a');
 	assert.equal(loop.back(), '#/t/AI-1');
+});
+
+test('일감에서 찾은 글을 보러 이미 지나온 대화로 가도, 뒤로 가면 그 일감이다', () => {
+	const t = open().go('#/sessions', '#/s/a', '#/t/AI-1').find('#/s/a');
+	assert.deepEqual([t.back(), t.back(), t.back()], ['#/t/AI-1', '#/s/a', '#/sessions']);
+	const again = open().go('#/sessions', '#/s/a', '#/t/AI-1').find('#/s/a').go('#/t/AI-1');
+	assert.deepEqual([again.back(), again.back(), again.back(), again.back()], ['#/s/a', '#/t/AI-1', '#/s/a', '#/sessions'], '온 길을 거슬러 처음까지 간다');
 });
 
 test('휴대폰의 뒤로 가기와 단추를 섞어 써도 바로 앞 화면이다', () => {

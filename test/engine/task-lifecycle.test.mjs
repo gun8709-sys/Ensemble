@@ -522,7 +522,7 @@ describe('일감의 일생 (세션 허브)', () => {
 			const plan = await core.planDispatch('결제 문서 정리해줘');
 			const dispatched = await core.dispatch('결제 문서 정리해줘');
 			const unbound = (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey;
-			// 옛 일감 키와 지시문을 든 프로세스는 내리고, 같은 대화를 새 프로세스로 이어 간다.
+			// 옛 일감 키와 지시문을 든 프로세스는 내리고, 빈 대화로 새 프로세스를 띄운다.
 			const fresh = hub.agentFor(session.id);
 			fresh.emit({ type: 'tool-start', id: 'w1', name: WORK_STATUS, title: '작업 알림', rawInput: { task: '결제 문서 정리', steps: [{ text: '목차 잡기', status: 'active' }] } });
 			await until(async () => (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey === 'AI-2', '새 일감 AI-2');
@@ -538,14 +538,14 @@ describe('일감의 일생 (세션 허브)', () => {
 			const second = await core.getTaskEvents('AI-2');
 			assert.deepStrictEqual({
 				plan: [plan.route, plan.sessionId === session.id, dispatched.route, unbound],
-				restarted: [fresh !== agent, fresh.options.instructions.includes('AI-1'), fresh.options.env.ENSEMBLE_ISSUE_KEY],
+				restarted: [fresh !== agent, fresh.options.providerSessionId, fresh.options.instructions.includes('이 세션은 일감 AI-1'), fresh.options.env.ENSEMBLE_ISSUE_KEY],
 				bound: (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey,
 				first: first.map(item => item.kind),
 				second: [second[0].kind, second[0].origin, second[0].purpose, second.map(item => item.kind)],
 				status: tasks.map(item => [item.issueKey, item.status]).sort(),
 			}, {
 				plan: ['idle', true, 'idle', undefined],
-				restarted: [true, false, undefined],
+				restarted: [true, undefined, false, undefined],
 				bound: 'AI-1',
 				first: ['born', 'work', 'step', 'step', 'report', 'status', 'status', 'assign', 'message', 'report'],
 				second: ['born', 'dispatch', '결제 문서 정리해줘', ['born', 'work', 'report']],

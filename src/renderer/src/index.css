@@ -199,6 +199,16 @@ select option { background-color: var(--c-base); color: var(--c-fg); }
 	color: var(--c-on-accent);
 }
 
+/* 검색한 낱말과, 대화에서 지금 보고 있는 찾은 글. */
+::highlight(found-words) {
+	background-color: rgb(245 158 11 / 0.42);
+}
+.found-entry {
+	border-radius: 0.5rem;
+	background: var(--c-accent-soft);
+	box-shadow: 0 0 0 0.5rem var(--c-accent-soft);
+}
+
 :root { --status-bar-height: 2.25rem; }
 
 html,

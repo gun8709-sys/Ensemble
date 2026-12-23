@@ -24,14 +24,16 @@ import { queueLabel, quickLabel, useQuickReplyDefault } from '../lib/quickReply'
 import { useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
 import { cx, folderLabel, formatClock, formatDuration } from '../lib/format';
-import { useNow, useSession, useSessions } from '../lib/hooks';
+import { wordRanges } from '../lib/foundWords';
+import { FIND_KEY, useFindKey, useNow, useSession, useSessions } from '../lib/hooks';
 import { effortsFor, sessionModelChoices } from '../lib/models';
-import { navigate, openChat } from '../lib/nav';
+import { clearFound, foundIn, navigate, openChat } from '../lib/nav';
 import { useListChoice } from '../components/useListChoice';
 import { groupLabels, sessionSections, sortLabels } from '../lib/sessionListSort';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, chatHistoryLifetime, loadHistory, useStore } from '../lib/store';
 import { isHelperSession, renameSession, sessionMenu } from './AgentCard';
+import { ChatFind } from './ChatFind';
 import { openNewSession } from './NewSession';
 import { QuestionCard } from './Question';
 
@@ -266,7 +268,7 @@ const Entry = memo(function Entry({ entry, sessionId }: { entry: SessionEntry; s
 
 // ---- 입력 ----
 
-function Composer({ session, options, review, locked }: { review: ITask | undefined; locked: boolean; session: ISessionHubSession; options: IProviderOptions | undefined }) {
+function Composer({ session, options, review, locked, autoFocus }: { review: ITask | undefined; locked: boolean; session: ISessionHubSession; options: IProviderOptions | undefined; autoFocus: boolean }) {
 	const reviewKey = review?.issueKey;
 	const [text, setText, clear] = useDraft('chat:' + session.id);
 	const [sending, setSending] = useState(false);
@@ -279,7 +281,9 @@ function Composer({ session, options, review, locked }: { review: ITask | undefi
 
 	useEffect(() => {
 		setAttachments([]);
-		input.current?.focus();
+		if (autoFocus) {
+			input.current?.focus();
+		}
 	}, [session.id]);
 
 	const slash = !reviewKey && text.startsWith('/') && !text.includes(' ') && !text.includes('\n')
@@ -412,7 +416,7 @@ function ComposerSettings({ session, options }: { session: ISessionHubSession; o
 	);
 }
 
-function ChatHeader({ session }: { session: ISessionHubSession }) {
+function ChatHeader({ session, finding, onFind }: { session: ISessionHubSession; finding: boolean; onFind: () => void }) {
 	const provider = useProvider(session.kind);
 	const busy = session.state === 'busy';
 	const now = useNow(1000, busy);
@@ -429,6 +433,7 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 			<div className="flex-1" />
 			<ContextMeter session={session} size="md" />
 			{provider && <ProviderBadge provider={provider} compact />}
+			<IconButton icon={Search} label={`대화 내용 검색 (${FIND_KEY})`} active={finding} onClick={onFind} />
 			<IconButton icon={FolderOpen} label={`작업 폴더 열기 · ${(session.mainFolder ?? session.cwd)}`} onClick={() => void native?.openPath((session.mainFolder ?? session.cwd))} />
 			<Menu items={sessionMenu(session)}>
 				<IconButton icon={MoreHorizontal} label="더 보기" />
@@ -439,22 +444,29 @@ function ChatHeader({ session }: { session: ISessionHubSession }) {
 
 // ---- 대화 화면 ----
 
+/** 한 번에 그리는 대화 수. */
 const PAGE = 160;
+/** 찾은 글 앞에 함께 그리는 대화 수. */
+const LEAD = 40;
 
 function ChatPanel({ session }: { session: ISessionHubSession }) {
 	const { review, locked } = useSessionReview(session);
 	const history = useStore(state => state.histories[session.id]);
 	const [options, setOptions] = useState<IProviderOptions | undefined>();
-	const [limit, setLimit] = useState(PAGE);
+	/** 그리는 범위. 없으면 최근 PAGE 개이고, end 가 있으면 새 글과 떨어진 앞부분이다. */
+	const [range, setRange] = useState<{ readonly start: number; readonly end?: number }>();
+	/** 대화 안 검색 줄이 처음 찾을 검색어와 글. 없으면 줄이 닫혀 있다. */
+	const [find, setFind] = useState(() => foundIn(session.id));
+	/** 검색해서 보고 있는 글. */
+	const [target, setTarget] = useState<{ readonly entryId: string; readonly words: readonly string[] }>();
 	const scroller = useRef<HTMLDivElement>(null);
-	const stick = useRef(true);
+	const stick = useRef(!find);
+	/** 이전 대화를 더 그리기 직전, 보던 자리에서 끝까지의 높이. 그린 뒤 같은 자리로 맞춘다. */
+	const below = useRef<number>(undefined);
 	const [showLatest, setShowLatest] = useState(false);
 
-	useEffect(() => {
-		setLimit(PAGE);
-		stick.current = true;
-		return chatHistoryLifetime.retain(session.id);
-	}, [session.id]);
+	useEffect(clearFound, []);
+	useEffect(() => chatHistoryLifetime.retain(session.id), [session.id]);
 
 	const hasHistory = history !== undefined;
 	useEffect(() => {
@@ -482,20 +494,42 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 		return () => { active = false; };
 	}, [session.kind, modelKey]);
 
+	const count = history?.length ?? 0;
+	const start = range?.start ?? Math.max(0, count - PAGE);
+	const end = range?.end;
+	const shown = useMemo(() => history?.slice(start, end) ?? [], [history, start, end]);
+	const detached = end !== undefined;
+
 	useLayoutEffect(() => {
 		const element = scroller.current;
-		if (element && stick.current) {
+		if (!element) {
+			return;
+		}
+		if (below.current !== undefined) {
+			element.scrollTop = element.scrollHeight - below.current;
+			below.current = undefined;
+		} else if (stick.current) {
 			element.scrollTop = element.scrollHeight;
 		}
-	}, [history]);
+	}, [shown]);
+
+	// 찾은 낱말이 화면 위에서 3분의 1 자리에 오게 한다.
+	useLayoutEffect(() => {
+		const element = scroller.current;
+		const row = target && element?.querySelector(`[data-entry="${CSS.escape(target.entryId)}"]`);
+		if (element && row) {
+			const spot = wordRanges(row, target.words)[0] ?? row;
+			element.scrollTop += spot.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientHeight / 3;
+		}
+	}, [target]);
 
 	const onScroll = useCallback(() => {
 		const element = scroller.current;
 		if (element) {
-			stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+			stick.current = !detached && element.scrollHeight - element.scrollTop - element.clientHeight < 120;
 			setShowLatest(!stick.current);
 		}
-	}, []);
+	}, [detached]);
 
 	// 창 크기나 입력 줄 수가 바뀌어도 최신 대화를 보고 있을 때만 끝을 따라간다.
 	useLayoutEffect(() => {
@@ -512,44 +546,71 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 		return () => observer.disconnect();
 	}, [onScroll]);
 
-	const shown = useMemo(() => history ? history.slice(Math.max(0, history.length - limit)) : [], [history, limit]);
-	const hiddenCount = (history?.length ?? 0) - shown.length;
+	const until = (index: number) => index < count ? index : undefined;
+	const showOlder = () => {
+		const element = scroller.current!;
+		below.current = element.scrollHeight - element.scrollTop;
+		stick.current = false;
+		setRange({ start: Math.max(0, start - PAGE), end });
+	};
+	const showLast = () => {
+		const element = scroller.current!;
+		stick.current = true;
+		setRange(undefined);
+		element.scrollTop = element.scrollHeight;
+	};
+	/** 찾은 글을 보인다. 그려 둔 범위 밖이면 그 둘레를 그린다. */
+	const showFound = (entryId: string | undefined, words: readonly string[]) => {
+		if (!entryId) {
+			setTarget(undefined);
+			return;
+		}
+		const index = history!.findIndex(entry => entry.id === entryId);
+		const from = Math.max(0, index - LEAD);
+		stick.current = false;
+		setRange(index >= start && index < (end ?? count) ? { start, end } : { start: from, end: until(from + PAGE) });
+		setTarget({ entryId, words });
+	};
+	const closeFind = () => {
+		setFind(undefined);
+		setTarget(undefined);
+	};
+	useFindKey(() => setFind(current => current ?? { query: '' }));
 
 	return (
 		<div className="@container/panel flex min-w-0 flex-1 flex-col">
-			<ChatHeader session={session} />
+			<ChatHeader session={session} finding={!!find} onFind={() => find ? closeFind() : setFind({ query: '' })} />
+			{find && <ChatFind first={find} at={target?.entryId} history={history} shown={shown} scroller={scroller} onGo={showFound} onClose={closeFind} />}
 			<div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
 				<div className="mx-auto max-w-3xl space-y-3 px-6 py-5 [overflow-wrap:anywhere] @max-[36rem]/panel:px-3">
-					{hiddenCount > 0 && (
+					{start > 0 && (
 						<div className="text-center">
-							<button type="button" onClick={() => { stick.current = false; setLimit(value => value + PAGE); }} className="rounded-lg px-3 py-1 text-[12px] text-muted hover:bg-sunken">이전 대화 {hiddenCount}개 더 보기</button>
+							<button type="button" onClick={showOlder} className="rounded-lg px-3 py-1 text-[12px] text-muted hover:bg-sunken">이전 대화 {start}개 더 보기</button>
 						</div>
 					)}
 					{!history && <div className="flex justify-center py-10 text-faint"><Loader2 className="animate-spin" size={18} /></div>}
 					{history && !history.length && <Empty icon={MessagesSquare} title="아직 대화가 없습니다">아래에 첫 메시지를 적어 보세요. 첫 메시지를 보내면 에이전트가 깨어납니다.</Empty>}
 					{shown.map(entry => (
-						<motion.div key={entry.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: EASE }}>
+						<motion.div key={entry.id} data-entry={entry.id} className={entry.id === target?.entryId ? 'found-entry' : undefined} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: EASE }}>
 							<Entry entry={entry} sessionId={session.id} />
 						</motion.div>
 					))}
-					{session.state === 'busy' && history && !history.some(entry => (entry.type === 'assistant' || entry.type === 'thinking') && entry.streaming) && (
+					{end !== undefined && (
+						<div className="text-center">
+							<button type="button" onClick={() => setRange({ start, end: until(end + PAGE) })} className="rounded-lg px-3 py-1 text-[12px] text-muted hover:bg-sunken">다음 대화 {count - end}개 더 보기</button>
+						</div>
+					)}
+					{session.state === 'busy' && !detached && history && !history.some(entry => (entry.type === 'assistant' || entry.type === 'thinking') && entry.streaming) && (
 						<div className="flex items-center gap-2 px-2 text-[12px] text-faint"><Loader2 size={13} className="animate-spin text-accent" />{session.work?.note ?? session.lastActivity ?? '일하는 중'}</div>
 					)}
 				</div>
 			</div>
 			{showLatest && (
 				<div className="relative mx-auto w-full max-w-3xl">
-					<IconButton icon={ArrowDown} label="최신 대화로 이동" className="absolute! right-4 bottom-2 border border-line bg-raised shadow-md"
-						onClick={() => {
-							const element = scroller.current;
-							if (element) {
-								element.scrollTop = element.scrollHeight;
-								onScroll();
-							}
-						}} />
+					<IconButton icon={ArrowDown} label="최신 대화로 이동" className="absolute! right-4 bottom-2 border border-line bg-raised shadow-md" onClick={showLast} />
 				</div>
 			)}
-			<Composer key={session.id} review={review} locked={locked} session={session} options={options} />
+			<Composer key={session.id} review={review} locked={locked} session={session} options={options} autoFocus={!find} />
 		</div>
 	);
 }

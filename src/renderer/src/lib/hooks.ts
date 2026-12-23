@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import type { ISessionHubSession } from '@core/sessionHub';
 import { useStore } from './store';
 
@@ -14,6 +14,28 @@ export function useNow(intervalMs = 1000, active = true): number {
 		return () => clearInterval(timer);
 	}, [intervalMs, active]);
 	return now;
+}
+
+/** 대화상자가 떠 있으면 그 뒤 화면을 바꾸지 않는다. */
+export function dialogOpen(): boolean {
+	return !!document.querySelector('[role="dialog"]');
+}
+
+export const FIND_KEY = /Mac/i.test(navigator.platform) ? '⌘F' : 'Ctrl+F';
+
+/** Ctrl+F (맥은 ⌘F): 보고 있는 화면의 검색을 연다. */
+export function useFindKey(onFind: () => void): void {
+	const find = useEffectEvent(onFind);
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyF' && !dialogOpen()) {
+				event.preventDefault();
+				find();
+			}
+		};
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	}, []);
 }
 
 const EMPTY: readonly ISessionHubSession[] = [];

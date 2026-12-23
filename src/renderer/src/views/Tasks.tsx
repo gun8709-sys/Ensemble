@@ -3,7 +3,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
 	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, ClipboardCheck, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
-	MessageSquareReply, PauseCircle, Send, Trash2, Undo2, User, Users, X, Zap, ZoomIn, ZoomOut,
+	MessageSquareReply, PauseCircle, Search, Send, Trash2, Undo2, User, Users, X, Zap, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
@@ -14,16 +14,19 @@ import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
 import { useMediaDraft, clearMediaDraft } from '../components/MediaFeedback';
 import { Markdown } from '../components/Markdown';
+import { ScrollEnds } from '../components/ScrollEnds';
 import { Bar, Chip, EASE, Empty, IconButton, STATE_LABEL } from '../components/ui';
 import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
+import { FIND_KEY, useFindKey } from '../lib/hooks';
 import { navigate, openChat } from '../lib/nav';
 import { attempt, toast, useStore } from '../lib/store';
 import { useDetailZoom } from '../components/useDetailZoom';
 import { usePanelWidth } from '../components/usePanelWidth';
 import { openNewSession } from './NewSession';
 import { ReportItem } from './Reports';
+import { searchLeft, TaskSearch } from './TaskSearch';
 
 const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
 	{ status: 'unknown', label: '보류', icon: PauseCircle, tone: 'text-warn' },
@@ -546,6 +549,8 @@ function TaskDetail({ task }: { task: ITask }) {
 	const team = useTaskTeam(task, events);
 	const previous = team.rows.find(row => !row.helper && row.session)?.session;
 	const { zoom, setZoom, stepZoom, pageRef, bodyRef } = useDetailZoom();
+	const [searching, setSearching] = useState(() => searchLeft(task.issueKey));
+	useFindKey(() => setSearching(true));
 	return (
 		<>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
@@ -556,9 +561,11 @@ function TaskDetail({ task }: { task: ITask }) {
 					<button type="button" title="원래 크기" className="no-drag w-10 text-center text-[11px] tabular-nums text-muted hover:text-fg" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
 					<IconButton icon={ZoomIn} label="확대 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(1)} />
 				</div>
+				<IconButton icon={Search} label={`대화 내용 검색 (${FIND_KEY})`} active={searching} onClick={() => setSearching(!searching)} />
 				<IconButton icon={X} label="닫기" onClick={() => navigate({ name: 'tasks' })} />
 			</div>
-			<div ref={pageRef} className="min-h-0 flex-1 touch-pan-x touch-pan-y overflow-y-auto p-4">
+			<div className="relative flex min-h-0 flex-1 flex-col">
+			<div ref={pageRef} className={cx('min-h-0 flex-1 touch-pan-x touch-pan-y overflow-y-auto p-4 pb-20', searching && 'invisible')}>
 			<div ref={bodyRef} className="space-y-4" style={{ zoom }}>
 				{task.purpose && <div className="rounded-xl bg-sunken px-3 py-2 text-[12.5px]"><div className="mb-0.5 text-[11px] font-medium text-faint">목적</div><Markdown text={task.purpose} /></div>}
 				<div className="flex flex-wrap items-center gap-2">
@@ -619,6 +626,8 @@ function TaskDetail({ task }: { task: ITask }) {
 					</div>
 				)}
 			</div>
+			</div>
+			{searching ? <TaskSearch issueKey={task.issueKey} onClose={() => setSearching(false)} /> : <ScrollEnds scroller={pageRef} />}
 			</div>
 		</>
 	);

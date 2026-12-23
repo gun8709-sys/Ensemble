@@ -259,6 +259,8 @@ export interface IUserEntry extends IEntryBase {
 	readonly quick?: boolean;
 	/** 작업 중에 보내 에이전트가 아직 읽고 답하지 않은 메시지. 에이전트가 답하거나 차례가 끝나면 지운다. */
 	readonly waiting?: boolean;
+	/** 하던 차례와 다른 일이라 줄 세웠던 지시를 에이전트에게 넘긴 때 (ts 는 보낸 때). */
+	readonly readAt?: number;
 }
 
 export interface IAssistantEntry extends IEntryBase {
@@ -488,6 +490,39 @@ export interface ITask {
 	readonly agentCount: number;
 }
 
+// ---- 대화 내용 검색 ----
+
+/** 검색할 대화. issueKey: 그 일감을 하던 동안의 모든 세션 대화 (정리된 세션의 남은 기록도 본다). sessionId: 그 세션의 대화 전부. */
+export interface IConversationScope {
+	readonly issueKey?: string;
+	readonly sessionId?: string;
+}
+
+/** 대화에서 찾은 글 하나. */
+export interface IConversationHit {
+	/** 이 글이 있는 대화의 세션. 본 세션에 합쳐진 도우미의 글이면 본 세션이다. */
+	readonly sessionId: string;
+	readonly entryId: string;
+	readonly ts: number;
+	/** 글쓴이: 사용자, 에이전트의 답, 에이전트의 질문, 다른 세션이 보낸 글. */
+	readonly by: 'user' | 'agent' | 'question' | 'session';
+	/** 글이 오간 세션의 이름. 도우미의 글이면 도우미. */
+	readonly name: string;
+	/** session: 보낸 세션의 이름. */
+	readonly from?: string;
+	/** 찾은 곳 둘레의 글. */
+	readonly excerpt: string;
+	/** 글 전체. 세션이 닫혀(정리됨·숨김) 대화를 열 수 없을 때만 싣는다. */
+	readonly text?: string;
+}
+
+export interface IConversationSearch {
+	/** 새것부터. 많으면 앞의 것만 싣는다. */
+	readonly hits: readonly IConversationHit[];
+	/** 찾은 글의 전체 수. */
+	readonly total: number;
+}
+
 // ---- 관리창 ----
 
 /**
@@ -574,6 +609,8 @@ export interface ISessionHubService {
 
 	getSnapshot(): Promise<ISessionHubSnapshot>;
 	getHistory(sessionId: string): Promise<SessionEntry[]>;
+	/** 대화 내용에서 찾는다. 띄어쓰기로 나눈 낱말이 모두 든 글을 고른다 (대소문자 무시). */
+	searchConversations(query: string, scope: IConversationScope): Promise<IConversationSearch>;
 	readModelFile(path: string): Promise<ArrayBuffer>;
 	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
 	getRecentFolders(): Promise<string[]>;

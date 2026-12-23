@@ -125,7 +125,7 @@ const TOOLS = [
 			type: 'object',
 			properties: {
 				task: { type: 'string', description: '지금 하는 일 (한 줄)' },
-				alias: { type: 'string', description: '이 세션의 이름으로 쓸 작업 이름 (2~12자 명사구, 예: "결제 오류 수정"). 새 작업을 시작할 때 준다.' },
+				alias: { type: 'string', description: '일감 이름 (4~20자 명사구, 예: "결제 화면 오류 수정"). 새 일을 시작하며 처음 알릴 때 준다. 일감과 이 세션의 이름이 되고 일감이 완료될 때까지 바뀌지 않으니, 지금 단계가 아니라 맡은 일 전체를 나타내게 짓는다.' },
 				steps: {
 					type: 'array',
 					description: '작업 단계 목록 (선택). 진행 중인 단계는 하나만 active 로 둔다.',
