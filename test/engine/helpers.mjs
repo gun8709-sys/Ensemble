@@ -154,6 +154,8 @@ export async function openHub(dir, overrides = {}) {
 		// 시험은 PC 가 넉넉하다고 본다 (도우미를 바로 띄운다). 자원 시험은 이것을 바꿔 넣는다.
 		resources: async () => ({ cpu: 0.1, memory: 0.3, cores: 8, totalMemory: 16 * 1024 ** 3 }),
 		helperQueueCheckMs: 0,
+		// 완료 보고에 결과 화면을 더 달라고 하는 것은 그 시험에서만 켠다.
+		askEvidence: false,
 		log: message => logs.push(message),
 		...overrides,
 	});

@@ -351,6 +351,11 @@ export function usagePreference(usages: readonly IKindUsage[], routing: IUsageRo
 /** 남은 양만으로 먼저 고를 AI 와 피할 AI 를 정한다. */
 function byRemaining(usages: readonly IKindUsage[], routing: IUsageRouting): IUsagePreference {
 	const usable = usages.filter(usage => usage.available);
+	const missing = usages.filter(usage => !usage.available);
+	if (usable.length === 1 && missing.length) {
+		// 로그인이 풀렸거나 설치하지 않은 AI 에 맡기면 그 자리에서 실패한다.
+		return { prefer: usable[0].kind, avoid: missing.map(usage => usage.kind), note: `${missing.map(usage => usage.label).join('·')} 로그인이 필요해 ${usable[0].label}에 맡김` };
+	}
 	if (!routing.enabled || usable.length < 2) {
 		return { avoid: [] };
 	}

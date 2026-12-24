@@ -73,7 +73,7 @@ describe('멈춘 일 이어 하기', () => {
 			assert.match(agent.sent[1].text, /^\[사용 한도 풀림\]/);
 			const resumed = await sessionOf(hub, session.id);
 			assert.deepEqual([resumed.state, resumed.limitResumeAt, resumed.stalled], ['busy', undefined, undefined]);
-			assert.equal((await hub.core.getReports())[0].text, '사용 한도가 풀려 멈춘 일 1개를 이어서 합니다: 물고기');
+			assert.equal((await hub.core.getReports(1, true))[0].text, '사용 한도가 풀려 멈춘 일 1개를 이어서 합니다: 물고기');
 
 			await agent.reply('헤엄을 끝냈습니다.');
 			await untilSettled(hub.core, session.id);
@@ -165,6 +165,46 @@ describe('멈춘 일 이어 하기', () => {
 		}
 	});
 
+	test('검토 피드백을 고치다 한도나 오류로 멈춰도 이어서 하고, 완료로 옮긴 일감은 한도가 풀려도 이어 하지 않는다', async () => {
+		const hub = await open();
+		try {
+			const { session, agent } = await startWork(hub, '도감', '도감 화면 만들기');
+			const { issueKey } = await sessionOf(hub, session.id);
+			const statusOf = async () => (await hub.core.getTasks()).find(task => task.issueKey === issueKey).status;
+			await agent.reply('만들었습니다.');
+			await untilSettled(hub.core, session.id);
+			await hub.core.setTaskStatus(issueKey, 'review');
+
+			// 피드백을 고치는 중에는 다른 지시를 받지 않는다. 스스로 이어 하지 않으면 피드백이 묻힌다.
+			await hub.core.sendBetweenSessions(undefined, session.id, '글씨를 더 크게 해 주세요', issueKey);
+			limitHit(agent, Date.now() - 1000);
+			await untilSettled(hub.core, session.id);
+			assert.equal((await sessionOf(hub, session.id)).stalled, true);
+			await hub.core.resumeAfterLimits();
+			assert.match(agent.sent.at(-1).text, /사용 한도 풀림/);
+			agent.emit({ type: 'turn-end', ok: false, durationMs: 5, error: 'API Error: 529' });
+			await untilSettled(hub.core, session.id);
+			assert.deepEqual(await hub.core.resumeStalled(), { resumed: ['도감'], failed: [] });
+			await agent.reply('글씨를 키웠습니다.');
+			await untilSettled(hub.core, session.id);
+			await until(async () => await statusOf() === 'review', '고친 뒤 다시 검토로');
+
+			// 한도로 멈춘 사이 사용자가 완료로 옮겼으면 끝난 일이다.
+			await hub.core.sendBetweenSessions(undefined, session.id, '색도 바꿔 주세요', issueKey);
+			limitHit(agent, Date.now() - 1000);
+			await untilSettled(hub.core, session.id);
+			await hub.core.setTaskStatus(issueKey, 'review');
+			await hub.core.setTaskStatus(issueKey, 'done');
+			assert.equal((await sessionOf(hub, session.id)).stalled, undefined);
+			const { length } = agent.sent;
+			await hub.core.resumeAfterLimits();
+			assert.equal(agent.sent.length, length);
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
 	test('도우미가 한도에 걸리면 실패를 넘기지 않고, 풀려서 끝낸 뒤에 결과를 넘긴다', async () => {
 		const hub = await open();
 		try {
@@ -214,7 +254,7 @@ describe('일감 지우기', () => {
 			await hub.core.deleteTask(key);
 			assert.deepEqual((await hub.core.getTasks()).map(task => task.issueKey), []);
 			assert.equal((await sessionOf(hub, session.id)).issueKey, undefined, '그 일감을 든 세션은 풀린다');
-			assert.equal((await hub.core.getReports())[0].text, '일감 AI-1 을(를) 지웠습니다. 그 일감을 든 세션은 일감에서 풀었습니다.');
+			assert.equal((await hub.core.getReports(1, true))[0].text, '일감 AI-1 을(를) 지웠습니다. 그 일감을 든 세션은 일감에서 풀었습니다.');
 
 			// 같은 세션이 새 일을 하면 새 번호의 일감이 생긴다. 지운 번호는 다시 쓰지 않는다.
 			await hub.core.sendMessage(session.id, '이번엔 제대로 된 일', []);

@@ -115,6 +115,17 @@ test('읽다가 나간 대화를 다시 열면 그때 보이던 범위를 받는
 	assert.ok(!phone.positions.has('#/s/s'), '보던 자리까지 받지 못했으면 최근 글을 보인다');
 });
 
+test('질문 카드의 대화 열기는 그 질문이 있는 자리부터 받고, 다른 세션의 자리는 쓰지 않는다', async () => {
+	const phone = open(600);
+	phone.state.seek = { sessionId: 's', entryId: 'e100' };
+	await phone.loadHistory();
+	assert.deepEqual(phone.seen(), [60, 209]);
+	const other = open(600);
+	other.state.seek = { sessionId: '다른 세션', entryId: 'e100' };
+	await other.loadHistory();
+	assert.deepEqual(other.seen(), [450, 599]);
+});
+
 test('아주 많이 이어 받으면 보던 곳의 반대쪽부터 버린다', async () => {
 	const phone = open(3000);
 	await phone.loadHistory();

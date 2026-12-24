@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
-import { sessionSections } from '../../src/renderer/src/lib/sessionListSort.ts';
+import { keepReason, sessionSections } from '../../src/renderer/src/lib/sessionListSort.ts';
+import { hasAnswer, readDraft } from '../../src/renderer/src/lib/questionDraft.ts';
+import { foldSessions } from '../../src/renderer/src/lib/taskCardRows.ts';
 
 const sessions = [
 	{ id: 'a', name: '세션 10', kind: 'claude', groupId: 'old', createdAt: 3, lastActivityAt: 1, issueKey: 'AI-147' },
@@ -47,14 +49,69 @@ test('도우미는 종류보다 우선하고 검색 후 빈 그룹은 생략한�
 	assert.deepEqual(list('name', 'kind', '없음'), []);
 });
 
+test('검색은 목록에 보이는 하는 일과 지시도 찾는다', () => {
+	const working = [{ ...sessions[0], work: { task: '도감 카드 배치', instruction: '물고기 도감을 만들어 줘' } }, sessions[1]];
+	const found = query => sessionSections(working, [], tasks, 'recent', 'all', query).flatMap(section => section.items.map(s => s.id)).join('');
+	assert.equal(found('도감 카드'), 'a');
+	assert.equal(found('물고기'), 'a');
+	assert.equal(found('undefined'), '');
+});
+
+test('여러 세션 지우기는 리뷰어와, 맡긴 세션이 결과를 기다리는 도우미를 뺀다', () => {
+	const all = [{ id: '보통' }, { id: '일하는 도우미', helperOf: '보통' }, { id: '남은 도우미', helperOf: '지워진 세션', origin: 'helper' }, { id: '리뷰어', reviewer: { role: '검토', scope: '코드', since: 1 } }];
+	assert.deepEqual(all.filter(session => !keepReason(session, all)).map(session => session.id), ['보통', '남은 도우미']);
+});
+
 test('기존 그룹과 삭제된 그룹의 세션도 보존한다', () => {
 	assert.deepEqual(list('recent', 'custom'), [['팀', 'b'], ['그룹 없음', 'dca']]);
 });
 
-test('관리창 상태 우선순은 질문, 상태, 기존 순서를 따르고 다른 정렬 기준과 독립적이다', () => {
+test('상태 우선순은 질문, 상태, 기존 순서를 따르고 다른 정렬 기준과 독립적이다', () => {
 	const cards = sessions.map((s, i) => ({ ...s, state: i === 0 ? 'idle' : 'busy', pendingQuestions: i === 1 ? 1 : 0, order: -i }));
 	const ids = sort => sessionSections(cards, [], tasks, sort, 'all', '')[0].items.map(s => s.id).join('');
 	assert.equal(ids('priority'), 'bdca');
 	assert.equal(ids('name'), 'cdba');
 	assert.equal(ids('closed'), 'badc');
+});
+
+test('일감 카드는 담당과 답을 기다리는·멈춘·일하는 세션부터 남기고, 도우미를 보이면 맡긴 세션도 보인다', () => {
+	const row = (id, role, depth, extra) => ({ id, role, depth, state: 'idle', questions: 0, stalled: false, ...extra });
+	const rows = [
+		row('담당', 'main', 0), row('쉼1', 'helper', 1), row('쉼2', 'helper', 1), row('일', 'helper', 1, { state: 'busy' }),
+		row('리뷰어', 'reviewer', 0), row('질문', 'helper', 1, { questions: 1 }), row('멈춤', 'member', 0, { stalled: true }),
+	];
+	const names = limit => { const { shown, hidden } = foldSessions(rows, limit); return [shown.map(r => r.id).join(' '), hidden.length]; };
+	assert.deepEqual(names(4), ['담당 리뷰어 질문 멈춤', 3]);
+	assert.deepEqual(names(5), ['담당 일 리뷰어 질문 멈춤', 2]);
+	// 접을 것이 하나뿐이면 다 보인다.
+	assert.deepEqual(names(6), [rows.map(r => r.id).join(' '), 0]);
+	assert.deepEqual(names(Infinity)[1], 0);
+});
+
+// 질문 카드에 고르다 만 답 읽기: 옛 글 초안과 깨진 값에도 카드를 그릴 수 있어야 한다.
+const questions = [
+	{ id: '1', title: '상자는?', options: [{ value: '1', label: '둥근 상자' }, { value: '2', label: '네모 상자' }] },
+	{ id: '2', title: '나무는?', multiple: true, options: [{ value: '1', label: '소나무' }, { value: '2', label: '참나무' }] },
+];
+const noPick = { values: [], text: '' };
+const read = draft => readDraft(typeof draft === 'string' ? draft : JSON.stringify(draft), questions);
+
+test('질문 카드에 고르던 답을 그대로 되살린다', () => {
+	const saved = { many: true, picks: { 1: { values: ['2'], text: '' }, 2: { values: ['1', '2'], text: '작게' } } };
+	assert.deepEqual(read(saved), saved);
+	assert.deepEqual(questions.map(item => hasAnswer(read({ picks: { 2: { values: [], text: ' ' } } }).picks[item.id])), [false, false]);
+});
+
+test('질문 카드에 예전에 저장한 글은 첫 질문에 쓰던 글로 읽는다', () => {
+	for (const text of ['저녁에', '3', '"급함"', '{지금}', '{"a":1}', '[1,2]', 'null', 'true', '{"picks":null}']) {
+		assert.deepEqual(read(text).picks, { 1: { values: [], text }, 2: noPick }, text);
+	}
+	assert.deepEqual(read('').picks, { 1: noPick, 2: noPick });
+});
+
+test('질문 카드의 깨진 초안은 고르지 않은 것으로 본다', () => {
+	for (const pick of [null, 5, '글', {}, { values: null, text: null }, { values: 5 }, { values: '12' }, { values: { 0: '1' } }, { values: ['9', 1, null], text: 7 }]) {
+		assert.deepEqual(read({ many: '예', picks: { 1: pick, 9: null } }), { many: false, picks: { 1: noPick, 2: noPick } }, JSON.stringify(pick));
+	}
+	assert.deepEqual(read({ picks: [] }).picks, { 1: noPick, 2: noPick });
 });

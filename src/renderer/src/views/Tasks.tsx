@@ -2,8 +2,8 @@
 
 import { AnimatePresence, motion } from 'motion/react';
 import {
-	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDashed, CircleDot, ClipboardCheck, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
-	MessageSquareReply, PauseCircle, Search, Send, Trash2, Undo2, User, Users, X, Zap, ZoomIn, ZoomOut,
+	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDot, ClipboardList, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
+	MessageSquareReply, Search, Send, Trash2, Undo2, User, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
@@ -15,12 +15,14 @@ import { confirmAction } from '../components/Prompt';
 import { useMediaDraft, clearMediaDraft } from '../components/MediaFeedback';
 import { Markdown } from '../components/Markdown';
 import { ScrollEnds } from '../components/ScrollEnds';
+import { HurryButton, isOpenTask, ReportButton, TASK_STATUS } from '../components/TaskActions';
 import { Bar, Chip, EASE, Empty, IconButton, STATE_LABEL } from '../components/ui';
 import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
 import { FIND_KEY, useFindKey } from '../lib/hooks';
 import { navigate, openChat } from '../lib/nav';
+import { withPicks } from '../lib/openPicks';
 import { attempt, toast, useStore } from '../lib/store';
 import { useDetailZoom } from '../components/useDetailZoom';
 import { usePanelWidth } from '../components/usePanelWidth';
@@ -28,13 +30,7 @@ import { openNewSession } from './NewSession';
 import { ReportItem } from './Reports';
 import { searchLeft, TaskSearch } from './TaskSearch';
 
-const COLUMNS: readonly { status: TaskStatus; label: string; icon: typeof CircleDot; tone: string }[] = [
-	{ status: 'unknown', label: '보류', icon: PauseCircle, tone: 'text-warn' },
-	{ status: 'todo', label: '예정', icon: CircleDashed, tone: 'text-muted' },
-	{ status: 'doing', label: '진행', icon: CircleDot, tone: 'text-accent' },
-	{ status: 'review', label: '검토', icon: ClipboardCheck, tone: 'text-accent' },
-	{ status: 'done', label: '완료', icon: CheckCircle2, tone: 'text-ok' },
-];
+const COLUMNS = (['unknown', 'todo', 'doing', 'review', 'done'] as const).map(status => ({ status, ...TASK_STATUS[status] }));
 
 function canMoveTask(from: TaskStatus, to: TaskStatus): boolean {
 	return from !== to && (from === 'review' ? to === 'done' : to !== 'done');
@@ -55,32 +51,6 @@ function useWorkSession(task: ITask) {
 		const session = work && byId.get(work.id);
 		return work && session ? { working: work.working, session } : undefined;
 	}, [sessions, task.sessionIds, task.issueKey]);
-}
-
-/** 빨리 진행을 시킬 수 있는 일감 (검토·완료는 뺀다). */
-function canHurry(task: ITask): boolean {
-	return task.status !== 'review' && task.status !== 'done';
-}
-
-/** 일감을 맡은 세션에 더 빨리 하라고 시킨다 (받을 세션은 엔진이 고른다). */
-function HurryButton({ task, size }: { task: ITask; size?: 'xs' }) {
-	const sending = useRef(false);
-	const send = async () => {
-		if (sending.current) {
-			return;
-		}
-		sending.current = true;
-		const result = await attempt(hub.hurryTask(task.issueKey), '보내지 못했습니다');
-		sending.current = false;
-		if (result) {
-			toast(`${result.sessionName}에게 ${task.issueKey} 빨리 진행을 요청했습니다`, 'ok');
-		}
-	};
-	// 보내는 동안 disabled 로 두면 누름이 단추를 지나 카드에 닿는다. 그래서 ref 로만 막는다. 빈 title 은 카드의 풍선을 가린다.
-	return <IconButton icon={Zap} size={size} title="" aria-label={`${task.issueKey} 빨리 진행`} label="빨리 진행 (나눌 수 있는 일은 도우미에게 맡김)"
-		onClick={event => { event.stopPropagation(); void send(); }}
-		onDoubleClick={event => event.stopPropagation()}
-		onKeyDown={event => event.stopPropagation()} />;
 }
 
 /** 자세히 칸이 닫혀 있을 때 첫 누름 뒤 두 번째 누름을 기다리는 시간 (휴대폰과 같다). */
@@ -138,7 +108,7 @@ function TaskCard({ task, active, detailOpen }: { task: ITask; active: boolean; 
 				<span className="font-mono font-medium text-muted">{task.issueKey}</span>
 				<span className="flex-1" />
 				<span className="@max-[600px]/board:hidden">{formatAgo(task.updatedAt)}</span>
-				{canHurry(task) && <HurryButton task={task} size="xs" />}
+				{isOpenTask(task.status) && <HurryButton issueKey={task.issueKey} label={task.issueKey} size="xs" />}
 				{task.status === 'review' && <ApproveButton task={task} size="xs" />}
 			</div>
 			<div className="mt-1 line-clamp-2 text-[12.5px] font-medium leading-snug">{task.title}</div>
@@ -362,7 +332,7 @@ function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTask
 		if (!value) {
 			return;
 		}
-		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, review ? value : `[${task.issueKey}] 피드백: ${value}`, review ? task.issueKey : undefined, review && draft ? [draft.file] : undefined).then(() => true), '보내지 못했습니다');
+		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, withPicks(session.id, review ? value : `[${task.issueKey}] 피드백: ${value}`), review ? task.issueKey : undefined, review && draft ? [draft.file] : undefined).then(() => true), '보내지 못했습니다');
 		if (ok) {
 			clear();
 			if (review && draft) clearMediaDraft(draftKey);
@@ -383,7 +353,7 @@ function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTask
 }
 
 /** 관리창이 받아 두는 보고는 최근 것뿐이라, 거기서 못 찾은 옛 보고는 앙상블이 남긴 보고(최대 300개)에서 한 번 더 찾는다. */
-const REPORT_LOOKUP_LIMIT = 300;
+const REPORT_LOOKUP_LIMIT = 500;
 
 /**
  * 끝난 일감의 보고서: 에이전트가 마지막에 남긴 보고(눌러서 전문, 딸린 보고서·이미지·영상 파일)를 보이고,
@@ -394,12 +364,16 @@ function TaskReports({ events }: { events: readonly ITaskEvent[] }) {
 	const [older, setOlder] = useState<readonly ISessionReport[] | undefined>();
 	const [showOlder, setShowOlder] = useState(false);
 	const items = useMemo(() => taskReports(events, older ? [...stored, ...older] : stored), [events, stored, older]);
-	const missing = items.some(item => !item.report);
+	// 찾지 못한 보고가 새로 생길 때마다 한 번씩 받는다. 중간 말·도우미의 결과는 알리지 않는 기록(quiet)이라 관리창이 받아 둔 보고에 없다.
+	const missing = items.filter(item => !item.report).map(item => item.event.id).join();
 	useEffect(() => {
-		if (missing && !older) {
-			void hub.getReports(REPORT_LOOKUP_LIMIT).then(setOlder, () => setOlder([]));
+		if (missing) {
+			let active = true;
+			void hub.getReports(REPORT_LOOKUP_LIMIT, true).then(value => { if (active) { setOlder(value); } }, () => undefined);
+			return () => { active = false; };
 		}
-	}, [missing, older]);
+		return undefined;
+	}, [missing]);
 	if (!items.length) {
 		return null;
 	}
@@ -416,6 +390,20 @@ function TaskReports({ events }: { events: readonly ITaskEvent[] }) {
 					{showOlder && <div className="mt-1.5 space-y-2">{rest.map(item => <TaskReportEntry key={item.event.id} {...item} />)}</div>}
 				</div>
 			)}
+		</div>
+	);
+}
+
+/** 진행 중인 일감: 요청해서 받은 마지막 진행 보고. */
+function ProgressReport({ issueKey }: { issueKey: string }) {
+	const report = useStore(state => state.reports.find(item => item.kind === 'progress' && item.issueKey === issueKey));
+	if (!report) {
+		return null;
+	}
+	return (
+		<div>
+			<div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold"><ClipboardList size={13} className="text-accent" />요청한 진행 보고</div>
+			<ReportItem report={report} />
 		</div>
 	);
 }
@@ -577,7 +565,8 @@ function TaskDetail({ task }: { task: ITask }) {
 					<Chip><Users size={11} />에이전트 {task.agentCount}</Chip>
 					<Tip label="에이전트마다 일한 시간을 더한 값"><span><Chip><Bot size={11} />합계 {formatDuration(task.agentMs)}</Chip></span></Tip>
 					<span className="flex-1" />
-					{canHurry(task) && <HurryButton task={task} />}
+					{isOpenTask(task.status) && <ReportButton id={task.issueKey} label={task.issueKey} />}
+					{isOpenTask(task.status) && <HurryButton issueKey={task.issueKey} label={task.issueKey} />}
 					{task.status === 'review' && <ApproveButton task={task} />}
 					{!showReports && <IconButton icon={CheckCheck} tone="accent" label="이 일감을 하던 세션에 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task)} />}
 					{!showReports && <IconButton icon={ArrowRightLeft} label="클로드에게 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task, true)} />}
@@ -588,7 +577,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					/>}
 					{task.status !== 'review' && <IconButton icon={Trash2} label="일감 지우기 (잘못 만들어진 일감)" tone="danger" onClick={() => void deleteTask(task)} />}
 				</div>
-				{showReports && events && <TaskReports events={events} />}
+				{showReports ? events && <TaskReports events={events} /> : <ProgressReport issueKey={task.issueKey} />}
 				<TaskTeam team={team} />
 				{task.status === 'review' ? <p className="text-[12px] text-muted">검토 피드백은 아래에서 보내세요. 새 일은 완료 후 맡길 수 있습니다.</p> : null}
 				{task.status === 'done' ? (

@@ -35,7 +35,8 @@ function stalledLabel(stalled: readonly ISessionHubSession[]): string {
 	].filter(Boolean).join('\n');
 }
 
-async function resumeStalled(): Promise<void> {
+/** 멈춘 세션을 모두 깨워 하던 일을 이어서 하게 한다. */
+export async function resumeStalled(): Promise<void> {
 	const result = await attempt(hub.resumeStalled(), '멈춘 일을 깨우지 못했습니다');
 	if (!result) {
 		return;
@@ -72,7 +73,7 @@ export function StatusBar() {
 			<Stat
 				icon={MessageCircleQuestion}
 				value={questions}
-				label={questions ? `답을 기다리는 질문 ${questions}개 · 눌러서 관리창 위 질문함에서 답하기` : '답을 기다리는 질문 없음'}
+				label={questions ? `답을 기다리는 질문 ${questions}개 · 눌러서 관리창의 ‘확인할 것’에서 답하기` : '답을 기다리는 질문 없음'}
 				tone={questions ? 'text-warn' : undefined}
 				onClick={toCenter}
 			/>

@@ -122,7 +122,7 @@ export function useNavTargets(): { readonly back: Route | undefined; readonly fo
 	};
 }
 
-/** 대화에서 찾은 글과 그 검색어. */
+/** 대화에서 찾은 글과 그 검색어. 검색어가 비어 있으면 검색 줄을 열지 않고 그 글로만 간다. */
 export interface IFoundEntry {
 	readonly query: string;
 	readonly entryId?: string;

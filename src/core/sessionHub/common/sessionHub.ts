@@ -122,10 +122,18 @@ export interface ISessionHubSession {
 	readonly origin?: 'dispatch' | 'helper';
 	/** 끝나지 않은 일감을 든 채 멈춘 세션 (지난 차례가 사용 한도·오류로 끝나지 못함). "멈춘 일 깨우기" 가 깨운다. */
 	readonly stalled?: boolean;
+	/** 이번 차례는 사용자가 이 대화에 직접 시킨 말로 시작했다. 도우미·리뷰어도 이 차례의 답은 사용자에게 알린다. */
+	readonly askedByUser?: boolean;
 	/** 사용 한도에 걸려 멈췄다. 이때(ms) 한도가 풀리면 하던 일을 알아서 이어서 한다. */
 	readonly limitResumeAt?: number;
 	/** 사용자가 리뷰어로 지정한 세션이면 그 역할. 늘 깨어 있고, 오래 쉬어도 정리되지 않으며, 지시 배정(직접 골라 맡기기·일괄 지시 포함)·도우미 대상이 아니다. */
 	readonly reviewer?: ISessionReviewer;
+	/** 지금 돕고 있는 일감 (일감을 맡지 않는 리뷰어와 그 도우미): 요청한 세션이 맡은 일감의 키. */
+	readonly workingFor?: string;
+	/** PC 자원이 나기를 기다리는 도우미 일의 이름. */
+	readonly queuedHelpers?: readonly string[];
+	/** 테스트 데이터 정리 담당 세션 (관리창의 정리 단추로 만든 것). */
+	readonly cleanup?: boolean;
 }
 
 /**
@@ -234,12 +242,43 @@ export interface ISessionAttachment {
 	readonly path?: string;
 }
 
+/** 질문 카드에 함께 보이는 그림. */
+export interface IQuestionImage {
+	/** PC 의 절대 경로 또는 웹 주소. */
+	readonly src: string;
+	readonly name?: string;
+}
+
 export interface IQuestionOption {
 	readonly label: string;
 	readonly value: string;
 	readonly description?: string;
-	/** 선택지에 딸린 이미지 (Markdown 이미지 참조의 경로 또는 URL). */
+	/** 선택지에 딸린 첫 이미지 (Markdown 이미지 참조의 경로 또는 URL). */
 	readonly image?: string;
+	/** 선택지에 딸린 이미지 모두 (첫 이미지 포함). 읽을 때는 common/sessionQuestion 의 optionImages 를 쓴다. */
+	readonly images?: readonly IQuestionImage[];
+	/** 글로 그린 미리 보기 (배치 그림·코드). 줄과 칸을 그대로 보인다. */
+	readonly preview?: string;
+}
+
+/** 질문 카드 안의 질문 하나. */
+export interface IQuestionItem {
+	/** 카드 안에서의 번호 ('1', '2', …). 답(IQuestionPick)이 이 번호로 가리킨다. */
+	readonly id: string;
+	readonly title: string;
+	readonly detail?: string;
+	readonly options: readonly IQuestionOption[];
+	/** 여러 개를 고를 수 있다. */
+	readonly multiple?: boolean;
+	/** 선택지에 짝짓지 못한 이 질문의 그림. */
+	readonly images?: readonly IQuestionImage[];
+}
+
+/** 질문 하나의 답. 고른 선택지의 값과 직접 쓴 글. */
+export interface IQuestionPick {
+	readonly id: string;
+	readonly values: readonly string[];
+	readonly text?: string;
 }
 
 interface IEntryBase {
@@ -299,10 +338,20 @@ export interface IQuestionEntry extends IEntryBase {
 	readonly type: 'question';
 	/** permission: 도구 실행 허용 요청. question: 에이전트가 사용자에게 묻는 질문. */
 	readonly questionKind: 'permission' | 'question';
+	/** 질문이 하나면 그 질문, 여럿이면 «질문 N개: …» 로 줄인 이름. */
 	readonly title: string;
 	readonly detail?: string;
+	/** 질문이 하나일 때의 선택지. 여럿이면 비어 있고 items 에 있다. */
 	readonly options: readonly IQuestionOption[];
+	/** 카드에 담긴 질문들. 옛 기록과 권한 요청에는 없다. 읽을 때는 common/sessionQuestion 의 questionItems 를 쓴다. */
+	readonly items?: readonly IQuestionItem[];
+	/** 질문을 꺼내기 전에 한 말. 카드만 보고 정하기 어려울 때 펼쳐 본다. */
+	readonly context?: string;
+	/** 앞말에 있던 그림. */
+	readonly images?: readonly IQuestionImage[];
 	readonly allowFreeText: boolean;
+	/** 질문마다 고른 답. */
+	readonly picks?: readonly IQuestionPick[];
 	readonly answer?: string;
 	readonly answeredAt?: number;
 }
@@ -527,13 +576,13 @@ export interface IConversationSearch {
 
 /**
  * 관리창의 보고 흐름에 쌓이는 항목.
- * done: 작업을 마치고 보고함. failed: 실패하거나 중단됨. question: 답이 필요함. instruction: 관리창에서 지시함.
- * system: 앙상블이 알아서 한 일 (도우미 세션 발급, 오래 쉰 세션 정리).
+ * done: 일을 마치고 보고함. failed: 실패하거나 중단됨, 일감을 끝내지 못하고 멈춤. question: 답이 필요함. instruction: 관리창에서 지시함.
+ * progress: 사용자가 보고를 요청해 받은 진행 상황. system: 앙상블이 알아서 한 일 (오래 쉰 세션 정리 등).
  */
 export interface ISessionReport {
 	readonly id: string;
 	readonly ts: number;
-	readonly kind: 'done' | 'failed' | 'question' | 'instruction' | 'system' | 'answer';
+	readonly kind: 'done' | 'failed' | 'question' | 'instruction' | 'system' | 'answer' | 'progress';
 	/** instruction 이 아니면 보고한 세션. */
 	readonly sessionId?: string;
 	readonly sessionName?: string;
@@ -548,6 +597,13 @@ export interface ISessionReport {
 	/** instruction: 알아서 맡긴 지시면 받은 세션을 고른 방식과 까닭. chosen 은 사용자가 직접 바꾼 것. */
 	readonly route?: DispatchRoute | 'chosen';
 	readonly reason?: string;
+	/** 보고할 때 맡고 있던 일감. */
+	readonly issueKey?: string;
+	/**
+	 * 보고 흐름과 알림에 내지 않는 기록: 일감을 끝내기 전의 중간 말, 도우미·리뷰어의 결과. 일감 상세의 보고서에서만 보인다.
+	 * 일감이 검토로 넘어가면 담당 세션의 마지막 것이 완료 보고가 되어 이 표시가 지워지고 다시 알린다 (같은 id).
+	 */
+	readonly quiet?: boolean;
 }
 
 export interface IContextOptimization {
@@ -632,7 +688,8 @@ export interface ISessionHubService {
 	interrupt(sessionId: string, thenRead?: boolean, waitingEntryId?: string): Promise<void>;
 	wake(sessionId: string): Promise<void>;
 	sleep(sessionId: string): Promise<void>;
-	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;
+	/** 질문에 답한다. 글이나 선택지 값 하나, 또는 질문마다 고른 답(한 카드의 질문을 모두 채워 한 번에 보낸다). */
+	answerQuestion(sessionId: string, questionId: string, answer: string | readonly IQuestionPick[]): Promise<void>;
 	/** 다른 세션에 메시지를 보낸다 (피드백, 세션 사이 대화). */
 	sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string, reviewIssueKey?: string, feedbackFiles?: readonly ISessionAttachment[]): Promise<void>;
 
@@ -650,6 +707,17 @@ export interface ISessionHubService {
 	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
 	/** 일감을 맡은 세션에 더 빨리 하라고 시킨다. 받은 세션을 돌려준다. 검토·완료 일감이거나 맡길 세션이 없으면 거절한다. */
 	hurryTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }>;
+	/**
+	 * 지금까지의 진행 상황을 보고받는다 (관리창 일감 카드의 보고 요청). id 는 일감 키, 준비 중 카드면 세션 ID.
+	 * 담당 세션의 대화 사본이 답하므로 하던 일은 멈추지 않는다.
+	 * 요청만 하고 바로 돌아온다. 보고는 보고 흐름에 kind 'progress' 로 온다. 검토·완료 일감은 거절한다.
+	 */
+	requestReport(id: string): Promise<{ sessionId: string; sessionName: string }>;
+	/**
+	 * 앙상블 세션들이 남긴 테스트 데이터와 부산물을 정리할 담당 세션을 만든다. 담당은 정리할 것을 조사하고,
+	 * 남길 것과 지울 것을 사용자에게 물어본 뒤 지운다. 이미 정리 중인 담당이 있으면 새로 만들지 않고 그 세션을 돌려준다 (existing).
+	 */
+	startCleanup(): Promise<{ sessionId: string; sessionName: string; existing: boolean }>;
 	/** 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류로 차례가 끝나지 못함)을 모두 깨워 하던 일을 이어서 하게 한다. */
 	resumeStalled(): Promise<IResumeStalledResult>;
 
@@ -659,7 +727,8 @@ export interface ISessionHubService {
 	refreshProviders(): Promise<IProviderStatus[]>;
 	readonly onProviders: Listen<readonly IProviderStatus[]>;
 
-	getReports(limit?: number): Promise<ISessionReport[]>;
+	/** 보고 흐름. 새것부터 limit 개. withQuiet 면 알리지 않은 기록(quiet)도 함께 준다 (일감 상세의 보고서). */
+	getReports(limit?: number, withQuiet?: boolean): Promise<ISessionReport[]>;
 	/** 보고 하나의 전문과 딸린 파일. 없으면 undefined. */
 	getReport(reportId: string): Promise<ISessionReportDetail | undefined>;
 	/** 모든 세션의 답을 기다리는 질문. 오래 기다린 것부터. */

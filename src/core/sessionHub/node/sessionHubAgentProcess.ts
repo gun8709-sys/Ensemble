@@ -993,7 +993,6 @@ export class CodexAgentProcess implements IAgentProcess {
 				return;
 			}
 			child = spawnCli(launch, options.cwd, createAgentEnvironment(options.env));
-			this.first = false;
 		} catch (error) {
 			this.endTurn(false, `Codex 를 시작하지 못했습니다: ${(error as Error).message}`);
 			this.eventSignal.send({ type: 'exit', code: null });
@@ -1023,13 +1022,21 @@ export class CodexAgentProcess implements IAgentProcess {
 			if (this.child === child) {
 				this.child = undefined;
 			}
-			if (!current()) {
-				return; // 앞 차례의 프로세스다. 지금 차례와 상관없다.
-			}
-			if (!this.turnEnded) {
-				this.endTurn(code === 0, code === 0 ? undefined : this.lastError ?? (oneLine(this.stderrTail, 400) || `종료 코드 ${code}`));
-			}
-			this.eventSignal.send({ type: 'exit', code });
+			// 끝남이 마지막 출력보다 먼저 올 수 있다. 남은 줄(마지막 글, turn.completed)을 읽은 뒤 차례를 닫는다.
+			const finish = () => {
+				clearTimeout(timer);
+				child.off('close', finish);
+				if (!current()) {
+					return; // 앞 차례의 프로세스다. 지금 차례와 상관없다.
+				}
+				if (!this.turnEnded) {
+					this.endTurn(code === 0, code === 0 ? undefined : this.lastError ?? (oneLine(this.stderrTail, 400) || `종료 코드 ${code}`));
+				}
+				this.eventSignal.send({ type: 'exit', code });
+			};
+			// codex 가 띄운 다른 프로세스가 출력을 붙들고 있으면 close 가 오지 않는다.
+			const timer = setTimeout(finish, 1000);
+			child.on('close', finish);
 		});
 		child.stdin?.end(prompt);
 	}
@@ -1065,6 +1072,7 @@ export class CodexAgentProcess implements IAgentProcess {
 		}
 		switch (message['type']) {
 			case 'thread.started':
+				this.first = false; // 대화가 생기기 전에 멈췄으면 지시문을 다시 붙인다.
 				this.threadId = message['thread_id'];
 				this.eventSignal.send({ type: 'init', providerSessionId: message['thread_id'] });
 				return;
@@ -1222,6 +1230,8 @@ interface IQuickAnswerOptions {
 	readonly live: string;
 	/** 이 메시지는 하던 일에도 이미 보냈다 (작업 중에 보내 아직 읽지 않은 메시지에 바로 답할 때). 다시 전하지 않는다. */
 	readonly alreadySent?: boolean;
+	/** 원래 세션이 쉬고 있다 (진행 상황 보고 요청). */
+	readonly idle?: boolean;
 	readonly concise?: boolean;
 	readonly question: string;
 }
@@ -1239,16 +1249,17 @@ const QUICK_RULES = [
 /** 즉시 답 요청 글. 대화 사본으로 답할 때와 요약으로 답할 때 앞머리만 다르다. */
 export function quickPrompt(options: IQuickAnswerOptions, forked: boolean): string {
 	const head = forked
-		? ['[즉시 답 요청] 사용자가 작업 중에 바로 답을 원합니다. 이것은 이 대화의 사본이라, 여기서 한 일은 원래 작업에 남지 않습니다.',
+		? options.idle ? ['[즉시 답 요청] 사용자가 바로 답을 원합니다. 이것은 이 대화의 사본이라, 여기서 한 일은 원래 작업에 남지 않습니다.', '원래 세션은 지금 쉬고 있습니다. 하는 중이라고 말하지 마세요.']
+		: ['[즉시 답 요청] 사용자가 작업 중에 바로 답을 원합니다. 이것은 이 대화의 사본이라, 여기서 한 일은 원래 작업에 남지 않습니다.',
 			'원래 세션은 지금도 작업 중입니다. 이 사본 끝에 결과가 없는 도구 호출은 끊긴 것이 아니라 아직 실행 중이거나 허용을 기다리는 중입니다.']
-		: ['[즉시 답 요청] 아래는 지금 작업 중인 에이전트 세션의 상황입니다. 사용자가 그 세션에 바로 답을 원합니다. 그 세션을 대신해 답하세요.', '', options.context];
+		: [`[즉시 답 요청] 아래는 지금 ${options.idle ? '쉬고 있는' : '작업 중인'} 에이전트 세션의 상황입니다. 사용자가 그 세션에 바로 답을 원합니다. 그 세션을 대신해 답하세요.`, '', options.context];
 	const live = options.live ? ['', '지금 상태:', options.live] : [];
 	const rules = [
 		...(options.alreadySent
 			? [QUICK_RULES[0], '이 메시지는 원래 세션에도 이미 보냈고, 하던 일이 읽고 반영합니다. 지금 아는 것으로 짧게 답만 하세요.']
 			: QUICK_RULES),
 		// 사본 끝의 결과 없는 도구 호출을 "끊겼다"로 읽지 않게, 질문 바로 앞에서 한 번 더 일러 둔다.
-		...(forked ? ['결과가 아직 없는 도구는 지금 실행 중이거나 허용을 기다리는 중입니다. 끊겼다·기록되지 않았다·다시 실행해야 한다고 말하지 마세요.'] : []),
+		...(forked && !options.idle ? ['결과가 아직 없는 도구는 지금 실행 중이거나 허용을 기다리는 중입니다. 끊겼다·기록되지 않았다·다시 실행해야 한다고 말하지 마세요.'] : []),
 	];
 	return [...head, ...live, '', ...rules, ...(options.concise ? [CONCISE_STYLE] : []), '', '사용자 메시지:', options.question].join('\n');
 }

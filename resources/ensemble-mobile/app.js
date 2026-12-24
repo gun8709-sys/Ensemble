@@ -148,12 +148,17 @@
 		offline: false,
 		unpaired: false,
 		drafts: new Map(),
+		/** 질문 카드에서 고르다 만 답. 질문 ID → { many, picks: { 질문 번호: { values, text } } } */
+		answers: new Map(),
+		/** 열 대화에서 찾아갈 질문. { sessionId, entryId } */
+		seek: null,
 		attachments: [],
 		sending: false,
-		/** 관리 화면: 고른 세션, 지시 대상 방식, 상태 거르기, 쓰던 지시. */
+		/** 관리 화면: 지시할 세션(세션 탭이나 다른 앱 목록에서 고른 것), 지시 대상 방식, 쓰던 지시. */
 		selected: new Set(),
+		/** 지시할 일감: 관리 화면에서 고른 카드의 ID → 이름. 한 담당이 여러 일감을 맡고 있어도 고른 일감만 지시한다. */
+		picked: new Map(),
 		target: 'auto',
-		filter: 'all',
 		commandDraft: '',
 		/** 관리 화면 지시에 붙인 사진·파일. */
 		commandAttachments: [],
@@ -198,6 +203,11 @@
 					state.drafts.set(pair[0], pair[1]);
 				}
 			}
+			for (const pair of Array.isArray(saved.answers) ? saved.answers : []) {
+				if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[1] && typeof pair[1].picks === 'object') {
+					state.answers.set(pair[0], pair[1]);
+				}
+			}
 			if (typeof saved.command === 'string') {
 				state.commandDraft = saved.command;
 			}
@@ -216,7 +226,7 @@
 		const write = () => {
 			try {
 				const chat = [...state.drafts].filter(pair => pair[0] && pair[1]);
-				localStorage.setItem(DRAFT_KEY, JSON.stringify({ chat, command: state.commandDraft, newSession: state.newDraft }));
+				localStorage.setItem(DRAFT_KEY, JSON.stringify({ chat, answers: [...state.answers], command: state.commandDraft, newSession: state.newDraft }));
 			} catch {
 				// 기기 저장소를 쓸 수 없다.
 			}
@@ -289,6 +299,8 @@
 		external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
 		sun: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
 		moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z',
+		broom: 'M20 4l-7 7M10.5 8.5l5 5M9.5 9.5c-3 1-5.5 3.5-6 8 0 1.5 1 3 3 3 4.5-.5 7-3 8-6M7.5 16.5l-1.5 4M11 17l-2 3',
+		cube: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
 		power: 'M12 3v8M6.3 6.6a8 8 0 1 0 11.4 0',
 		// 오래 쉬면 유휴로 넘어감: 달 옆에 zzz.
 		moonZzz: 'M16 15.8A7.2 7.2 0 0 1 7.1 6.9 7.2 7.2 0 1 0 16 15.8zM13 6.5h2.5L13 9h2.5M16.5 3.2h3l-3 3h3M20 .3h3.4L20 3.7h3.4',
@@ -307,6 +319,7 @@
 		assign: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M19 8v6M16 11h6',
 		work: 'M7 5l12 7-12 7z',
 		step: 'M5 12l5 5 9-10',
+		checks: 'M3 6l2 2 3-4M3 14l2 2 3-4M12 7h9M12 15h9M12 20h9',
 		message: 'M4 5h16v11H9l-5 4z',
 		feedback: 'M4 5h16v11H9l-5 4zM12 8v3M12 13.5h.01',
 		question: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.7M12 17h.01',
@@ -527,9 +540,11 @@
 			document.body.appendChild(node);
 		}
 		node.textContent = message;
+		node.classList.toggle('high', !!document.querySelector('body > .sheet-overlay'));
 		node.classList.add('show');
 		clearTimeout(toastTimer);
-		toastTimer = setTimeout(() => node.classList.remove('show'), 3500);
+		// 긴 글은 읽을 만큼 더 둔다.
+		toastTimer = setTimeout(() => node.classList.remove('show'), Math.min(10000, Math.max(3500, String(message).length * 70)));
 	}
 
 	// ---- PC 와 이야기하기 ----
@@ -651,6 +666,7 @@
 		refreshKindOptions(state.snapshot && state.snapshot.modelKeys, snapshot.modelKeys);
 		state.snapshot = snapshot;
 		state.gen = snapshot.gen;
+		settleReportAsks();
 		renderForSnapshot();
 		if (state.pcWork && state.pcWorkFrom && snapshot.started && snapshot.started !== state.pcWorkFrom) {
 			pcBack();
@@ -718,8 +734,8 @@
 		if (!range && state.talk) {
 			range = talkApart() ? { start: state.talk.start, end: state.talk.end } : {};
 		} else if (!range) {
-			// 처음 열 때: 검색해서 찾은 글이 있으면 그 둘레, 읽다가 나간 대화면 그때 보이던 범위.
-			const found = state.chatFind && state.chatFind.at;
+			// 처음 열 때: 검색해서 찾은 글이나 찾아갈 질문이 있으면 그 둘레, 읽다가 나간 대화면 그때 보이던 범위.
+			const found = state.chatFind && state.chatFind.at || state.seek && state.seek.sessionId === sessionId && state.seek.entryId;
 			const left = positions.get(state.lastHash);
 			range = found ? { around: found } : left && left.talk || {};
 		}
@@ -1340,8 +1356,8 @@
 	}
 
 	// 정렬과 구분은 휴대폰의 보기 설정이다. PC의 수동 배치는 그대로 둔다.
-	const sessionSorts = { order: 'PC 순서', recent: '최근 활동순', oldest: '오래된 순', name: '이름순', reverse: '이름 역순', priority: '답 필요 우선' };
-	const sessionGroups = { auto: '자동 구분', none: '구분 없음', group: '그룹별', phase: '상태별', kind: 'AI별', role: '역할별', task: '일감별' };
+	const sessionSorts = { order: 'PC 순서', recent: '최근 활동순', oldest: '오래된 순', name: '이름순', reverse: '이름 역순', priority: '답 필요 우선', created: '세션 생성일자순', closed: '일감 종료순' };
+	const sessionGroups = { auto: '자동 구분', none: '구분 없음', group: '그룹별', phase: '상태별', kind: 'AI별', type: '종류별', role: '역할별', task: '일감별' };
 	const phaseLabels = { waiting: '답 필요', busy: '작업 중', error: '오류', ready: '대기', idle: '쉬는 중' };
 	const sessionViewKey = 'ensemble.sessionView';
 	const sessionView = { sort: 'order', group: 'auto', query: '', folded: new Set() };
@@ -1379,57 +1395,78 @@
 			};
 			controls.appendChild(select);
 		}
-		controls.appendChild(iconButton('folder', '그룹 관리와 세션 순서 변경', openSessionAdmin));
-		tools.append(input, controls);
+		const find = el('div', 'session-find');
+		find.append(input, iconButton('checks', '세션 여러 개 고르기 · 한꺼번에 지시하거나 지웁니다', openSessionPicker), iconButton('folder', '그룹 관리와 세션 순서 변경', openSessionAdmin));
+		tools.append(find, controls);
 		return tools;
 	}
 
 	function sessionSections(snapshot) {
 		const { sort, query } = sessionView;
 		const group = sessionView.group === 'auto' ? (snapshot.groups.length ? 'group' : 'phase') : sessionView.group;
-		const names = new Map(snapshot.groups.slice().sort((a, b) => a.order - b.order).map(g => [g.id, g.name]));
-		const phases = Object.keys(phaseLabels);
-		const priority = s => phases.indexOf(phaseOf(s));
-		const byName = (a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' });
-		const recent = (a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0);
-		const byOrder = (a, b) => a.order - b.order;
-		const compare = {
-			order: byOrder, recent, oldest: (a, b) => recent(b, a), name: byName, reverse: (a, b) => byName(b, a),
-			priority: (a, b) => priority(a) - priority(b) || recent(a, b),
-		}[sort];
-		const sections = new Map();
-		function section(id, label) {
-			if (!sections.has(id)) sections.set(id, { key: group + ':' + id, label, items: [] });
-			return sections.get(id);
-		}
-		if (group === 'group') {
-			section('', '그룹 없음');
-			for (const [id, label] of names) section(id, label);
-		}
-		if (group === 'phase') for (const id of phases) section(id, phaseLabels[id]);
+		const names = new Map(snapshot.groups.map(g => [g.id, g.name]));
 		const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-		for (const s of snapshot.sessions) {
-			const phase = phaseOf(s);
-			const role = s.reviewer ? '리뷰어' : isHelperSession(s) ? '도우미' : '일반';
-			const kind = KIND_LABEL[s.kind] || s.kind;
-			if (words.length) {
-				const fields = [s.name, s.work?.title, s.lastActivity, s.issueKey, names.get(s.groupId), kind, phaseLabels[phase], role].join(' ').toLowerCase();
-				if (!words.every(word => fields.includes(word))) continue;
-			}
-			let target;
-			switch (group) {
-				case 'group': target = sections.get(s.groupId) || sections.get(''); break;
-				case 'phase': target = sections.get(phase); break;
-				case 'kind': target = section(s.kind, kind); break;
-				case 'role': target = section(role, role); break;
-				case 'task': target = section(s.issueKey || '', s.issueKey || '일감 없음'); break;
-				default: target = section('', '');
-			}
-			target.items.push(s);
+		const roleOf = s => s.reviewer ? '리뷰어' : isHelperSession(s) ? '도우미' : '일반';
+		const found = snapshot.sessions.filter(s => {
+			const fields = [s.name, s.work?.title, s.lastActivity, s.issueKey, names.get(s.groupId), KIND_LABEL[s.kind] || s.kind, phaseLabels[phaseOf(s)], roleOf(s)].join(' ').toLowerCase();
+			return words.every(word => fields.includes(word));
+		});
+		// 순서와 그룹별·종류별 구분은 PC 대화 목록과 같은 규칙을 쓰고, 'PC 순서'와 거꾸로 보기만 여기서 더한다.
+		const parts = boardSections(found, snapshot.groups, { oldest: 'recent', reverse: 'name' }[sort] || sort, { group: 'custom', type: 'kind' }[group] || 'all')
+			.map(part => ({ key: group + ':' + part.id, label: part.name, items: part.items }));
+		for (const part of parts) {
+			if (sort === 'order') part.items.sort((a, b) => a.order - b.order);
+			else if (sort === 'oldest' || sort === 'reverse') part.items.reverse();
 		}
-		const result = [...sections.values()].filter(part => part.items.length);
-		for (const part of result) part.items.sort((a, b) => compare(a, b) || byOrder(a, b));
-		return result;
+		const labelOf = {
+			phase: s => phaseLabels[phaseOf(s)], kind: s => KIND_LABEL[s.kind] || s.kind, role: roleOf, task: s => s.issueKey || '일감 없음',
+		}[group];
+		if (!labelOf) {
+			return parts;
+		}
+		const sections = new Map();
+		if (group === 'phase') {
+			for (const label of Object.values(phaseLabels)) sections.set(label, { key: 'phase:' + label, label, items: [] });
+		}
+		for (const s of parts.flatMap(part => part.items)) {
+			const label = labelOf(s);
+			if (!sections.has(label)) sections.set(label, { key: group + ':' + label, label, items: [] });
+			sections.get(label).items.push(s);
+		}
+		return [...sections.values()].filter(part => part.items.length);
+	}
+
+	/** 다른 앱에서 세션 버스에 들어온 세션. 대화는 이 앱에 없어 지시만 보낼 수 있다. */
+	function externalSessions(snapshot) {
+		const words = sessionView.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+		return (snapshot.external || []).filter(session => {
+			const fields = [session.name, session.work?.task, KIND_LABEL[session.kind] || session.kind, '다른 앱'].join(' ').toLowerCase();
+			return words.every(word => fields.includes(word));
+		});
+	}
+
+	function externalRow(session) {
+		const busy = session.state === 'busy';
+		const row = el('div', 'row' + (busy ? ' busy' : ''));
+		row.appendChild(el('span', 'dot ' + session.state));
+		const body = el('div', 'row-body');
+		const top = el('div', 'row-top');
+		top.appendChild(el('span', 'row-name', session.name));
+		appendSessionKind(top, session);
+		if (busy) {
+			top.appendChild(el('span', 'working', '작업 중'));
+		}
+		const bottom = el('div', 'row-bottom');
+		bottom.appendChild(el('span', 'row-last', session.work ? session.work.task : '지금 하는 일을 알리지 않았습니다.'));
+		body.append(top, bottom);
+		row.append(body, iconButton('send', '지시 쓰기 · 받은 편지함으로 전해지고, 그 세션이 확인할 때 읽습니다', () => {
+			state.picked.clear();
+			state.selected.clear();
+			state.selected.add(session.id);
+			state.target = 'selected';
+			location.hash = '#/';
+		}));
+		return row;
 	}
 
 	/** 휴대폰 탭과 넓은 화면의 왼쪽 목록에서 함께 사용한다. */
@@ -1440,12 +1477,16 @@
 			list.appendChild(el('p', 'boot', '세션을 불러오는 중…'));
 			return;
 		}
-		const sections = sessionSections(snapshot);
+		const sections = sessionSections(snapshot).map(part => ({ ...part, draw: sessionRow }));
+		const external = externalSessions(snapshot);
+		if (external.length) {
+			sections.push({ key: 'external', label: '다른 앱의 세션', items: external, draw: externalRow });
+		}
 		if (!sections.length) {
-			list.appendChild(el('p', 'boot', snapshot.sessions.length ? '검색 결과가 없습니다.' : '세션이 없습니다. ＋로 새 세션을 만드세요.'));
+			list.appendChild(el('p', 'boot', snapshot.sessions.length || (snapshot.external || []).length ? '검색 결과가 없습니다.' : '세션이 없습니다. ＋로 새 세션을 만드세요.'));
 			return;
 		}
-		for (const { key, label, items } of sections) {
+		for (const { key, label, items, draw } of sections) {
 			const rows = el('div', 'session-rows');
 			if (label) {
 				const toggle = button('session-section', '', () => {
@@ -1459,7 +1500,7 @@
 				toggle.append(svgIcon('chevron'), el('span', null, label), el('strong', null, String(items.length)));
 				list.appendChild(toggle);
 			}
-			for (const session of items) rows.appendChild(sessionRow(session));
+			for (const session of items) rows.appendChild(draw(session));
 			list.appendChild(rows);
 		}
 	}
@@ -1501,7 +1542,7 @@
 		top.appendChild(el('span', 'row-name', session.name));
 		appendSessionKind(top, session);
 		if (isHelperSession(session)) {
-			top.appendChild(el('span', 'chip', '도우미'));
+			top.appendChild(tip(el('span', 'chip', '도우미'), session.helperOfName ? session.helperOfName + '에게서 받은 일' : '도우미 · 맡긴 세션은 정리됨'));
 		}
 		if (session.reviewer) {
 			// 리뷰어로 지정한 세션: 이름 옆 방패 그림. 길게 누르면 역할과 리뷰 받을 작업이 보인다.
@@ -1525,6 +1566,8 @@
 				working.appendChild(since(session.turnStartedAt));
 			}
 			bottom.appendChild(working);
+		} else if (session.stalled) {
+			bottom.appendChild(el('span', 'badge stalled', session.limitResumeAt > Date.now() ? '멈춤 · ' + resumeClock(session.limitResumeAt) + '쯤 다시 함' : '멈춤'));
 		}
 		body.appendChild(bottom);
 		row.appendChild(body);
@@ -1978,134 +2021,460 @@
 		return el('div', 'notice info', '');
 	}
 
-	/** 질문 카드. owner 를 주면 관리 화면의 질문함 카드로 그린다 (세션 이름과 시각을 함께 보인다). */
+	// -- 질문 카드 --
+
+	/** 카드의 질문들. 옛 PC 와 권한 요청은 질문 하나의 제목과 선택지만 온다. */
+	function questionItems(entry) {
+		return Array.isArray(entry.items) && entry.items.length ? entry.items
+			: [{ id: '1', title: entry.title, detail: entry.detail, options: entry.options || [] }];
+	}
+
+	/** 선택지의 그림 모두. 옛 PC 는 첫 그림의 주소만 준다. */
+	function optionImages(option) {
+		return option.images && option.images.length ? option.images : option.imageUrl ? [{ imageUrl: option.imageUrl }] : [];
+	}
+
+	function optionName(option) {
+		return (/^\d{1,2}$/.test(option.value) && option.value !== option.label ? option.value + '. ' : '') + option.label;
+	}
+
+	/** 질문 하나의 답을 글로: «1. 둥근 상자, 3. 네모 상자 · 덧붙임: 뚜껑은 빼고». */
+	function pickText(item, pick, separator = ' · ') {
+		const chosen = item.options.filter(option => pick.values.includes(option.value)).map(optionName).join(', ');
+		return chosen && pick.text ? chosen + separator + '덧붙임: ' + pick.text : chosen || pick.text || '';
+	}
+
+	/** 답한 질문의 답들. 옛 기록은 값("4")이나 보낸 글("4. 시안-04") 하나로만 남아 있다. */
+	function answeredPicks(entry, items) {
+		if (Array.isArray(entry.picks) && entry.picks.length) {
+			return entry.picks;
+		}
+		const chosen = items.length === 1 && items[0].options.find(option => option.value === entry.answer || option.value + '. ' + option.label === entry.answer);
+		return [{ id: items[0].id, values: chosen ? [chosen.value] : [], text: chosen ? '' : String(entry.answer) }];
+	}
+
+	/** 고르다 만 답을 이만큼만 기기에 남긴다. 오래된 것부터 버린다. */
+	const ANSWER_DRAFTS = 40;
+
+	/** 질문 카드에서 고르다 만 답. 카드를 다시 그리거나 화면을 옮겨도, 앱을 닫아도 남는다. */
+	function answerDraft(entryId, items) {
+		const kept = state.answers.get(entryId) || {};
+		const picks = {};
+		for (const item of items) {
+			const pick = kept.picks && kept.picks[item.id];
+			picks[item.id] = {
+				values: item.options.map(option => option.value).filter(value => !!pick && Array.isArray(pick.values) && pick.values.includes(value)),
+				text: pick && typeof pick.text === 'string' ? pick.text : '',
+			};
+		}
+		return { many: kept.many === true, picks };
+	}
+
+	function keepAnswer(entryId, draft) {
+		state.answers.delete(entryId);
+		if (draft && (draft.many || Object.values(draft.picks).some(pick => pick.values.length || pick.text))) {
+			state.answers.set(entryId, draft);
+			while (state.answers.size > ANSWER_DRAFTS) {
+				state.answers.delete(state.answers.keys().next().value);
+			}
+		}
+		saveDrafts();
+	}
+
+	/**
+	 * 그 세션에 글을 보내면 그 글을 답으로 삼아 닫히는 질문들.
+	 * 권한 요청과 질문 도구로 물은 카드는 닫히지 않고, 대화 명령(/compact 등)은 답이 아니다.
+	 * 글로 물은 질문은 선택지의 값이 번호이고, 질문 도구는 값과 이름이 같다 (이름이 숫자일 수도 있다).
+	 */
+	function questionsClosedBy(sessionId, text) {
+		return text.startsWith('/') ? [] : ((state.snapshot && state.snapshot.questions) || []).filter(question => question.sessionId === sessionId).map(question => question.entry)
+			.filter(entry => {
+				const options = questionItems(entry).flatMap(item => item.options);
+				return entry.questionKind === 'question' && entry.answer === undefined && options.every(option => /^\d{1,2}$/.test(option.value)) &&
+					(!options.length || options.some(option => option.value !== option.label));
+			});
+	}
+
+	/** 세션에 보내는 글 끝에 열린 질문에서 고르다 만 답을 붙인다. 그 글로 질문이 닫혀도 고른 것이 사라지지 않게 한다 (PC 와 같은 모양). */
+	function withPicks(sessionId, text) {
+		const lines = questionsClosedBy(sessionId, text).flatMap(entry => {
+			const items = questionItems(entry);
+			const { picks } = answerDraft(entry.id, items);
+			const answers = items.map(item => pickText(item, { values: picks[item.id].values, text: picks[item.id].text.trim() }, ' / '));
+			return answers.some(Boolean) ? items.map((item, index) => '- ' + item.title + ' → ' + (answers[index] || '아직 답하지 않음')) : [];
+		});
+		return lines.length ? [text, ['[질문 답변 · 고르던 것까지]', ...lines].join('\n')].filter(Boolean).join('\n\n') : text;
+	}
+
+	/** 글을 보내 닫힌 질문은 고르던 답과 함께 치운다. */
+	function closeQuestions(sessionId, text) {
+		for (const entry of questionsClosedBy(sessionId, text)) {
+			keepAnswer(entry.id);
+			forgetQuestion(entry.id);
+		}
+	}
+
+	/** 그 세션의 대화를 열고 질문이 있는 자리로 간다. */
+	function openQuestion(sessionId, entryId) {
+		state.seek = { sessionId, entryId };
+		location.hash = '#/s/' + sessionId;
+	}
+
+	/** 질문 자리로 가려고 연 대화면 그 질문을 화면에 보인다. 대화에 없으면 false. */
+	function showSeek() {
+		const seek = state.seek;
+		if (!seek || seek.sessionId !== state.sessionId) {
+			return false;
+		}
+		state.seek = null;
+		const item = chatNodes.get(seek.entryId);
+		if (!item) {
+			return false;
+		}
+		chatBox.scrollTop += item.node.getBoundingClientRect().top - chatBox.getBoundingClientRect().top - 12;
+		item.node.classList.add('sought');
+		return true;
+	}
+
+	/**
+	 * 질문 카드. owner 를 주면 관리 화면의 질문함 카드로 그린다 (세션 이름과 시각, 대화로 가는 단추를 함께 보인다).
+	 * 질문 하나에서 하나만 고를 때는 누르는 즉시 보내고, 질문이 여럿이거나 여러 개를 고를 때는 고른 뒤 '답 보내기'로 한 번에 보낸다.
+	 */
 	function questionNode(entry, owner) {
 		const permission = entry.questionKind === 'permission';
-		const node = el('div', 'card question' + (entry.answer !== undefined ? ' answered' : '') + (permission ? ' permission' : ''));
+		const answered = entry.answer !== undefined;
+		const items = questionItems(entry);
+		const several = items.length > 1;
+		const sessionId = owner ? owner.sessionId : state.sessionId;
+		const node = el('div', 'card question' + (answered ? ' answered' : '') + (permission ? ' permission' : '') + (several ? ' several' : ''));
+		node.dataset.question = entry.id;
+		const kind = permission ? '권한 요청' : several ? '질문 ' + items.length + '개' : '질문';
 		if (owner) {
 			const top = el('div', 'card-top');
 			const who = el('a', 'card-who', owner.sessionName);
 			who.href = '#/s/' + owner.sessionId;
+			who.addEventListener('click', () => { state.seek = { sessionId: owner.sessionId, entryId: entry.id }; });
 			top.appendChild(who);
-			top.appendChild(el('span', 'card-kind', permission ? '권한 요청' : '질문'));
+			top.appendChild(el('span', 'card-kind', kind));
 			top.appendChild(el('span', 'card-time', ago(entry.ts)));
+			top.appendChild(iconButton('message', '대화 열기 · 이 질문이 있는 자리로 갑니다', () => openQuestion(owner.sessionId, entry.id), 'chip-icon card-chat'));
 			node.appendChild(top);
 		} else {
-			node.appendChild(el('div', 'card-kind', permission ? '권한 요청' : '질문'));
+			node.appendChild(el('div', 'card-kind', kind));
 		}
-		node.appendChild(el('div', 'card-title', entry.title));
-		if (entry.detail && owner && (permission || entry.detail.length > 300)) {
-			node.appendChild(foldable('fold card-fold', permission ? '요청 내용 보기' : '자세히', details => details.appendChild(el('pre', 'card-detail', entry.detail))));
-		} else if (entry.detail) {
-			node.appendChild(el('pre', 'card-detail', entry.detail));
+
+		/** 카드에 보이는 그림 모두. 하나를 누르면 이 차례로 넘겨 본다. */
+		const album = [];
+		// 크게 보는 동안 화면 폭이 바뀌면 카드가 새로 만들어진다. 고르기는 그때 화면에 있는 카드에 한다.
+		const picking = () => document.querySelector('[data-question="' + CSS.escape(entry.id) + '"]')?.picking;
+		const viewAlbum = spot => {
+			const shown = album.filter(item => !item.broken);
+			mediaViewer(shown, Math.max(0, shown.indexOf(spot)), {
+				caption: (item, index) => item.label + '  ·  ' + (index + 1) + ' / ' + shown.length,
+				pick: answered || !album.some(item => item.option) ? undefined : {
+					label: item => !item.option || !picking() ? '' : picking().holds(item.item, item.option) ? '고르기 풀기' : '이걸로 고르기',
+					run: index => {
+						const card = picking();
+						if (card) {
+							card.choose(shown[index].item, shown[index].option);
+						} else {
+							toast('이미 답했거나 사라진 질문입니다.');
+						}
+					},
+				},
+			});
+		};
+		/** 그림 하나. 잘리지 않게 보이고 누르면 크게 본다. 받지 못하면 이름과 다시 받기를 보인다. */
+		const picture = (image, label, item, option) => {
+			const name = image.name || label;
+			if (!image.imageUrl && /^https?:\/\//i.test(image.link || '')) {
+				const link = el('a', 'qpic qpic-link');
+				link.href = image.link;
+				link.target = '_blank';
+				link.rel = 'noopener noreferrer';
+				link.append(svgIcon('external'), el('span', 'qpic-name', name), el('span', null, '웹 그림 열기'));
+				return link;
+			}
+			const frame = el('div', 'qpic');
+			const spot = { kind: 'image', src: image.imageUrl, label, sessionId, item, option, broken: !image.imageUrl };
+			album.push(spot);
+			const view = button('qpic-view', '', () => viewAlbum(spot));
+			view.setAttribute('aria-label', label + ' 크게 보기');
+			const img = el('img');
+			img.alt = label;
+			img.loading = 'lazy';
+			img.decoding = 'async';
+			view.appendChild(img);
+			const lost = el('div', 'qpic-lost');
+			lost.append(el('span', null, '그림을 받지 못함'), el('span', 'qpic-name', name), button('chip-button', '다시 받기', () => {
+				if (image.imageUrl) {
+					load();
+				} else {
+					(owner ? loadSnapshot() : loadHistory()).catch(() => toast('PC에 닿지 않아 받지 못했습니다.'));
+				}
+			}));
+			const draw = broken => {
+				spot.broken = broken;
+				view.hidden = broken;
+				lost.hidden = !broken;
+			};
+			const load = () => {
+				draw(false);
+				img.removeAttribute('src');
+				img.src = image.imageUrl;
+			};
+			img.addEventListener('load', () => frame.classList.add('ready'));
+			img.addEventListener('error', () => draw(true));
+			frame.append(view, lost);
+			if (image.imageUrl) {
+				load();
+			} else {
+				draw(true);
+			}
+			return frame;
+		};
+		const pictures = (images, label, item, option) => {
+			const box = el('div', 'qpics' + (images.length === 1 ? ' one' : ''));
+			images.forEach((image, index) => box.appendChild(picture(image, option ? label + (images.length > 1 ? ' (' + (index + 1) + ')' : '') : image.name || label, item, option)));
+			return box;
+		};
+
+		if (entry.context) {
+			node.appendChild(foldable('fold card-fold', '앞말 보기', details => details.appendChild(el('div', 'card-context')).appendChild(markdown(plainLinks(entry.context)))));
 		}
-		if (entry.answer !== undefined) {
-			// 답은 값("4")이나 보낸 글("4. 시안-04")로 남는다.
-			const chosen = entry.options.find(option => option.value === entry.answer || option.value + '. ' + option.label === entry.answer);
-			node.appendChild(el('div', 'card-answer', '답: ' + (chosen ? chosen.label : entry.answer)));
-			if (chosen && chosen.imageUrl) {
-				const picked = el('img', 'card-answer-image');
-				picked.alt = chosen.label;
-				picked.loading = 'lazy';
-				picked.src = chosen.imageUrl;
-				node.appendChild(picked);
+		if (entry.images && entry.images.length) {
+			node.appendChild(pictures(entry.images, '질문 앞의 그림'));
+		}
+
+		const draft = answerDraft(entry.id, items);
+		/** 고른 뒤 한 번에 보내는 카드인지. */
+		const deferred = () => several || !!items[0].multiple || draft.many;
+		const sections = [];
+		items.forEach((item, index) => {
+			const part = el('section', 'qitem');
+			const head = el('div', 'qhead');
+			if (several) {
+				head.appendChild(el('span', 'qnumber', String(index + 1)));
+			}
+			head.appendChild(el('div', 'card-title', item.title));
+			if (item.multiple && !answered) {
+				head.appendChild(el('span', 'chip', '여러 개'));
+			}
+			part.appendChild(head);
+			if (item.detail && owner && (permission || item.detail.length > 300)) {
+				part.appendChild(foldable('fold card-fold', permission ? '요청 내용 보기' : '자세히', details => details.appendChild(el('pre', 'card-detail', item.detail))));
+			} else if (item.detail) {
+				part.appendChild(el('pre', 'card-detail', item.detail));
+			}
+			if (item.images && item.images.length) {
+				part.appendChild(pictures(item.images, item.title, item));
+			}
+			node.appendChild(part);
+			sections.push({ item, part, head, choices: [] });
+		});
+
+		if (answered && several && !(entry.picks && entry.picks.length)) {
+			// 대화에 쓴 글 하나로 닫힌 카드: 질문마다 나누지 않고 그 글을 그대로 보인다.
+			node.appendChild(el('div', 'card-answer', '답: ' + entry.answer));
+			return node;
+		}
+		if (answered) {
+			const picks = answeredPicks(entry, items);
+			for (const { item, part } of sections) {
+				const pick = picks.find(each => each.id === item.id);
+				part.appendChild(el('div', 'card-answer', pick ? '답: ' + pickText(item, pick) : '답하지 않음'));
+				const chosen = pick ? item.options.filter(option => pick.values.includes(option.value) && optionImages(option).length) : [];
+				if (chosen.length) {
+					const box = el('div', 'qpics small');
+					chosen.forEach(option => optionImages(option).forEach(image => box.appendChild(picture(image, optionName(option), item, option))));
+					part.appendChild(box);
+				}
 			}
 			return node;
 		}
-		const sessionId = owner ? owner.sessionId : state.sessionId;
-		const answer = async value => {
-			if (!value.trim()) {
-				return;
-			}
+
+		const send = async payload => {
 			node.classList.add('sending');
 			node.querySelectorAll('button, input').forEach(control => { control.disabled = true; });
 			try {
-				await api('/api/answer', { sessionId, questionId: entry.id, answer: value });
-				forgetQuestion(entry.id);
-				if (owner) {
-					owner.answered();
-				} else {
-					await loadHistory();
-				}
+				await api('/api/answer', { sessionId, questionId: entry.id, ...payload });
 			} catch (error) {
-				toast(error.message || '답을 보내지 못했습니다.');
+				const lost = error instanceof NetworkError;
+				toast(lost ? 'PC가 답을 받았는지 확인하지 못했습니다. 질문이 남아 있으면 다시 눌러 주세요.' : error.message || '답을 보내지 못했습니다.');
+				if (lost) { // 이미 받은 답을 다시 보내지 않게, 새 소식을 받아 본 뒤에 다시 누르게 한다
+					await (owner ? loadSnapshot() : loadHistory()).catch(() => undefined);
+				}
 				node.classList.remove('sending');
 				node.querySelectorAll('button, input').forEach(control => { control.disabled = false; });
+				refresh();
+				return;
+			}
+			keepAnswer(entry.id);
+			forgetQuestion(entry.id);
+			if (owner) {
+				owner.answered();
+			} else {
+				loadHistory().catch(() => undefined); // 답은 이미 갔다. 이어지면 다시 받는다
 			}
 		};
-		// 화면 시안처럼 그림을 보고 고르는 질문: 그림과 고르기 단추를 짝지어 늘어놓는다. 그림을 누르면 크게 보며 넘겨 본다.
-		const pictured = entry.options.filter(option => option.imageUrl);
-		if (pictured.length) {
-			node.classList.add('pictured');
-			const gallery = el('div', 'gallery');
-			pictured.forEach((option, index) => {
-				const item = el('div', 'gallery-item');
-				const view = el('button', 'gallery-image');
-				view.type = 'button';
-				view.setAttribute('aria-label', option.label + ' 크게 보기');
-				const image = el('img');
-				image.alt = option.label;
-				image.loading = 'lazy';
-				image.decoding = 'async';
-				image.onerror = () => item.classList.add('missing');
-				image.src = option.imageUrl;
-				view.appendChild(image);
-				if (/^\d+$/.test(option.value)) {
-					view.appendChild(el('span', 'gallery-number', option.value));
-				}
-				view.addEventListener('click', () => imageViewer(pictured, index, sessionId, chosen => answer(pictured[chosen].value)));
-				item.appendChild(view);
-				const foot = el('div', 'gallery-foot');
-				foot.appendChild(el('span', 'gallery-label', option.label));
-				foot.appendChild(button('primary pick', '고르기', () => answer(option.value)));
-				item.appendChild(foot);
-				gallery.appendChild(item);
-			});
-			node.appendChild(gallery);
-		}
-		const plainOptions = entry.options.filter(option => !option.imageUrl);
-		if (plainOptions.length) {
-			const options = el('div', 'options');
-			for (const option of plainOptions) {
-				const choice = button('option' + (permission && (option.value === 'allow' || option.value === 'deny') ? ' ' + option.value : ''), option.label, () => answer(option.value));
-				if (option.description) {
-					choice.appendChild(el('span', 'option-desc', option.description));
-				}
-				options.appendChild(choice);
+		const filled = item => draft.picks[item.id].values.length > 0 || !!draft.picks[item.id].text.trim();
+		const sendAll = () => {
+			if (!items.every(filled)) {
+				return;
 			}
-			node.appendChild(options);
-		}
-		if (entry.allowFreeText) {
-			const form = el('form', 'free');
-			const input = el('input');
-			input.type = 'text';
-			input.placeholder = '직접 답하기';
-			input.setAttribute('aria-label', '직접 답하기');
-			form.appendChild(input);
-			const send = el('button', 'primary', '보내기');
-			send.type = 'submit';
-			form.appendChild(send);
-			form.addEventListener('submit', event => {
-				event.preventDefault();
-				answer(input.value);
-			});
-			node.appendChild(form);
-		}
-		return node;
-	}
+			const picks = items.map(item => ({ id: item.id, values: draft.picks[item.id].values, text: draft.picks[item.id].text.trim() || undefined }));
+			// 옛 PC 는 여러 개를 고른 답을 몰라 글로 보낸다.
+			send(entry.items ? { picks } : { answer: pickText(items[0], picks[0]) });
+		};
+		/** 선택지를 누름: 바로 보내거나, 고르고 푼다. */
+		const choose = (item, option) => {
+			const pick = draft.picks[item.id];
+			if (!deferred()) {
+				const text = pick.text.trim();
+				send(entry.items && text ? { picks: [{ id: item.id, values: [option.value], text }] } : { answer: option.value });
+				return;
+			}
+			const on = pick.values.includes(option.value);
+			pick.values = item.multiple || draft.many
+				? item.options.map(each => each.value).filter(value => value === option.value ? !on : pick.values.includes(value))
+				: on ? [] : [option.value];
+			keepAnswer(entry.id, draft);
+			refresh();
+		};
+		node.picking = { choose, holds: (item, option) => deferred() && draft.picks[item.id].values.includes(option.value) };
 
-	/**
-	 * 그림을 화면 가득 크게 보며 고른다. 옆으로 밀거나 ‹ › 로 넘기고, "이걸로 고르기"를 누르면 choose(번호)를 부른다.
-	 * 뒤로 가기·닫기로 닫힌다.
-	 */
-/** 화면 시안처럼 그림을 보고 고르는 질문: 그림을 크게 보며 넘겨 보고 고른다. */
-	function imageViewer(options, start, sessionId, choose) {
-		const items = options.map(option => ({ kind: 'image', src: option.imageUrl, sessionId, label: option.label, value: option.value }));
-		const numbered = item => /^\d+$/.test(item.value);
-		mediaViewer(items, start, {
-			caption: (item, index) => (numbered(item) ? item.value + '. ' : '') + item.label + '  ·  ' + (index + 1) + ' / ' + items.length,
-			pick: { label: item => (numbered(item) ? item.value + '번 ' : '') + '이걸로 고르기', run: choose },
-		});
+		for (const section of sections) {
+			const { item, part, head, choices } = section;
+			// 에이전트가 여러 개를 골라도 된다는 표시를 빠뜨렸을 때 사용자가 켠다.
+			if (!several && !item.multiple && !permission && item.options.length > 1 && (entry.items || entry.allowFreeText)) {
+				section.many = iconButton('checks', '', () => {
+					draft.many = !draft.many;
+					draft.picks[item.id].values = [];
+					keepAnswer(entry.id, draft);
+					refresh();
+				}, 'chip-icon qmany');
+				head.appendChild(section.many);
+			}
+			// 그림이 하나라도 있으면 칸으로 늘어놓는다. 그림 없는 선택지도 같은 칸에 넣어 빠지는 것이 없게 한다.
+			const pictured = item.options.some(option => optionImages(option).length);
+			const box = el('div', pictured ? 'gallery' : 'options');
+			for (const option of item.options) {
+				const images = optionImages(option);
+				const label = optionName(option);
+				let press;
+				if (pictured) {
+					const tile = el('div', 'gallery-item' + (images.length > 1 ? ' wide-item' : ''));
+					if (images.length) {
+						tile.appendChild(pictures(images, label, item, option));
+					}
+					const foot = el('div', 'gallery-foot');
+					foot.appendChild(el('span', 'gallery-label', label));
+					if (option.description) {
+						foot.appendChild(el('span', 'option-desc', option.description));
+					}
+					if (option.preview) {
+						foot.appendChild(el('pre', 'option-preview', option.preview));
+					}
+					press = button('primary pick', '고르기', () => choose(item, option));
+					foot.appendChild(press);
+					tile.appendChild(foot);
+					box.appendChild(tile);
+					choices.push({ option, node: tile, press, label, tile: true });
+				} else {
+					press = button('option' + (permission && (option.value === 'allow' || option.value === 'deny') ? ' ' + option.value : ''), '', () => choose(item, option));
+					if (!permission) {
+						const mark = el('span', 'option-mark');
+						mark.appendChild(svgIcon('step'));
+						press.appendChild(mark);
+					}
+					const text = el('span', 'option-text', permission ? option.label : label);
+					if (option.description) {
+						text.appendChild(el('span', 'option-desc', option.description));
+					}
+					press.appendChild(text);
+					box.appendChild(press);
+					if (option.preview) {
+						box.appendChild(el('pre', 'option-preview', option.preview));
+					}
+					choices.push({ option, node: press, press, label });
+				}
+			}
+			if (item.options.length) {
+				part.appendChild(box);
+			}
+			if (entry.allowFreeText) {
+				const form = el('form', 'free');
+				const input = el('input');
+				input.type = 'text';
+				input.placeholder = '직접 답하기';
+				input.setAttribute('aria-label', (several ? item.title + ' · ' : '') + '직접 답하기');
+				input.value = draft.picks[item.id].text;
+				input.addEventListener('input', () => {
+					draft.picks[item.id].text = input.value;
+					keepAnswer(entry.id, draft);
+					refresh();
+				});
+				form.appendChild(input);
+				section.submit = el('button', 'primary', '보내기');
+				section.submit.type = 'submit';
+				form.appendChild(section.submit);
+				form.addEventListener('submit', event => {
+					event.preventDefault();
+					if (several) {
+						input.blur();
+					} else if (deferred()) {
+						sendAll();
+					} else if (input.value.trim()) {
+						send({ answer: input.value });
+					}
+				});
+				part.appendChild(form);
+			}
+		}
+		const foot = el('div', 'qsend');
+		const count = el('span', 'qcount');
+		count.setAttribute('aria-live', 'polite');
+		const sendButton = button('primary', '답 보내기', sendAll);
+		foot.append(count, sendButton);
+		node.appendChild(foot);
+
+		/** 고른 표시와 보내기 단추를 지금 답에 맞춘다. 카드를 다시 만들지 않아 그림과 쓰던 칸이 그대로 있다. */
+		const refresh = () => {
+			const later = deferred();
+			node.classList.toggle('deferred', later);
+			for (const { item, part, choices, many, submit } of sections) {
+				part.classList.toggle('done', later && filled(item));
+				part.classList.toggle('multiple', !!item.multiple || draft.many);
+				for (const choice of choices) {
+					const on = later && draft.picks[item.id].values.includes(choice.option.value);
+					choice.node.classList.toggle('on', on);
+					if (later) {
+						choice.press.setAttribute('aria-pressed', String(on));
+					} else {
+						choice.press.removeAttribute('aria-pressed');
+					}
+					if (choice.tile) {
+						choice.press.textContent = on ? '✓ 고름' : '고르기';
+						choice.press.setAttribute('aria-label', choice.label + (on ? ' 고르기 풀기' : ' 고르기'));
+					}
+				}
+				if (many) {
+					many.classList.toggle('on', draft.many);
+					many.setAttribute('aria-pressed', String(draft.many));
+					tip(many, draft.many ? '하나만 고르기 · 누르는 즉시 보냅니다' : '여러 개 고르기 · 고른 뒤 한 번에 보냅니다');
+				}
+				if (submit) {
+					submit.hidden = later;
+				}
+			}
+			foot.hidden = !later;
+			const done = items.filter(filled).length;
+			const chosen = draft.picks[items[0].id].values.length;
+			count.textContent = several ? items.length + '개 중 ' + done + '개 답함' : chosen ? chosen + '개 고름' : done ? '직접 쓴 답' : '골라 주세요';
+			sendButton.disabled = done < items.length;
+		};
+		refresh();
+		return node;
 	}
 
 	/**
@@ -2331,11 +2700,13 @@
 				const issueKey = session.issueKey;
 				if (sessionOf(sessionId)?.issueKey !== issueKey) throw new Error('담당 일감이 변경되었습니다.');
 				const review = issueKey && (await api('/api/tasks')).tasks.some(task => task.issueKey === issueKey && task.status === 'review');
+				const message = withPicks(sessionId, text);
 				if (review) {
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId, message: text, attachments }, uploadTimeout(attachments));
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId, message, attachments }, uploadTimeout(attachments));
 				} else {
-					await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
+					await api('/api/send', { sessionId, text: message, attachments }, uploadTimeout(attachments));
 				}
+				closeQuestions(sessionId, text);
 			} catch (error) {
 				status.textContent = error.message || '전송 실패. 다시 시도하세요.';
 				busy(false);
@@ -2654,6 +3025,7 @@
 			caption.textContent = opts.caption ? opts.caption(item, index) : (item.label || '') + (items.length > 1 ? '  ·  ' + (index + 1) + ' / ' + items.length : '');
 			if (pick) {
 				pick.textContent = opts.pick.label(item, index);
+				pick.hidden = !pick.textContent;
 			}
 			dotNodes.forEach((dot, j) => dot.classList.toggle('on', j === index));
 			previous.hidden = next.hidden = items.length < 2;
@@ -2898,7 +3270,7 @@
 		} else if (first || nearBottom) {
 			chatBox.scrollTop = chatBox.scrollHeight;
 		}
-		if (first) restorePosition(chatBox);
+		if (first && !showSeek()) restorePosition(chatBox);
 		drawWaiting();
 		drawLatest();
 		paintFound();
@@ -3426,11 +3798,13 @@
 			const sentText = input.value;
 			try {
 				const attachments = attachmentPayload(state.attachments);
+				const message = withPicks(sessionId, text);
 				if (reviewKey) {
-					await api('/api/review-feedback', { issueKey: reviewKey, previous: 'review', sessionId, message: text, attachments }, uploadTimeout(attachments));
+					await api('/api/review-feedback', { issueKey: reviewKey, previous: 'review', sessionId, message, attachments }, uploadTimeout(attachments));
 				} else {
-					await api('/api/send', { sessionId, text, attachments }, uploadTimeout(attachments));
+					await api('/api/send', { sessionId, text: message, attachments }, uploadTimeout(attachments));
 				}
+				closeQuestions(sessionId, text);
 				if (state.drafts.get(draftKey) === sentText) state.drafts.delete(draftKey);
 				saveDrafts(true);
 				if (composer?.input !== input || input.value !== sentText) return;
@@ -3710,27 +4084,30 @@
 	// 아래 지시 줄에서 여러 에이전트에게 한꺼번에 지시한다.
 
 	const PHASE_LABEL = { waiting: '답 필요', busy: '작업 중', error: '오류', ready: '대기', idle: '쉬는 중' };
-	const PHASE_DOT = { waiting: 'question', busy: 'busy', error: 'error', ready: 'awake', idle: '' };
-	const FILTERS = [['all', '전체'], ['busy', '작업 중'], ['waiting', '답 필요'], ['ready', '대기'], ['idle', '쉬는 중'], ['error', '오류']];
 	/** 보고 검색어: 공백으로 나눈 낱말이 모두 들어 있는 보고만 (대소문자 무시). 글·세션 이름·지시 대상·파일 이름에서 찾는다. */
 	function reportMatches(report, query) {
 		const words = queryWords(query);
 		if (!words.length) {
 			return true;
 		}
-		const hay = [report.text, report.sessionName].concat(report.targets || [], (report.files || []).map(file => file && file.name))
+		const hay = [report.text, report.sessionName, report.issueKey].concat(report.targets || [], (report.files || []).map(file => file && file.name))
 			.filter(Boolean).join('\n').toLowerCase();
 		return words.every(word => hay.includes(word));
 	}
 
+	/** 보고로 보이는 것: 완료 보고, 끝내지 못했다는 보고, 요청해서 받은 보고와 답 (PC 의 isFeedReport). 질문은 관리 화면의 '확인할 것'에 있고, 지시·앙상블 알림은 보고가 아니다. */
+	function isShownReport(report) {
+		return report.kind === 'done' || report.kind === 'failed' || report.kind === 'progress' || report.kind === 'answer';
+	}
+
 	/** 거르기 칩과 검색어를 함께 적용한 보고. */
 	function shownReports(reports) {
-		return reports.filter(report => (state.reportFilter === 'all' || report.kind === state.reportFilter) && reportMatches(report, state.reportQuery));
+		return reports.filter(report => isShownReport(report) && (state.reportFilter === 'all' || report.kind === state.reportFilter) && reportMatches(report, state.reportQuery));
 	}
 
 	/** 아무것도 안 보일 때의 안내. */
 	function noReportsText(reports) {
-		return !reports.length ? '아직 보고가 없습니다.' : (state.reportQuery || '').trim() ? '검색 결과가 없습니다.' : '이 종류의 보고가 없습니다.';
+		return !reports.some(isShownReport) ? '아직 보고가 없습니다. 일을 마치거나 보고를 요청하면 여기에 쌓입니다.' : (state.reportQuery || '').trim() ? '검색 결과가 없습니다.' : '이 종류의 보고가 없습니다.';
 	}
 
 	/** 보고 검색 칸. 칸은 한 번만 만들고, 입력하면 목록만 다시 그린다(포커스·커서가 남는다). */
@@ -3749,11 +4126,10 @@
 		return box;
 	}
 
-	const REPORT_FILTERS = [['all', '전체'], ['done', '완료'], ['question', '질문'], ['failed', '실패'], ['instruction', '지시'], ['answer', '즉시 답'], ['system', '자동']];
-	const REPORT_MARK = { done: '✓', failed: '!', question: '?', instruction: '→', system: '✦', answer: '⚡' };
+	const REPORT_FILTERS = [['all', '전체'], ['done', '완료'], ['failed', '멈춤'], ['progress', '진행'], ['answer', '즉시 답']];
+	const REPORT_MARK = { done: '✓', progress: '≡', failed: '!', question: '?', instruction: '→', system: '✦', answer: '⚡' };
 	const ROUTE_LABEL = { continue: '그 일을 하던 세션', idle: '남는 세션', new: '새 세션', chosen: '직접 고른 세션' };
 	const CLEANUP_CHOICES = [[0, '정리하지 않음'], [3600000, '1시간'], [10800000, '3시간'], [21600000, '6시간'], [43200000, '12시간'], [86400000, '하루'], [604800000, '일주일']];
-	const REPORT_REQUEST = '지금까지 한 일과 남은 일을 3줄 이내로 보고해 주세요.';
 	const RECENT_REPORTS = 5;
 
 	function phaseOf(session) {
@@ -3768,11 +4144,23 @@
 		}
 	}
 
-	/** 작업 중 경과 시간. 1초마다 [data-since] 를 새로 쓴다. */
-	function since(ts) {
-		const node = el('span', null, duration(Date.now() - ts));
+	/** 작업 중 경과 시간. 1초마다 [data-since] 를 새로 쓴다. brief 면 1분부터는 초를 빼고 짧게 적는다. */
+	function since(ts, brief) {
+		const node = el('span');
 		node.dataset.since = String(ts);
+		if (brief) {
+			node.dataset.brief = '1';
+		}
+		drawSince(node);
 		return node;
+	}
+
+	function drawSince(node) {
+		const ms = Date.now() - Number(node.dataset.since);
+		const text = node.dataset.brief ? span(ms) : duration(ms);
+		if (node.textContent !== text) {
+			node.textContent = text;
+		}
 	}
 
 	function sessionsInOrder() {
@@ -3811,9 +4199,10 @@
 			return owned(session => session.state !== 'busy' && !session.pendingQuestions);
 		}
 		if (mode === 'selected') {
+			const mains = new Set(pickedCards().map(card => card.mainId));
 			const external = ((state.snapshot && state.snapshot.external) || []).filter(session => state.selected.has(session.id))
 				.map(session => ({ id: session.id, name: session.name, asleep: false }));
-			return owned(session => state.selected.has(session.id)).concat(external);
+			return owned(session => state.selected.has(session.id) || mains.has(session.id)).concat(external);
 		}
 		const groupId = String(mode).slice('group:'.length);
 		return owned(session => session.groupId === groupId);
@@ -3833,14 +4222,60 @@
 			return '대기·쉬는 중 (' + count + ')';
 		}
 		if (mode === 'selected') {
-			return count ? '고른 세션 (' + count + ')' : '고른 세션 없음';
+			if (!count) {
+				return '고른 일감 없음';
+			}
+			const cards = pickedCards();
+			return cards.length && !state.selected.size ? '고른 일감 (' + cards.length + ')' + (cards.length === 1 ? ' · ' + cardName(cards[0]) : '')
+				: '고른 세션 (' + count + ')' + (count === 1 ? ' · ' + targetsOf(mode)[0].name : '');
 		}
 		const group = state.snapshot && state.snapshot.groups.find(candidate => 'group:' + candidate.id === mode);
 		return '그룹 ' + (group ? group.name : '?') + ' (' + count + ')';
 	}
 
+	/** 관리 화면에서 지시할 수 있는 일감인지. 검토 중인 일감에는 일감 상세에서 피드백을 보낸다 (PC 의 canInstruct). */
+	function canInstruct(card) {
+		return !!card.mainId && card.status !== 'review' && card.status !== 'done';
+	}
+
+	/** 지시 대상으로 고른 일감. */
+	function pickedCards() {
+		return (boardCards() || []).filter(card => canInstruct(card) && state.picked.has(card.id));
+	}
+
+	function cardName(card) {
+		return (card.issueKey ? card.issueKey + ' ' : '') + card.title;
+	}
+
+	/** 검토로 넘어갔거나 담당이 사라진 일감은 고른 것에서 빼고 알린다. 준비 중이던 카드에 일감이 생겼으면 그 일감 카드로 잇는다. */
+	function keepPicked() {
+		const cards = (boardCards() || []).filter(canInstruct);
+		const gone = [];
+		for (const [id, name] of [...state.picked]) {
+			if (cards.some(card => card.id === id)) {
+				continue;
+			}
+			state.picked.delete(id);
+			const session = id.startsWith('session:') && sessionOf(id.slice('session:'.length));
+			const card = session && session.issueKey && cards.find(item => item.issueKey === session.issueKey && item.mainId === session.id);
+			if (card) state.picked.set(card.id, cardName(card));
+			else gone.push(name);
+		}
+		if (gone.length) {
+			toast(gone.join(', ') + ' 은(는) 이제 지시를 받을 수 없어 고른 일감에서 뺐습니다.');
+		}
+	}
+
+	/** 고른 것이 하나도 없으면 대상을 알아서 맡기기로 되돌린다. 저절로 빠졌는데 쓰던 지시가 있으면 엉뚱한 세션이 받지 않게 그대로 두고, 사용자가 대상을 다시 고른다. */
+	function settleTarget(byUser) {
+		if (state.target === 'selected' && !targetsOf('selected').length && (byUser || !state.commandDraft.trim() && !state.commandAttachments.length)) {
+			state.target = 'auto';
+		}
+	}
+
 	/** 화면 아래에서 올라오는 판. onClose 는 닫힐 때 한 번 불린다. */
 	function sheet(title, build, onClose, host = document.body) {
+		document.querySelector('.toast.show')?.classList.add('high');
 		const overlay = el('div', 'sheet-overlay');
 		const panel = el('div', 'sheet');
 		panel.setAttribute('role', 'dialog');
@@ -4237,7 +4672,7 @@
 		box.appendChild(topStat('busy', 'activity', busy,
 			(busy ? '일하는 중인 세션 ' + busy + '개' : '일하는 중인 세션 없음') + ' · 눌러서 관리 화면 보기', busy ? 'busy' : '', () => showManage(false)));
 		box.appendChild(topStat('questions', 'question', questions,
-			questions ? '답을 기다리는 질문 ' + questions + '개 · 눌러서 관리 화면 질문함에서 답하기' : '답을 기다리는 질문 없음 · 눌러서 관리 화면 보기', questions ? 'waiting' : '', () => showManage(true)));
+			questions ? '답을 기다리는 질문 ' + questions + '개 · 눌러서 관리 화면에서 답하기' : '답을 기다리는 질문 없음 · 눌러서 관리 화면 보기', questions ? 'waiting' : '', () => showManage(true)));
 		// 옛 PC 는 프로세스 수·버스 상태를 보내지 않는다. 그때는 칸을 뺀다.
 		if (typeof snapshot.live === 'number') {
 			box.appendChild(topStat('live', 'cpu', snapshot.live, '띄워 둔 에이전트 프로세스 ' + snapshot.live + '개 (최대 ' + (snapshot.maxLive || 256) + '개)'));
@@ -4283,43 +4718,52 @@
 		const hash = location.hash || '#/';
 		if (hash !== '#/' && hash !== '#') {
 			location.hash = '#/';
-		} else if (inbox && manage && manage.inboxSection) {
-			manage.inboxSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		} else if (inbox && manage) {
+			manage.checkSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		}
 	}
 	// 1분마다 다시 그린다 (남은 시간·초기화 지남 — PC 띠와 같다).
 	setInterval(drawTopUsage, 60000);
 
-	// PC 관리창의 sessionListSort.ts와 같은 순서. 세션 탭과 보기 설정을 공유하지 않는다.
-	const boardSorts = { priority: '상태 우선순', recent: '최근 작업순', name: '이름순', created: '세션 생성일자순', closed: '일감 종료순' };
-	const boardGroups = { kind: '종류별', custom: '기존 그룹별', all: '전체 보기' };
-	const boardKey = 'ensemble.board.sessionView';
-	const boardView = { sort: 'recent', grouping: 'custom' };
+	// ---- 관리 화면: 확인할 것과 일감 카드 ----
+	// 카드의 내용과 카드 안 세션의 순서는 PC(common/taskBoard.ts)가 정해 보낸다. 여기서는 정렬·거르기·검색만 PC 와 같은 규칙으로 한다.
+	const BOARD_FILTERS = [['all', '전체'], ['doing', '진행'], ['review', '검토']];
+	const BOARD_SORTS = { recent: '최근 활동순', created: '만든 순서', name: '이름순', progress: '진행률순' };
+	const BOARD_ROLES = { main: '담당', helper: '도우미', member: '함께', reviewer: '리뷰어' };
+	/** 카드에 한 번에 보이는 세션 줄 수. 넘으면 접고, 답이나 확인이 필요한 세션은 접어도 보인다. */
+	const BOARD_ROWS = 4;
+	/** 넓은 화면 카드 사이 간격(px). 세로 간격은 카드가 차지할 줄 수에 더한다 (packCards). */
+	const BOARD_GAP = 10;
+	const BOARD_SORT_KEY = 'ensemble.taskBoard.sort';
+	const OLD_PC = 'PC 앙상블을 업데이트하면 쓸 수 있습니다.';
+	const boardView = { sort: 'recent', filter: 'all', query: '', open: new Set() };
 	try {
-		const saved = JSON.parse(localStorage.getItem(boardKey));
-		if (saved && Object.keys(boardSorts).includes(saved.sort)) boardView.sort = saved.sort;
-		if (saved && Object.keys(boardGroups).includes(saved.grouping)) boardView.grouping = saved.grouping;
-	} catch { /* 저장소가 없으면 기본 보기 사용 */ }
+		const saved = localStorage.getItem(BOARD_SORT_KEY);
+		if (Object.keys(BOARD_SORTS).includes(saved)) boardView.sort = saved;
+	} catch { /* 저장소가 없으면 기본 순서 */ }
 
-	function boardSelectors() {
-		const box = el('div', 'board-selectors');
-		for (const [key, title, options] of [['sort', '정렬', boardSorts], ['grouping', '묶기', boardGroups]]) {
-			const label = el('label', null, title);
-			const select = el('select', 'notify-select');
-			select.setAttribute('aria-label', '관리창 세션 ' + title);
-			for (const [id, name] of Object.entries(options)) select.add(new Option(name, id));
-			select.value = boardView[key];
-			select.onchange = () => {
-				boardView[key] = select.value;
-				try { localStorage.setItem(boardKey, JSON.stringify(boardView)); } catch { /* 이번 실행에만 적용 */ }
-				if (state.snapshot) drawAgents();
-			};
-			label.appendChild(select);
-			box.appendChild(label);
-		}
-		return box;
+	/** 확인했다고 치운 실패 보고. */
+	const SEEN_FAILURES_KEY = 'ensemble.failures.seen';
+	const seenFailures = new Set();
+	try {
+		for (const id of JSON.parse(localStorage.getItem(SEEN_FAILURES_KEY) || '[]')) seenFailures.add(id);
+	} catch { /* 처음부터 모은다 */ }
+
+	/** 일감 카드. 일감 카드를 모르는 옛 PC(0.2.51 이하)면 null. */
+	function boardCards() {
+		const board = state.snapshot && state.snapshot.board;
+		return Array.isArray(board) ? board : null;
 	}
 
+	/** 새 요청이 실패한 까닭. 옛 PC 는 요청을 몰라 거절하므로 업데이트하라고 알린다. */
+	function requestError(error, fallback) {
+		if (error instanceof NetworkError) {
+			return 'PC에 닿지 않아 보내지 못했습니다.';
+		}
+		return !boardCards() ? OLD_PC : (error.message || fallback);
+	}
+
+	// 세션 탭의 순서와 구분. PC 대화 목록(renderer/src/lib/sessionListSort.ts)과 같은 규칙이다.
 	const boardNames = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 	function boardSections(sessions, groups, sort, grouping) {
 		const ranks = { busy: 1, awake: 2, error: 3, idle: 4 };
@@ -4349,46 +4793,77 @@
 		return [...sections.values()].filter(section => section.items.length);
 	}
 
+	/** 답을 기다리는 카드를 늘 맨 앞에 두고, 나머지는 고른 순서로 (PC 의 sortTaskBoard). */
+	function sortTaskBoard(cards, sort) {
+		const by = {
+			recent: (a, b) => b.updatedAt - a.updatedAt,
+			created: (a, b) => a.createdAt - b.createdAt,
+			name: (a, b) => a.title.localeCompare(b.title, 'ko'),
+			progress: (a, b) => (b.progress ?? -1) - (a.progress ?? -1) || b.updatedAt - a.updatedAt,
+		};
+		return cards.slice().sort((a, b) => Number(b.questions > 0) - Number(a.questions > 0) || by[sort](a, b) || a.id.localeCompare(b.id));
+	}
+
+	/** 카드가 거르기에 드는지. 예정·보류·준비 중은 진행으로 본다 (PC 의 inTaskBoardFilter). */
+	function inTaskBoardFilter(card, filter) {
+		return filter === 'all' || (filter === 'review') === (card.status === 'review');
+	}
+
+	/** 카드가 검색어에 맞는지: 일감 키·이름·폴더·세션 이름·하는 일 (PC 의 matchesTaskBoard). */
+	function matchesTaskBoard(card, query) {
+		const text = [card.issueKey, card.title, card.folder, ...card.queuedHelpers, ...card.sessions.flatMap(session => [session.name, session.doing])].join('\n').toLowerCase();
+		return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => text.includes(word));
+	}
+
 	function renderManage() {
+		cardSizes?.disconnect();
 		root.textContent = '';
-		const bar = homeHeader('#/');
-		root.appendChild(bar);
+		root.appendChild(homeHeader('#/'));
 		root.appendChild(tabs('#/'));
 		root.appendChild(offlineBanner());
 		const main = el('main', 'list manage');
+
+		// 확인할 것: 답할 질문과 문제. 없으면 묶음을 보이지 않는다.
+		const checkSection = el('section', 'section check-section');
+		const checkTitle = el('h3', 'section-title');
+		const inbox = el('div', 'check-list');
+		inbox.setAttribute('aria-live', 'polite');
+		const problems = el('div', 'check-list');
+		const checks = el('div', 'check-cols');
+		checks.append(inbox, problems);
+		checkSection.append(checkTitle, checks);
+
+		const boardSection = el('section', 'section board-section');
+		const boardHead = el('div', 'section-head');
+		const boardTitle = el('h3', 'section-title');
+		const pickAll = button('link-button', '', () => toggleAll());
+		const cleanup = iconButton('broom', '테스트 데이터 정리 · 앙상블 세션들이 만든 시험 자료와 부산물을 조사해 물어보고 지웁니다', () => startCleanup(cleanup));
+		boardHead.append(boardTitle, pickAll, cleanup);
+		const tools = el('div', 'board-tools');
 		const stats = el('div', 'stats');
 		stats.setAttribute('role', 'toolbar');
-		stats.setAttribute('aria-label', '상태별로 거르기');
-
-		const inboxSection = el('section', 'section inbox');
-		const inboxTitle = el('h3', 'section-title');
-		const inbox = el('div', 'inbox-list');
-		inbox.setAttribute('aria-live', 'polite');
-		inboxSection.appendChild(inboxTitle);
-		inboxSection.appendChild(inbox);
-
-		const agentSection = el('section', 'section agents-section');
-		const agentHead = el('div', 'section-head');
-		const agentTitle = el('h3', 'section-title');
-		const pickAll = button('link-button', '모두 고르기', () => toggleAll());
-		agentHead.appendChild(agentTitle);
-		agentHead.appendChild(pickAll);
-		const agents = el('div', 'agents');
-		agentSection.appendChild(agentHead);
-		const selectors = boardSelectors();
-		if (isWide()) {
-			bar.classList.add('board-header');
-			bar.appendChild(selectors);
-		} else {
-			main.appendChild(selectors);
-		}
-		agentSection.appendChild(agents);
-
-		const externalSection = el('section', 'section external-section');
-		externalSection.appendChild(el('h3', 'section-title', '다른 앱의 세션'));
-		externalSection.appendChild(el('p', 'section-note', '지시는 받은 편지함으로 전해지고, 그 세션이 확인할 때 읽습니다.'));
-		const external = el('div', 'agents');
-		externalSection.appendChild(external);
+		stats.setAttribute('aria-label', '일감 거르기');
+		const search = el('input', 'report-search-input');
+		search.type = 'search';
+		search.placeholder = '일감·세션 검색';
+		search.setAttribute('aria-label', '일감 이름·키, 세션, 하는 일로 검색');
+		search.value = boardView.query;
+		search.addEventListener('input', () => {
+			boardView.query = search.value;
+			drawBoard();
+		});
+		const sort = el('select', 'notify-select');
+		sort.setAttribute('aria-label', '일감 정렬');
+		for (const [id, name] of Object.entries(BOARD_SORTS)) sort.add(new Option(name, id));
+		sort.value = boardView.sort;
+		sort.addEventListener('change', () => {
+			boardView.sort = sort.value;
+			try { localStorage.setItem(BOARD_SORT_KEY, sort.value); } catch { /* 이번 실행에만 적용 */ }
+			drawBoard();
+		});
+		tools.append(stats, search, sort);
+		const cards = el('div', 'board-list');
+		boardSection.append(boardHead, tools, cards);
 
 		const reportSection = el('section', 'section reports-section');
 		const reportHead = el('div', 'section-head');
@@ -4397,30 +4872,23 @@
 		all.href = '#/reports';
 		reportHead.appendChild(all);
 		const reports = el('div', 'reports');
-		reportSection.appendChild(reportHead);
-		reportSection.appendChild(reports);
+		reportSection.append(reportHead, reports);
 
-		// 휴대폰에서는 질문 → 에이전트 → 다른 앱 → 보고 순으로 한 줄로 쌓이고,
-		// 넓은 화면에서는 왼쪽에 에이전트, 오른쪽에 질문과 보고가 나란히 놓인다 (CSS).
+		// 휴대폰에서는 확인할 것 → 일감 → 보고 순으로 한 줄로 쌓이고,
+		// 넓은 화면에서는 확인할 것 아래 왼쪽에 일감, 오른쪽에 보고가 나란히 놓인다 (CSS).
 		const columns = el('div', 'manage-cols');
-		const left = el('div', 'manage-main');
-		const right = el('div', 'manage-side');
-		left.appendChild(agentSection);
-		left.appendChild(externalSection);
-		right.appendChild(inboxSection);
-		right.appendChild(reportSection);
-		columns.appendChild(left);
-		columns.appendChild(right);
-		// 끝나지 않은 일감을 든 채 멈춘 세션이 있으면 상태 줄 아래에 깨우기 단추를 둔다.
-		const stall = el('div', 'stall-banner');
-		stall.hidden = true;
-		main.appendChild(stats);
-		main.appendChild(stall);
-		main.appendChild(columns);
+		columns.append(boardSection, reportSection);
+		main.append(checkSection, columns);
 		root.appendChild(main);
 		const command = buildCommand();
 		root.appendChild(command.box);
-		manage = { main, stats, stall, inboxSection, inboxTitle, inbox, agentTitle, pickAll, agents, externalSection, external, reports, command, questionNodes: new Map() };
+		manage = { main, checkSection, checkTitle, inbox, problems, boardTitle, pickAll, cleanup, tools, stats, cards, reports, command, questionNodes: new Map(), cardNodes: new Map(), steadyAt: 0 };
+		inbox.addEventListener('click', event => {
+			if (Date.now() < manage.steadyAt && event.target.closest('.option, .pick, .qsend')) { // 방금 카드가 움직였다 (holdPlace)
+				event.preventDefault();
+				event.stopPropagation();
+			}
+		}, true);
 		updateManage();
 	}
 
@@ -4430,21 +4898,22 @@
 		}
 		const snapshot = state.snapshot;
 		if (!snapshot) {
-			manage.agents.textContent = '';
-			manage.agents.appendChild(el('p', 'boot', '에이전트를 불러오는 중…'));
+			manage.checkSection.hidden = true;
+			manage.boardTitle.textContent = '일감';
+			manage.tools.hidden = manage.pickAll.hidden = manage.cleanup.hidden = true;
+			manage.cards.replaceChildren(el('p', 'boot', '일감을 불러오는 중…'));
 			return;
 		}
-		const main = root.querySelector('.manage');
-		const top = main?.scrollTop;
+		const main = manage.main;
+		const keepPlace = holdPlace();
 		const known = new Set(snapshot.sessions.filter(canAssign).map(session => session.id).concat((snapshot.external || []).map(session => session.id)));
 		state.selected.forEach(id => {
 			if (!known.has(id)) {
 				state.selected.delete(id);
 			}
 		});
-		if (state.target === 'selected' && !state.selected.size) {
-			state.target = 'auto';
-		}
+		keepPicked();
+		settleTarget();
 		if (String(state.target).startsWith('group:') && !snapshot.groups.some(group => 'group:' + group.id === state.target)) {
 			state.target = 'auto';
 		}
@@ -4464,59 +4933,172 @@
 				sub.textContent = snapshot.computer;
 			}
 		}
-		drawStats();
-		drawStall();
-		drawInbox();
-		drawAgents();
-		drawExternal();
+		drawChecks();
+		drawBoard();
 		drawRecentReports();
 		updateTarget();
-		if (main) main.scrollTop = top;
+		keepPlace();
 	}
 
-	function drawStats() {
-		const sessions = sessionsInOrder();
-		const counts = { all: sessions.length, waiting: 0, busy: 0, error: 0, ready: 0, idle: 0 };
-		sessions.forEach(session => { counts[phaseOf(session)]++; });
-		manage.stats.textContent = '';
-		for (const [id, label] of FILTERS) {
-			const chip = button('stat ' + id + (state.filter === id ? ' on' : ''), '', () => {
-				state.filter = state.filter === id ? 'all' : id;
+	/**
+	 * 관리 화면을 고쳐 그려도 보던 카드가 제자리에 있게 한다. 돌려준 함수를 그린 뒤에 부른다.
+	 * 질문은 누르는 즉시 답이 가므로, 되돌리지 못하고 카드가 움직였으면 잠깐 누름을 받지 않는다. 다른 질문에 답이 가지 않게 한다.
+	 */
+	function holdPlace() {
+		const { main, inbox, problems, cards } = manage;
+		const top = main.scrollTop;
+		const { top: from, bottom: to } = main.getBoundingClientRect();
+		const placed = [...inbox.children, ...problems.children, ...cards.children].map(node => ({ node, box: node.getBoundingClientRect() }))
+			.filter(({ box }) => box.height && box.bottom > from && box.top < to).map(({ node, box }) => ({ node, y: box.top }));
+		return () => {
+			main.scrollTop = top;
+			const kept = placed.filter(({ node }) => node.isConnected);
+			if (!kept.length) {
+				return;
+			}
+			const moved = ({ node, y }) => node.getBoundingClientRect().top - y;
+			main.scrollTop += moved(kept[0]);
+			if (kept.some(item => inbox.contains(item.node) && Math.abs(moved(item)) > 8)) {
+				manage.steadyAt = Date.now() + 500;
+			}
+		};
+	}
+
+	// -- 확인할 것 --
+
+	/** 사용자가 멈춘 차례의 보고 글. 실패가 아니다. */
+	const INTERRUPTED = '중단했습니다.';
+	/** 일감이 없는 세션의 실패는 이 시간 안의 것만 보인다. */
+	const LOOSE_FAILURE_MS = 24 * 3600000;
+
+	/** 지난 실패인지: 그 뒤 같은 세션이 같은 일감에서 다른 차례를 마쳤다. 그 보고는 알리지 않는 기록일 수 있어 목록에는 없다 (PC 의 isOpenFailure). */
+	function pastFailure(report, session, card) {
+		if (report.issueKey && session.issueKey !== report.issueKey) {
+			return !!(card && card.reported); // 다른 일감으로 옮겨 갔으면 그 일감의 마지막 소식으로 가른다
+		}
+		const work = session.work;
+		return !!work && !!work.reportId && work.reportId !== report.id && (work.reportAt || 0) > report.ts;
+	}
+
+	/** 지금 확인할 문제: 한도·오류로 멈춘 세션, 끝내지 못했다는 보고. 다시 일하고 있거나 그 뒤에 끝냈으면 뺀다. */
+	function problemsNow() {
+		const snapshot = state.snapshot;
+		if (!snapshot) {
+			return [];
+		}
+		const cards = boardCards();
+		const cardOf = id => (cards || []).find(card => card.sessions.some(session => session.id === id));
+		const reports = snapshot.reports || [];
+		const list = [];
+		const add = (session, kind, text, report, card = cardOf(session.id)) => {
+			const issueKey = card ? card.issueKey : session.issueKey;
+			list.push({ id: kind === 'failed' ? report.id : session.id, kind, text, report, sessionId: session.id, issueKey, title: card ? card.title : session.name, name: session.name, at: session.limitResumeAt });
+		};
+		for (const session of sessionsInOrder()) {
+			if (!session.stalled && session.state !== 'error') {
+				continue;
+			}
+			const failed = reports.find(report => report.sessionId === session.id && report.kind === 'failed');
+			const reason = session.errorMessage || (failed && failed.text) || '';
+			add(session, !session.stalled ? 'error' : session.limitResumeAt ? 'limit' : 'stalled', session.stalled && session.limitResumeAt
+				? '사용 한도로 멈춤 · ' + (session.limitResumeAt > Date.now() ? resumeClock(session.limitResumeAt) + '쯤 한도가 풀리면 알아서 이어 함' : '한도가 풀려 곧 이어 함')
+				: (session.state === 'error' ? '오류로 멈춤' : '끝내지 못하고 멈춤') + (reason ? ' · ' + reason : ''), failed);
+		}
+		const stopped = new Set(list.map(item => item.sessionId));
+		const judged = new Set();
+		for (const report of reports) { // 새것부터: 일감(없으면 세션)마다 마지막 보고 하나만 본다
+			const author = report.sessionId && sessionOf(report.sessionId);
+			const owner = report.issueKey || author && author.issueKey || report.sessionId;
+			if ((report.kind !== 'failed' && report.kind !== 'done' && report.kind !== 'progress') || !owner || judged.has(owner)) {
+				continue;
+			}
+			judged.add(owner);
+			const card = cards && cards.find(item => item.issueKey ? item.issueKey === owner : item.mainId === owner);
+			// 실패한 세션이 지워졌으면 지금 담당이 이어받는다.
+			const session = author || card && sessionOf(card.mainId);
+			if (report.kind !== 'failed' || report.text === INTERRUPTED || !session || stopped.has(session.id) || seenFailures.has(report.id) || pastFailure(report, session, card)) {
+				continue;
+			}
+			const settled = card ? card.stalled || card.working || card.questions || card.status === 'review'
+				: session.state === 'busy' || cards && !!report.issueKey || report.ts < Date.now() - LOOSE_FAILURE_MS;
+			if (!settled) {
+				add(session, 'failed', '끝내지 못했다는 보고 · ' + report.text, report, card || undefined);
+			}
+		}
+		return list;
+	}
+
+	/** 다시 이어 하는 때. 오늘이 아니면 날짜도 적는다. */
+	function resumeClock(at) {
+		return new Date(at).toDateString() === new Date().toDateString() ? clockText(at) : usageClock(at);
+	}
+
+	function drawChecks() {
+		const questions = drawInbox();
+		const problems = problemsNow();
+		const look = JSON.stringify(problems.map(item => [item.id, item.kind, item.text, item.title, item.issueKey]));
+		if (manage.problems.dataset.look !== look) {
+			manage.problems.dataset.look = look;
+			manage.problems.replaceChildren(...problems.map(item => problemItem(item, problems)));
+		}
+		manage.inbox.hidden = !questions;
+		manage.problems.hidden = !problems.length;
+		manage.checkSection.hidden = !questions && !problems.length;
+		manage.checkTitle.textContent = '확인할 것 ' + (questions + problems.length);
+	}
+
+	/** 문제 하나: 어느 일감의 무엇이 문제인지 한 줄, 그 자리에서 이어서 하기와 대화 열기. */
+	function problemItem(item, all) {
+		const node = el('div', 'problem ' + item.kind);
+		node.appendChild(svgIcon(item.kind === 'limit' ? 'clock' : 'alarm'));
+		const body = el('a', 'problem-body');
+		body.href = item.report && item.kind === 'failed' ? '#/r/' + item.report.id : '#/s/' + item.sessionId;
+		const top = el('div', 'problem-top');
+		if (item.issueKey) {
+			top.appendChild(el('span', 'chip issue', item.issueKey));
+		}
+		top.appendChild(el('span', 'problem-title', item.title));
+		if (item.name !== item.title) {
+			top.appendChild(el('span', 'problem-who', item.name));
+		}
+		body.appendChild(top);
+		body.appendChild(el('div', 'problem-text', item.text));
+		node.appendChild(body);
+		const actions = el('div', 'problem-actions');
+		if (item.kind === 'limit' || item.kind === 'stalled') {
+			const stalled = all.filter(other => other.kind === 'limit' || other.kind === 'stalled');
+			const wake = iconButton('work', '이어서 하기' + (stalled.length > 1 ? ' · 멈춘 일 ' + stalled.length + '개가 함께 이어서 합니다' : ' · 하던 일을 이어서 합니다'), () => resumeProblems(stalled, wake));
+			actions.appendChild(wake);
+		} else if (item.kind === 'failed' && item.issueKey) {
+			const card = (boardCards() || []).find(other => other.issueKey === item.issueKey);
+			if (!card || canHurryTask(card)) {
+				actions.appendChild(iconButton('work', '이어서 하기 · 남은 작업을 마치도록 요청합니다', () => finishTaskFromPhone({ issueKey: item.issueKey, title: item.title, progress: card && card.progress })));
+			}
+		}
+		actions.appendChild(iconButton('message', '담당 대화 열기', () => { location.hash = '#/s/' + item.sessionId; }));
+		if (item.kind === 'failed') {
+			actions.appendChild(iconButton('step', '확인함 · 이 목록에서 치웁니다', () => {
+				seenFailures.add(item.id);
+				try { localStorage.setItem(SEEN_FAILURES_KEY, JSON.stringify([...seenFailures].slice(-100))); } catch { /* 이번 실행에만 기억 */ }
 				updateManage();
-			});
-			chip.setAttribute('aria-pressed', String(state.filter === id));
-			chip.appendChild(el('span', 'stat-count', String(counts[id])));
-			chip.appendChild(el('span', 'stat-label', label));
-			manage.stats.appendChild(chip);
+				drawRail();
+			}));
 		}
+		node.appendChild(actions);
+		return node;
 	}
 
-	/** 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류). 한도로 멈춘 세션은 풀리는 때를 보인다. */
-	function drawStall() {
-		const stalled = sessionsInOrder().filter(session => session.stalled);
-		const box = manage.stall;
-		const waiting = stalled.filter(session => session.limitResumeAt && session.limitResumeAt > Date.now());
-		const next = waiting.length ? Math.min.apply(null, waiting.map(session => session.limitResumeAt)) : 0;
-		const signature = stalled.map(session => session.id).join(',') + '|' + next;
-		box.hidden = !stalled.length;
-		if (box.dataset.signature === signature) {
-			return;
+	/** 멈춘 일을 이어서 하게 한다. PC 는 멈춘 일을 한꺼번에 깨우므로 여럿이거나 한도가 아직 안 풀렸으면 먼저 묻는다. */
+	async function resumeProblems(stalled, trigger) {
+		const limited = stalled.some(item => item.at > Date.now());
+		if (stalled.length > 1 || limited) {
+			const detail = stalled.map(item => (item.issueKey ? item.issueKey + ' ' : '') + item.title).join('\n')
+				+ (limited ? '\n\n한도가 풀리기 전에 이어서 하면 다시 한도에 걸릴 수 있습니다.' : '');
+			if (!await ask(stalled.length > 1 ? '멈춘 일 ' + stalled.length + '개를 함께 이어서 할까요?' : '지금 이어서 할까요?', detail, '이어서 하기')) {
+				return;
+			}
 		}
-		box.dataset.signature = signature;
-		box.textContent = '';
-		if (!stalled.length) {
-			return;
-		}
-		box.appendChild(svgIcon('alarm'));
-		const text = el('div', 'stall-text');
-		text.appendChild(el('strong', null, '멈춘 일 ' + stalled.length + '개'));
-		text.appendChild(el('span', null, next
-			? '사용 한도로 멈춤 · ' + clockText(next) + '쯤 한도가 풀리면 알아서 이어 합니다'
-			: '사용 한도·오류로 끝나지 못하고 멈췄습니다'));
-		box.appendChild(text);
-		const wake = button('secondary', '깨우기', () => resumeStalled(wake));
-		wake.dataset.tip = '멈춘 세션들이 하던 일을 이어서 합니다' + (next ? '. 한도가 풀리기 전에 깨우면 다시 한도에 걸릴 수 있습니다' : '');
-		box.appendChild(wake);
+		return resumeStalled(trigger);
 	}
 
 	async function resumeStalled(trigger) {
@@ -4542,7 +5124,7 @@
 		}
 	}
 
-/** 답한 질문을 들고 있는 관리 화면 자료에서 뺀다. 대화 화면에서 답하고 관리 화면으로 돌아와도 남아 있지 않다. */
+	/** 답한 질문을 들고 있는 관리 화면 자료에서 뺀다. 대화 화면에서 답하고 관리 화면으로 돌아와도 남아 있지 않다. */
 	function forgetQuestion(entryId) {
 		if (state.snapshot && Array.isArray(state.snapshot.questions)) {
 			state.snapshot.questions = state.snapshot.questions.filter(question => question.entry.id !== entryId);
@@ -4550,7 +5132,7 @@
 		}
 	}
 
-	/** 질문 카드는 한 번 만들면 답할 때까지 그대로 둔다. 쓰던 답이 지워지지 않는다. */
+	/** 질문 카드는 내용이 그대로면 답할 때까지 그대로 둔다. 바뀌어 다시 만들어도 고르다 만 답은 남는다 (answerDraft). */
 	function drawInbox() {
 		const questions = state.snapshot.questions || [];
 		const nodes = manage.questionNodes;
@@ -4558,19 +5140,27 @@
 		let previous = null;
 		for (const question of questions) {
 			seen.add(question.entry.id);
-			let node = nodes.get(question.entry.id);
-			if (!node) {
+			const look = JSON.stringify([question.sessionName, question.entry]);
+			const old = nodes.get(question.entry.id);
+			let node = old && old.node;
+			// 직접 답을 치는 중이면 자판이 내려가지 않게 다음 소식 때 바꾼다.
+			if (!node || old.look !== look && !node.querySelector('input:focus')) {
+				if (node) {
+					node.remove();
+				}
 				node = questionNode(question.entry, {
 					sessionId: question.sessionId,
 					sessionName: question.sessionName,
 					answered: () => {
-						node.remove();
+						const keepPlace = holdPlace();
+						nodes.get(question.entry.id)?.node.remove();
 						nodes.delete(question.entry.id);
+						keepPlace();
 						toast(question.sessionName + '에 답했습니다.');
 						loadSnapshot().catch(() => undefined);
 					},
 				});
-				nodes.set(question.entry.id, node);
+				nodes.set(question.entry.id, { node, look });
 			}
 			const expected = previous ? previous.nextSibling : manage.inbox.firstChild;
 			if (node !== expected) {
@@ -4578,159 +5168,402 @@
 			}
 			previous = node;
 		}
-		nodes.forEach((node, id) => {
+		nodes.forEach(({ node }, id) => {
 			if (!seen.has(id)) {
 				node.remove();
 				nodes.delete(id);
 			}
 		});
-		manage.inboxTitle.textContent = '답이 필요해요 ' + questions.length;
-		manage.inboxSection.classList.toggle('quiet', !questions.length);
-		let empty = manage.inbox.querySelector('.section-empty');
-		if (!questions.length && !empty) {
-			empty = el('p', 'section-empty', '기다리는 질문이 없습니다.');
-			manage.inbox.appendChild(empty);
-		} else if (questions.length && empty) {
-			empty.remove();
-		}
+		return questions.length;
 	}
 
-	function agentCard(session) {
-		const phase = phaseOf(session);
-		const work = session.work || { title: '', source: 'none', steps: [], done: 0 };
-		const card = el('div', 'agent ' + phase + (state.selected.has(session.id) ? ' selected' : ''));
-		const pick = el('label', 'pick');
-		const check = el('input');
-		check.type = 'checkbox';
-		check.checked = state.selected.has(session.id);
-		check.setAttribute('aria-label', session.name + '을(를) 지시 대상으로 고르기');
-		check.addEventListener('change', () => toggleSelected(session.id, check.checked));
-		if (!canAssign(session) && !check.checked) {
-			const reason = isHelperSession(session) ? '도우미는 일괄 지시에 고를 수 없습니다' : '리뷰어는 리뷰 말고 다른 일을 맡지 않아 일괄 지시에 고를 수 없습니다';
-			check.disabled = true;
-			check.setAttribute('aria-label', session.name + ' · ' + reason);
-			tip(pick, reason);
-		}
-		pick.appendChild(check);
-		card.appendChild(pick);
+	// -- 일감 카드 --
 
-		const main = el('a', 'agent-main');
-		main.href = '#/s/' + session.id;
-		const top = el('div', 'agent-top');
-		top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
-		top.appendChild(el('span', 'agent-name', session.name));
+	function boardStatusLabel(status) {
+		return status === 'starting' ? '준비 중' : taskStatusLabel(status);
+	}
+
+	/** 거르기와 검색에 드는 카드. */
+	function shownCards() {
+		return sortTaskBoard(boardCards() || [], boardView.sort).filter(card => inTaskBoardFilter(card, boardView.filter) && matchesTaskBoard(card, boardView.query));
+	}
+
+	function drawBoard() {
+		if (!manage || !state.snapshot) {
+			return;
+		}
+		const board = boardCards();
+		const shown = shownCards();
+		const pickable = shown.filter(canInstruct);
+		manage.tools.hidden = manage.cleanup.hidden = !board;
+		manage.boardTitle.textContent = !board ? '일감' : '일감 ' + (shown.length === board.length ? board.length : shown.length + ' / ' + board.length);
+		manage.pickAll.hidden = !pickable.length;
+		manage.pickAll.textContent = pickable.length && pickable.every(card => state.picked.has(card.id)) ? '고른 것 풀기' : '모두 고르기';
+		if (!board) {
+			const note = el('div', 'section-empty board-old');
+			note.appendChild(el('p', null, 'PC 앙상블을 업데이트하면 여기에 일감 카드가 나옵니다. 그동안은 일감 탭에서 봅니다.'));
+			const open = el('a', 'secondary board-old-link', '일감 탭 열기');
+			open.href = '#/tasks';
+			note.appendChild(open);
+			manage.cards.replaceChildren(note);
+			packCards();
+			return;
+		}
+		manage.stats.replaceChildren(...BOARD_FILTERS.map(([id, label]) => {
+			const chip = button('stat ' + (id === 'all' ? '' : id) + (boardView.filter === id ? ' on' : ''), '', () => {
+				boardView.filter = id;
+				drawBoard();
+			});
+			chip.setAttribute('aria-pressed', String(boardView.filter === id));
+			chip.append(el('span', 'stat-count', String(board.filter(card => inTaskBoardFilter(card, id)).length)), el('span', 'stat-label', label));
+			return chip;
+		}));
+		if (!shown.length) {
+			manage.cards.replaceChildren(el('p', 'section-empty', !board.length ? '하고 있는 일감이 없습니다. 아래에 할 일을 적으면 시작합니다.'
+				: boardView.query.trim() ? '검색 결과가 없습니다.' : boardView.filter === 'review' ? '검토할 일감이 없습니다.' : '진행 중인 일감이 없습니다.'));
+			packCards();
+			return;
+		}
+		// 바뀐 카드만 새로 만든다. 누르는 중인 다른 카드의 단추와 키보드 포커스가 그대로 남는다.
+		const minute = Math.floor(Date.now() / 60000);
+		const nodes = shown.map(card => {
+			const report = progressReport(card);
+			const look = JSON.stringify([card, state.picked.has(card.id), boardView.open.has(card.id), report && report.id, minute]);
+			const old = manage.cardNodes.get(card.id);
+			if (old && old.look === look) {
+				return old.node;
+			}
+			const node = boardCard(card, report);
+			if (old) {
+				node.style.gridRowEnd = old.node.style.gridRowEnd; // 높이를 다시 재기 전에 목록이 줄어 스크롤이 튀지 않게
+				const act = old.node.contains(document.activeElement) ? document.activeElement.dataset.act : '';
+				old.node.replaceWith(node);
+				cardSizes?.unobserve(old.node);
+				if (act) {
+					[...node.querySelectorAll('[data-act]')].find(item => item.dataset.act === act)?.focus({ preventScroll: true });
+				}
+			}
+			cardSizes?.observe(node);
+			manage.cardNodes.set(card.id, { look, node });
+			return node;
+		});
+		const ids = new Set(board.map(card => card.id));
+		for (const [id, { node }] of manage.cardNodes) {
+			if (!ids.has(id)) {
+				cardSizes?.unobserve(node);
+				manage.cardNodes.delete(id);
+			}
+		}
+		if (nodes.length !== manage.cards.childNodes.length || nodes.some((node, index) => node !== manage.cards.childNodes[index])) {
+			manage.cards.replaceChildren(...nodes);
+		}
+		packCards();
+	}
+
+	/** 화면을 돌리거나 단추 글이 늘어 카드 높이가 바뀌면 다시 채운다. */
+	const cardSizes = window.ResizeObserver ? new ResizeObserver(() => packCards()) : null;
+
+	/** 넓은 화면에서 카드 높이가 제각각이라 생기는 빈 자리를 다음 카드가 채우게, 카드마다 차지할 줄 수를 높이로 정한다. */
+	function packCards() {
+		if (!manage) {
+			return;
+		}
+		const nodes = [...manage.cards.querySelectorAll('.board-card')];
+		manage.cards.classList.toggle('packed', isWide() && nodes.length > 0);
+		const heights = isWide() ? nodes.map(node => node.offsetHeight) : [];
+		nodes.forEach((node, index) => {
+			const rows = heights[index] ? 'span ' + (heights[index] + BOARD_GAP) : '';
+			if (node.style.gridRowEnd !== rows) {
+				node.style.gridRowEnd = rows;
+			}
+		});
+	}
+
+	/** 일감 하나: 진행률과 지금 하는 일이 먼저, 자잘한 정보와 단추는 뒤에. */
+	function boardCard(card, report) {
+		const key = card.issueKey;
+		const phase = card.questions ? 'waiting' : card.stalled ? 'stalled' : card.working ? 'busy' : '';
+		const node = el('article', 'board-card ' + phase + (card.status === 'review' ? ' review' : '') + (state.picked.has(card.id) ? ' selected' : ''));
+		const act = (name, item) => {
+			item.dataset.act = name;
+			return item;
+		};
+		const top = el('div', 'task-top');
+		if (canInstruct(card)) {
+			const pick = el('label', 'pick');
+			const check = act('pick', el('input'));
+			check.type = 'checkbox';
+			check.checked = state.picked.has(card.id);
+			check.setAttribute('aria-label', card.title + ' 담당을 지시 대상으로 고르기');
+			check.addEventListener('change', () => pickCard(card, check.checked));
+			pick.appendChild(check);
+			top.appendChild(pick);
+		}
+		if (key) {
+			top.appendChild(el('span', 'chip issue', key));
+		}
+		top.appendChild(el('span', 'pill task-status ' + card.status, boardStatusLabel(card.status)));
+		if (card.questions) {
+			top.appendChild(el('span', 'badge', '답 필요 ' + card.questions));
+		} else if (card.stalled) {
+			top.appendChild(el('span', 'badge stalled', '멈춤'));
+		}
+		top.appendChild(tip(el('span', 'task-time', ago(card.updatedAt)), '마지막 활동 ' + ago(card.updatedAt)));
+		node.appendChild(top);
+
+		const title = act('title', el('a', 'board-title'));
+		title.href = key ? '#/t/' + encodeURIComponent(key) : '#/s/' + card.mainId;
+		title.append(el('span', 'task-title', card.title), svgIcon('chevron'));
+		node.appendChild(title);
+		if (typeof card.progress === 'number') {
+			node.appendChild(progressBar(card.progress, card.progress === 100));
+		}
+
+		const rows = el('div', 'board-rows');
+		const open = boardView.open.has(card.id);
+		const many = card.sessions.length > BOARD_ROWS;
+		const shown = !many || open ? card.sessions
+			: card.sessions.filter((session, index) => index < BOARD_ROWS - 1 || session.questions || session.stalled);
+		shown.forEach(session => rows.appendChild(act('s:' + session.id, boardRow(card, session))));
+		if (!card.sessions.length) {
+			rows.appendChild(el('p', 'board-none', '지금 맡은 세션이 없습니다.'));
+		}
+		const hidden = card.sessions.filter(session => !shown.includes(session));
+		if (many && (open || hidden.length)) {
+			const working = hidden.filter(session => session.state === 'busy').length;
+			const more = act('more', button('board-more', '', () => {
+				if (open) boardView.open.delete(card.id);
+				else boardView.open.add(card.id);
+				drawBoard();
+			}));
+			more.append(svgIcon('caret'), el('span', null, open ? '접기' : '세션 ' + hidden.length + '개 더 보기' + (working ? ' · 작업 중 ' + working : '')));
+			more.setAttribute('aria-expanded', String(open));
+			rows.appendChild(more);
+		}
+		node.appendChild(rows);
+		if (card.queuedHelpers.length) {
+			const queue = el('div', 'board-queue');
+			queue.append(svgIcon('clock'), el('span', null, '자리 나기를 기다리는 도우미 ' + card.queuedHelpers.length + ' · ' + card.queuedHelpers.join(', ')));
+			node.appendChild(tip(queue, 'PC 자원이 나는 대로 시작합니다: ' + card.queuedHelpers.join(', ')));
+		}
+		if (report) {
+			node.appendChild(act('report', progressReportLink(report)));
+		}
+
+		const foot = el('div', 'board-foot');
+		const facts = el('div', 'task-foot');
+		if (card.workMs > 0) {
+			facts.appendChild(iconChip('tchip', 'clock', span(card.workMs), '일한 시간 ' + span(card.workMs)));
+		}
+		if (card.changes) {
+			facts.appendChild(iconChip('tchip', 'commit', String(card.changes), '올린 변경 ' + card.changes + '개'));
+		}
+		if (card.folder) {
+			facts.appendChild(iconChip('tchip board-folder', 'folder', card.folder, '작업 폴더 ' + card.folder));
+		}
+		const actions = el('div', 'board-actions');
+		if (card.status === 'review') {
+			actions.appendChild(act('approve', approveTaskButton(key, card.title, 'task-approve')));
+		} else {
+			if (key || card.mainId) {
+				actions.appendChild(act('ask', reportAskButton(key || card.mainId, key || card.title)));
+			}
+			if (key) {
+				actions.appendChild(act('hurry', hurryTaskButton(card)));
+			} else if (card.working) {
+				actions.appendChild(act('hurry', hurrySessionButton(card.mainId, card.title)));
+			}
+		}
+		if (card.mainId) {
+			actions.appendChild(act('chat', iconButton('message', '담당 대화 열기', () => { location.hash = '#/s/' + card.mainId; })));
+		}
+		foot.append(facts, actions);
+		node.appendChild(foot);
+		return node;
+	}
+
+	/** 카드 안의 세션 한 줄: 누가, 무엇을, 얼마나. 누르면 그 대화가 열린다. */
+	function boardRow(card, session) {
+		const phase = session.questions ? 'waiting' : session.stalled ? 'stalled' : session.state === 'busy' ? 'busy' : session.state === 'error' ? 'error' : session.state === 'awake' ? 'ready' : 'idle';
+		const row = el('a', 'board-row ' + session.role + ' ' + phase);
+		row.href = '#/s/' + session.id;
+		row.style.setProperty('--depth', String(Math.min(session.depth, 3)));
+		const top = el('div', 'board-row-top');
 		appendAgentLogo(top, session);
-		if (isHelperSession(session)) {
-			top.appendChild(el('span', 'chip', '도우미'));
-		}
-		if (session.issueKey) {
-			top.appendChild(el('span', 'chip', session.issueKey));
-		}
-		if (session.reviewer) {
-			// 사용자가 리뷰어로 지정한 세션 (PC 카드의 리뷰어 표시와 같다). 길게 누르면 역할과 리뷰 받을 작업이 보인다.
-			const mark = el('span', 'chip reviewer');
-			mark.appendChild(svgIcon('shield'));
-			mark.appendChild(el('span', null, '리뷰어'));
-			top.appendChild(tip(mark, '리뷰어 · ' + session.reviewer.role + ' · 리뷰 받을 작업: ' + session.reviewer.scope));
-		} else if (session.keepAwake) {
-			const pin = el('span', 'chip awake');
-			pin.appendChild(svgIcon('sun'));
-			pin.appendChild(el('span', null, '늘 깨어 있음'));
-			pin.title = '유휴(쉬는 상태)로 넘어가지 않고, 오래 쉬어도 정리하지 않습니다.';
-			top.appendChild(pin);
+		top.appendChild(el('span', 'chip board-role', BOARD_ROLES[session.role] || session.role));
+		// 담당은 일감과 이름이 같다. 다를 때만 적는다.
+		if (session.name !== card.title) {
+			top.appendChild(el('span', 'board-row-name', session.name));
 		}
 		const pill = el('span', 'pill ' + phase);
 		if (phase === 'busy' && session.turnStartedAt) {
-			pill.appendChild(document.createTextNode('작업 중 · '));
-			pill.appendChild(since(session.turnStartedAt));
-		} else if (phase === 'waiting') {
-			pill.textContent = '답 필요 ' + session.pendingQuestions;
+			pill.append('작업 중 · ', since(session.turnStartedAt, true));
 		} else {
-			pill.textContent = PHASE_LABEL[phase];
+			pill.textContent = phase === 'waiting' ? '답 필요 ' + session.questions
+				: phase === 'stalled' ? '멈춤'
+				: phase === 'busy' || phase === 'error' ? PHASE_LABEL[phase] : PHASE_LABEL[phase] + ' · ' + ago(session.lastActivityAt);
 		}
 		top.appendChild(pill);
-		main.appendChild(top);
-		// 끝나지 않은 일감을 든 채 멈춘 세션: 이름이 잘리지 않게 이름 줄 아래에 따로 적는다.
-		if (session.limitResumeAt) {
-			main.appendChild(el('div', 'agent-stall', '사용 한도로 멈춤 · ' + clockText(session.limitResumeAt) + '쯤 알아서 이어 함'));
-		} else if (session.stalled) {
-			main.appendChild(el('div', 'agent-stall', '일감을 끝내지 못하고 멈춤 · 위의 깨우기로 이어 하게 합니다'));
+		row.appendChild(top);
+		if (session.stalled && session.limitResumeAt) {
+			row.appendChild(el('div', 'board-row-stall', '사용 한도 · ' + (session.limitResumeAt > Date.now() ? resumeClock(session.limitResumeAt) + '쯤 다시 함' : '곧 다시 함')));
 		}
-		if (session.baseName) {
-			main.appendChild(el('div', 'agent-base', '처음 이름 ' + session.baseName));
-		}
-		// 도우미 관계: 일을 맡긴 세션, 받은 도우미
-		if (session.helperOf) {
-			main.appendChild(el('div', 'agent-relation', session.helperOfName ? session.helperOfName + '에게서 받은 일' : '맡긴 세션은 정리됨'));
-		}
-		const helpers = sessionsInOrder().filter(candidate => candidate.helperOf === session.id);
-		if (helpers.length) {
-			const working = helpers.filter(helper => helper.state === 'busy').length;
-			main.appendChild(el('div', 'agent-relation', '도우미 ' + helpers.length + '개' + (working ? ' · ' + working + '개 작업 중' : '') + ': ' + helpers.map(helper => helper.name).join(', ')));
-		}
-
-		if (work.source === 'none') {
-			main.appendChild(el('div', 'agent-title muted', '맡은 일 없음 · 지시를 기다립니다'));
-		} else {
-			main.appendChild(el('div', 'agent-label', work.source === 'reported' ? (phase === 'busy' ? '지금 하는 일' : '맡은 일') : '받은 지시'));
-			main.appendChild(el('div', 'agent-title', work.title));
-		}
-		if (work.steps && work.steps.length) {
-			const progress = el('div', 'progress');
-			const track = el('div', 'progress-track');
-			const fill = el('span', 'progress-fill');
-			fill.style.width = Math.round(work.done / work.steps.length * 100) + '%';
-			track.appendChild(fill);
-			progress.appendChild(track);
-			const next = work.steps.find(step => step.status === 'active') || work.steps.find(step => step.status === 'pending');
-			progress.appendChild(el('div', 'progress-label', work.done + '/' + work.steps.length + ' 단계' + (next && next.text !== work.title ? ' · 지금: ' + next.text : '')));
-			main.appendChild(progress);
-		}
-		if (phase === 'busy' && work.note) {
-			main.appendChild(el('div', 'agent-note', work.note));
-		}
-		if (phase !== 'busy' && work.report) {
-			const report = el('div', 'agent-report' + (work.reportOk === false ? ' failed' : ''));
-			report.appendChild(el('span', 'agent-report-label', (work.reportOk === false ? '실패 보고 · ' : '최근 보고 · ') + ago(work.reportAt)));
-			report.appendChild(el('span', 'agent-report-text', work.report));
-			main.appendChild(report);
-		}
-		if (session.state === 'error' && session.errorMessage) {
-			main.appendChild(el('div', 'agent-error', session.errorMessage));
-		}
-		card.appendChild(main);
-		if (phase !== 'busy' && work.report && work.reportId) {
-			const report = ((state.snapshot && state.snapshot.reports) || []).find(candidate => candidate.id === work.reportId) || saved.reports.get(work.reportId);
-			const row = el('div', 'agent-files');
-			if (report && report.files && report.files.length) {
-				row.appendChild(fileStrip(report, 4));
+		const doing = session.doing === card.title ? '' : session.doing;
+		if (doing || session.steps) {
+			const bottom = el('div', 'board-row-bottom');
+			bottom.appendChild(el('span', 'board-row-doing', doing));
+			if (session.steps) {
+				bottom.appendChild(el('span', 'board-row-steps', session.stepsDone + '/' + session.steps + ' 단계'));
 			}
-			const open = el('a', 'report-open', '보고 보기 ›');
-			open.href = '#/r/' + work.reportId;
-			row.appendChild(open);
-			card.appendChild(row);
+			row.appendChild(bottom);
 		}
-		const actions = el('div', 'agent-actions');
-		if (session.state === 'busy') {
-			actions.appendChild(iconButton('hurry', '서두르기 · 나눌 수 있는 일은 도우미 세션이 받습니다', async () => {
-				try {
-					await api('/api/hurry', { sessionId: session.id });
-					toast(session.name + '에 서두르라고 알렸습니다. 나눌 일은 도우미 세션이 받습니다.');
-				} catch (error) {
-					toast(error.message || '알리지 못했습니다.');
-				}
-			}, 'chip-icon'));
+		return row;
+	}
+
+	// -- 보고 요청 --
+
+	/** 보고를 요청하고 기다리는 일감: 일감 키(준비 중이면 세션 ID) → { sessionId, known: 요청할 때 이미 있던 진행 보고, until }. */
+	const reportAsks = new Map();
+	/** 이만큼 지나도 보고가 없으면 다시 요청할 수 있게 한다. */
+	const REPORT_ASK_MS = 10 * 60000;
+	/** 카드와 일감 상세에 보이는 진행 보고는 이 시간 안의 것만. 더 지나면 지금 상황과 다르다. */
+	const PROGRESS_FRESH_MS = 60 * 60000;
+
+	function progressReports() {
+		return ((state.snapshot && state.snapshot.reports) || []).filter(report => report.kind === 'progress');
+	}
+
+	/** 그 일감(준비 중 카드면 담당 세션)의 가장 새 진행 보고. */
+	function progressReport({ issueKey, mainId }) {
+		return progressReports().find(report => (issueKey ? report.issueKey === issueKey : !report.issueKey && report.sessionId === mainId) && Date.now() - report.ts < PROGRESS_FRESH_MS);
+	}
+
+	function progressReportLink(report) {
+		const link = el('a', 'board-report');
+		link.href = '#/r/' + report.id;
+		const text = el('span', 'board-report-text');
+		text.append(el('strong', null, '진행 보고 · ' + ago(report.ts)), ' ' + plainLinks(report.text));
+		link.append(svgIcon('report'), text);
+		return link;
+	}
+
+	/** 보고 요청 단추. 요청한 뒤에는 보고가 올 때까지 '요청됨'으로 남는다. */
+	function reportAskButton(id, name, className) {
+		const node = iconButton('report', '', event => {
+			event.stopPropagation();
+			askReport(id, name);
+		}, 'report-ask' + (className ? ' ' + className : ''));
+		node.dataset.ask = id;
+		drawReportAsk(node);
+		return node;
+	}
+
+	function drawReportAsk(node) {
+		const ask = reportAsks.get(node.dataset.ask);
+		const asked = !!ask && ask.until > Date.now();
+		if (node.classList.contains('on') === asked && node.dataset.tip) {
+			return;
 		}
-		if (session.reviewing && session.issueKey) {
-			actions.appendChild(approveTaskButton(session.issueKey, '', 'chip-icon task-approve'));
+		node.classList.toggle('on', asked);
+		node.setAttribute('aria-disabled', String(asked));
+		tip(node, asked ? '보고 요청됨 · 보고가 오면 여기와 최근 보고에 나옵니다' : '보고 요청 · 하던 일은 그대로 두고 지금까지의 진행 상황을 알립니다');
+		node.querySelector('.report-ask-text')?.remove();
+		if (asked) {
+			node.appendChild(el('span', 'report-ask-text', '요청됨'));
 		}
-		actions.appendChild(awakeToggle(session, 'chip-icon'));
-		card.appendChild(actions);
-		return card;
+	}
+
+	function drawReportAsks() {
+		document.querySelectorAll('[data-ask]').forEach(drawReportAsk);
+	}
+
+	/** 지금까지의 진행 상황 보고를 요청한다. 보고는 만들어지는 대로 보고 흐름에 온다. quiet 면 알림은 부른 쪽이 낸다. */
+	async function askReport(id, name, quiet) {
+		const waiting = reportAsks.get(id);
+		if (waiting && waiting.until > Date.now()) {
+			if (!quiet) toast('이미 요청했습니다. 보고가 오면 알립니다.');
+			return true;
+		}
+		const ask = { sessionId: '', known: new Set(progressReports().map(report => report.id)), until: Date.now() + REPORT_ASK_MS };
+		reportAsks.set(id, ask);
+		drawReportAsks();
+		try {
+			const result = await api('/api/request-report', { id });
+			ask.sessionId = result.sessionId || '';
+			if (!quiet) toast(name + ' 진행 상황 보고를 요청했습니다.');
+			settleReportAsks();
+			return true;
+		} catch (error) {
+			reportAsks.delete(id);
+			drawReportAsks();
+			if (!quiet) toast(requestError(error, '보고를 요청하지 못했습니다.'));
+			return false;
+		}
+	}
+
+	/** 기다리던 진행 보고가 왔으면 알리고 단추를 되돌린다. */
+	function settleReportAsks() {
+		for (const [id, ask] of [...reportAsks]) { // 준비 중이던 세션에 일감이 생겼으면 그 일감의 요청으로 잇는다
+			const key = (sessionOf(id) || {}).issueKey;
+			if (key) {
+				reportAsks.delete(id);
+				reportAsks.set(key, { ...ask, sessionId: id });
+			}
+		}
+		for (const [id, ask] of reportAsks) {
+			const report = progressReports().find(item => !ask.known.has(item.id) && (item.issueKey === id || item.sessionId === id || (ask.sessionId && item.sessionId === ask.sessionId && !item.issueKey)));
+			if (report) {
+				toast((report.issueKey || report.sessionName || '일감') + ' 진행 보고가 왔습니다.');
+			}
+			if (report || ask.until <= Date.now()) {
+				reportAsks.delete(id);
+			}
+		}
+		drawReportAsks();
+	}
+
+	/** 아직 일감이 생기지 않은 세션을 서두르게 한다. */
+	function hurrySessionButton(sessionId, name) {
+		const node = iconButton('hurry', '빨리 진행 · 나눌 수 있는 일은 도우미 세션이 받습니다', async () => {
+			if (node.disabled) {
+				return;
+			}
+			node.disabled = true;
+			try {
+				await api('/api/hurry', { sessionId });
+				toast(name + ' 빨리 진행을 요청했습니다.');
+			} catch (error) {
+				toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '보내지 못했습니다.'));
+			}
+			node.disabled = false;
+		});
+		return node;
+	}
+
+	/** 테스트 데이터 정리: 담당 세션을 만들고 그 대화를 연다. 남길 것과 지울 것은 담당이 질문으로 물어본다. */
+	async function startCleanup(trigger) {
+		if (state.snapshot && !boardCards()) {
+			toast(OLD_PC);
+			return;
+		}
+		if (!await ask('테스트 데이터 정리', '담당 에이전트가 앙상블 세션들이 만든 시험 자료와 부산물을 조사합니다. 남길 것과 지울 것을 먼저 물어보고, 승인한 것만 지웁니다.', '정리 시작')) {
+			return;
+		}
+		trigger.disabled = true;
+		try {
+			const result = await api('/api/cleanup/start');
+			toast(result.existing ? '이미 정리하고 있어 그 대화를 엽니다.' : '정리를 맡겼습니다. 조사가 끝나면 무엇을 지울지 물어봅니다.');
+			location.hash = '#/s/' + result.sessionId;
+			loadSnapshot().catch(() => undefined);
+		} catch (error) {
+			toast(requestError(error, '정리를 시작하지 못했습니다.'));
+		} finally {
+			trigger.disabled = false;
+		}
 	}
 
 	/**
-	 * 늘 깨어 있기 토글 (해 = 늘 깨어 있음, 달+zzz = 오래 쉬면 유휴로 넘어감). 관리 카드와 대화 머리줄에 늘 보인다 (PC 와 같다).
+	 * 늘 깨어 있기 토글 (해 = 늘 깨어 있음, 달+zzz = 오래 쉬면 유휴로 넘어감). 대화 머리줄에 늘 보인다.
 	 * 리뷰어로 지정한 세션은 늘 깨어 있어 바꿀 수 없다.
 	 */
 	function awakeToggle(session, className) {
@@ -4756,63 +5589,12 @@
 		return node;
 	}
 
-	function drawAgents() {
-		const sessions = state.snapshot.sessions;
-		const shown = sessions.filter(session => state.filter === 'all' || phaseOf(session) === state.filter);
-		manage.agentTitle.textContent = '에이전트 ' + (state.filter === 'all' ? sessions.length : shown.length + ' / ' + sessions.length);
-		const pickable = shown.filter(canAssign);
-		const allPicked = pickable.length && pickable.every(session => state.selected.has(session.id));
-		manage.pickAll.textContent = allPicked ? '고른 것 풀기' : '모두 고르기';
-		manage.pickAll.hidden = !shown.length;
-		manage.agents.textContent = '';
-		if (!shown.length) {
-			manage.agents.appendChild(el('p', 'section-empty', sessions.length ? '이 상태인 에이전트가 없습니다.' : '아직 에이전트가 없습니다. 오른쪽 위 ＋ 로 만드세요.'));
-			return;
-		}
-		for (const section of boardSections(shown, state.snapshot.groups, boardView.sort, boardView.grouping)) {
-			if (section.name) manage.agents.appendChild(el('h4', 'agents-group', section.name + ' · ' + section.items.length));
-			for (const session of section.items) manage.agents.appendChild(agentCard(session));
-		}
-	}
-
-	function drawExternal() {
-		const list = state.snapshot.external || [];
-		manage.externalSection.hidden = !list.length;
-		manage.external.textContent = '';
-		for (const session of list) {
-			const phase = session.state === 'busy' ? 'busy' : session.state === 'idle' ? 'idle' : 'ready';
-			const card = el('div', 'agent external ' + phase + (state.selected.has(session.id) ? ' selected' : ''));
-			const pick = el('label', 'pick');
-			const check = el('input');
-			check.type = 'checkbox';
-			check.checked = state.selected.has(session.id);
-			check.setAttribute('aria-label', session.name + '을(를) 지시 대상으로 고르기');
-			check.addEventListener('change', () => toggleSelected(session.id, check.checked));
-			pick.appendChild(check);
-			card.appendChild(pick);
-			const main = el('div', 'agent-main');
-			const top = el('div', 'agent-top');
-			top.appendChild(el('span', 'dot ' + PHASE_DOT[phase]));
-			top.appendChild(el('span', 'agent-name', session.name));
-			appendAgentLogo(top, session);
-			top.appendChild(el('span', 'pill ' + phase, PHASE_LABEL[phase]));
-			main.appendChild(top);
-			main.appendChild(el('div', 'agent-title' + (session.work ? '' : ' muted'), session.work ? session.work.task : '지금 하는 일을 알리지 않았습니다.'));
-			card.appendChild(main);
-			manage.external.appendChild(card);
-		}
-	}
-
 	function reportItem(report) {
 		const item = el('div', 'report ' + report.kind);
 		item.dataset.reportId = report.id;
 		const top = el('div', 'report-top');
 		top.appendChild(el('span', 'report-mark', REPORT_MARK[report.kind] || '·'));
-		if (report.kind === 'instruction') {
-			top.appendChild(el('span', 'report-who', report.route ? '관리 → ' + ((report.targets && report.targets[0]) || '세션') : '관리 → ' + ((report.targets && report.targets.length) || 0) + '개 세션'));
-		} else if (report.kind === 'system' && !report.sessionId) {
-			top.appendChild(el('span', 'report-who', '앙상블'));
-		} else if (report.sessionId && sessionOf(report.sessionId)) {
+		if (report.sessionId && sessionOf(report.sessionId)) {
 			const who = el('a', 'report-who', report.sessionName || '세션');
 			who.href = '#/s/' + report.sessionId;
 			top.appendChild(who);
@@ -4821,38 +5603,41 @@
 		}
 		top.appendChild(el('span', 'report-time', ago(report.ts)));
 		item.appendChild(top);
+		const tags = el('div', 'report-tags');
+		tags.appendChild(el('span', 'report-kind', REPORT_KIND_LABEL[report.kind] || '보고'));
+		if (report.issueKey) {
+			tags.appendChild(reportTaskLink(report));
+		}
+		item.appendChild(tags);
 		const text = el('div', 'report-text', report.text);
 		item.appendChild(text);
 		if (report.text.length > 140 || report.text.indexOf('\n') >= 0) {
 			foldReport(item, top, text);
 		}
+		item.append(...[reportPreviews(report), fileStrip(report, 5)].filter(Boolean));
+		const foot = el('div', 'report-foot');
+		const meta = [];
+		if (report.durationMs !== undefined) {
+			meta.push('걸린 시간 ' + span(report.durationMs));
+		}
 		if (report.files && report.files.length) {
-			item.appendChild(fileStrip(report, 5));
+			meta.push(describeFiles(report.files));
 		}
-		if (report.kind === 'instruction' && report.route) {
-			item.appendChild(el('div', 'report-meta', '알아서 맡김: ' + (ROUTE_LABEL[report.route] || report.route) + (report.reason && report.route !== 'chosen' ? ' · ' + report.reason : '')));
-		} else if (report.kind === 'instruction' && report.targets && report.targets.length) {
-			item.appendChild(el('div', 'report-meta', '받은 세션: ' + report.targets.join(', ')));
-		} else if (report.kind === 'system') {
-			// 앙상블이 알아서 한 일은 펼쳐 볼 것이 없다.
-		} else {
-			const foot = el('div', 'report-foot');
-			const meta = [];
-			if (report.durationMs !== undefined && report.kind !== 'question') {
-				meta.push('걸린 시간 ' + duration(report.durationMs));
-			}
-			if (report.files && report.files.length) {
-				meta.push(describeFiles(report.files));
-			}
-			foot.appendChild(el('span', 'report-meta', meta.join(' · ')));
-			const open = el('a', 'report-open', '자세히 ›');
-			open.href = '#/r/' + report.id;
-			open.setAttribute('aria-label', '보고 전문과 파일 보기');
-			foot.appendChild(open);
-			item.appendChild(foot);
-			if (report.kind === 'done') item.appendChild(reportFeedbackButton(report));
-		}
+		foot.appendChild(el('span', 'report-meta', meta.join(' · ')));
+		const open = el('a', 'report-open', '자세히 ›');
+		open.href = '#/r/' + report.id;
+		open.setAttribute('aria-label', '보고 전문과 파일 보기');
+		foot.appendChild(open);
+		item.appendChild(foot);
+		if (report.kind === 'done') item.appendChild(reportFeedbackButton(report));
 		return item;
+	}
+
+	/** 보고할 때 맡고 있던 일감. 누르면 일감 상세가 열린다. */
+	function reportTaskLink(report) {
+		const link = el('a', 'chip issue report-task', report.issueKey);
+		link.href = '#/t/' + encodeURIComponent(report.issueKey);
+		return tip(link, report.issueKey + ' 일감 상세 보기');
 	}
 
 	/**
@@ -4930,41 +5715,44 @@
 		draw();
 	}
 
+	/** 완료·멈춤 보고와 요청해 받은 보고만. 질문은 위의 '확인할 것'에 있다. */
 	function drawRecentReports() {
-		const reports = (state.snapshot.reports || []).filter(report => report.kind !== 'instruction').slice(0, RECENT_REPORTS);
-		manage.reports.textContent = '';
-		if (!reports.length) {
-			manage.reports.appendChild(el('p', 'section-empty', '아직 보고가 없습니다. 에이전트가 작업을 마치면 여기에 쌓입니다.'));
+		const reports = (state.snapshot.reports || []).filter(isShownReport).slice(0, RECENT_REPORTS);
+		const look = JSON.stringify([reports, reports.map(report => !!sessionOf(report.sessionId)), Math.floor(Date.now() / 60000)]);
+		if (manage.reports.dataset.look === look) {
 			return;
 		}
-		reports.forEach(report => manage.reports.appendChild(reportItem(report)));
+		manage.reports.dataset.look = look;
+		manage.reports.replaceChildren(...(reports.length ? reports.map(reportItem)
+			: [el('p', 'section-empty', '아직 보고가 없습니다. 일을 마치거나 보고를 요청하면 여기에 쌓입니다.')]));
 	}
 
-	function toggleSelected(id, on) {
-		if (on) {
-			state.selected.add(id);
+	/** 대상을 고른 일감으로 바꾼다. 다른 대상을 쓰다가 바꾸는 것이면, 화면에 보이지 않는 전에 고른 세션은 비운다. */
+	function targetPicked() {
+		if (state.target !== 'selected') {
+			state.selected.clear();
 			state.target = 'selected';
+		}
+	}
+
+	function pickCard(card, on) {
+		if (on) {
+			targetPicked();
+			state.picked.set(card.id, cardName(card));
 		} else {
-			state.selected.delete(id);
-			if (!state.selected.size && state.target === 'selected') {
-				state.target = 'auto';
-			}
+			state.picked.delete(card.id);
+			settleTarget(true);
 		}
 		updateManage();
 	}
 
+	/** 보이는 일감을 모두 고르거나 푼다. */
 	function toggleAll() {
-		// 리뷰어는 일괄 지시에 고를 수 없다
-		const shown = sessionsInOrder().filter(session => canAssign(session) && (state.filter === 'all' || phaseOf(session) === state.filter));
-		const all = shown.every(session => state.selected.has(session.id));
-		shown.forEach(session => {
-			if (all) {
-				state.selected.delete(session.id);
-			} else {
-				state.selected.add(session.id);
-			}
-		});
-		state.target = state.selected.size ? 'selected' : 'auto';
+		const shown = shownCards().filter(canInstruct);
+		const all = shown.every(card => state.picked.has(card.id));
+		shown.forEach(card => all ? state.picked.delete(card.id) : state.picked.set(card.id, cardName(card)));
+		if (!all) targetPicked();
+		settleTarget(true);
 		updateManage();
 	}
 
@@ -5145,7 +5933,7 @@
 				option.appendChild(radio);
 				const text = el('div');
 				text.appendChild(el('div', 'kind-name', session.name));
-				text.appendChild(el('div', 'kind-reason', [KIND_LABEL[session.kind], PHASE_LABEL[phaseOf(session)]].filter(Boolean).join(' ? ') + (session.work && session.work.title ? ' · ' + session.work.title : '')));
+				text.appendChild(el('div', 'kind-reason', [KIND_LABEL[session.kind], PHASE_LABEL[phaseOf(session)]].filter(Boolean).join(' · ') + (session.work && session.work.title ? ' · ' + session.work.title : '')));
 				option.appendChild(text);
 				list.appendChild(option);
 			}
@@ -5217,12 +6005,13 @@
 			const list = el('div', 'kinds');
 			for (const mode of modes) {
 				const count = targetsOf(mode).length;
-				const option = el('label', 'kind' + (mode === 'selected' && !state.selected.size ? ' unavailable' : ''));
+				const none = mode === 'selected' && !count;
+				const option = el('label', 'kind' + (none ? ' unavailable' : ''));
 				const radio = el('input');
 				radio.type = 'radio';
 				radio.name = 'target';
 				radio.checked = state.target === mode;
-				radio.disabled = mode === 'selected' && !state.selected.size;
+				radio.disabled = none;
 				radio.addEventListener('change', () => {
 					state.target = mode;
 					updateTarget();
@@ -5237,23 +6026,41 @@
 				if (mode === 'auto') {
 					text.appendChild(el('div', 'kind-reason', '그 일을 하던 세션 → 남는 세션 → 새 세션 순서로 한 세션이 받습니다.'));
 				}
-				if (mode === 'selected' && !state.selected.size) {
-					text.appendChild(el('div', 'kind-reason', '카드 왼쪽의 칸을 눌러 세션을 고르세요.'));
+				if (none) {
+					text.appendChild(el('div', 'kind-reason', '일감 카드 왼쪽 위의 칸을 누르면 그 일감의 담당에게 지시합니다.'));
 				}
 				option.appendChild(text);
 				list.appendChild(option);
 			}
 			body.appendChild(list);
 			body.appendChild(el('h4', 'sheet-sub', '빠른 지시'));
-			body.appendChild(button('secondary wide', '진행 상황 보고 요청', () => {
-				close();
-				sendInstruction(REPORT_REQUEST, false);
-			}));
+			if (boardCards()) {
+				body.appendChild(button('secondary wide', '진행 상황 보고 요청', () => {
+					close();
+					askTargetReports();
+				}));
+			}
 			body.appendChild(button('stop wide', '대상 가운데 작업 중인 세션 모두 중단', () => {
 				close();
 				interruptTargets();
 			}));
 		});
+	}
+
+	/** 대상이 맡은 일감마다 진행 상황 보고를 요청한다. 알아서 맡기기면 진행 중인 일감 모두. 하던 일은 끊지 않는다. */
+	async function askTargetReports() {
+		const ids = state.target === 'selected' ? state.selected : new Set(targetsOf(state.target === 'auto' ? 'all' : state.target).map(target => target.id));
+		const cards = (boardCards() || []).filter(card => card.status !== 'review' && (ids.has(card.mainId) || state.target === 'selected' && state.picked.has(card.id)));
+		if (!cards.length) {
+			toast('보고를 요청할 진행 중인 일감이 없습니다.');
+			return;
+		}
+		if (cards.length > 1 && !await ask('일감 ' + cards.length + '개에 보고를 요청할까요?', cards.map(cardName).join('\n'), '보고 요청')) {
+			return;
+		}
+		const sent = await Promise.all(cards.map(card => askReport(card.issueKey || card.mainId, card.issueKey || card.title, true)));
+		const failed = sent.filter(ok => !ok).length;
+		toast('일감 ' + (sent.length - failed) + '개에 보고를 요청했습니다.' + (failed ? ' ' + failed + '개는 요청하지 못했습니다.' : ''));
 	}
 
 	/** 알아서 맡긴다. 하던 세션이나 남는 세션이 받고, 없으면 새 세션을 만든다. 새 세션은 고른 모델·생각 깊이·권한으로 만든다. */
@@ -5292,41 +6099,111 @@
 		}
 	}
 
+	/** 담당이 지금 그 일감을 들고 있지 않으면 글머리에 일감 키를 붙인다. 붙이지 않으면 새 일감이 된다 (PC 의 addressed). */
+	function addressed(card, text) {
+		const main = sessionOf(card.mainId);
+		return !card.issueKey || main && main.issueKey === card.issueKey ? text : '[' + card.issueKey + '] ' + text;
+	}
+
+	/** 지시를 받을 곳들. 일감을 골랐으면 일감마다 하나라서, 한 담당이 고른 일감 여럿을 맡고 있으면 일감마다 따로 받는다. */
+	function receiversOf(mode) {
+		const cards = mode === 'selected' ? pickedCards() : [];
+		const sessions = targetsOf(mode).filter(target => mode !== 'selected' || state.selected.has(target.id));
+		return cards.map(card => ({ id: card.mainId, name: cardName(card), card })).concat(sessions.map(({ id, name }) => ({ id, name })));
+	}
+
+	/** 글이 같은 곳끼리 묶는다: { text, to: 받을 곳들 }. */
+	function instructionsOf(receivers, text) {
+		const byText = new Map();
+		for (const to of receivers) {
+			const body = to.card ? addressed(to.card, text) : text;
+			byText.set(body, (byText.get(body) || []).concat(to));
+		}
+		return [...byText].map(([body, to]) => ({ text: body, to }));
+	}
+
+	/** 묶음을 차례로 보내고 받은 곳(received)과 못 받은 곳(failed, 까닭은 error, 묶음째 가지 못했으면 lost)을 돌려준다. 연결이 끊기면 남은 묶음은 보내지 않는다. */
+	async function broadcastAll(instructions, attachments) {
+		const received = [];
+		const failed = [];
+		let offline = false;
+		for (const { text, to } of instructions) {
+			let errors = new Map();
+			let error = 'PC에 닿지 않음';
+			if (!offline) {
+				try {
+					const result = await api('/api/broadcast', { sessionIds: [...new Set(to.map(item => item.id))], text, attachments }, uploadTimeout(attachments));
+					errors = new Map((result.failed || []).map(item => [item.id, item.error || '받지 못함']));
+					error = '';
+				} catch (reason) {
+					offline = reason instanceof NetworkError;
+					error = offline ? error : reason.message || '보내지 못함';
+				}
+			}
+			for (const item of to) {
+				const why = error || errors.get(item.id);
+				if (why) failed.push({ ...item, error: why, lost: !!error });
+				else received.push(item);
+			}
+		}
+		return { received, failed };
+	}
+
 	async function sendInstruction(raw, fromInput) {
 		const text = String(raw || '').trim();
-		if (text && !state.sending && state.target === 'auto' && text !== REPORT_REQUEST) {
+		if (text && !state.sending && state.target === 'auto') {
 			return dispatchInstruction(text, fromInput);
 		}
-		const list = targetsOf(state.target === 'auto' ? 'all' : state.target);
 		if (!text || state.sending) {
 			return;
 		}
-		if (!list.length) {
-			toast('지시를 받을 에이전트가 없습니다. 대상을 고르세요.');
-			return;
-		}
-		if (list.length > 1) {
-			const asleep = list.filter(target => target.asleep).length;
-			const detail = '받는 세션: ' + list.map(target => target.name).join(', ') + (asleep ? '\n쉬는 세션 ' + asleep + '개는 깨어나 작업을 시작합니다.' : '') + '\n작업 중인 세션은 지금 차례를 마친 뒤 이어서 받습니다.';
-			if (!await ask(list.length + '개 세션에 지시를 보낼까요?', detail, '보내기')) {
+		const mode = state.target;
+		let receivers = receiversOf(mode);
+		if (receivers.length > 1) {
+			const cardsOnly = receivers.every(to => to.card);
+			const asleep = targetsOf(mode).filter(target => target.asleep).length;
+			const detail = (cardsOnly ? '받는 일감: ' : '받는 세션: ') + receivers.map(to => to.name).join(', ') + (asleep ? '\n쉬는 세션 ' + asleep + '개는 깨어나 작업을 시작합니다.' : '') + '\n작업 중인 세션은 지금 차례를 마친 뒤 이어서 받습니다.';
+			if (!await ask(cardsOnly ? '일감 ' + receivers.length + '개의 담당에게 지시를 보낼까요?' : receivers.length + '개 세션에 지시를 보낼까요?', detail, '보내기')) {
 				return;
 			}
+			// 묻는 사이에 받을 수 없게 된 곳은 빼고, 새로 생긴 곳에는 보내지 않는다.
+			const place = to => to.card ? to.card.id : to.id;
+			const agreed = new Set(receivers.map(place));
+			receivers = receiversOf(mode).filter(to => agreed.has(place(to)));
+		}
+		if (!receivers.length) {
+			toast('지시를 받을 에이전트가 없습니다. 대상을 고르세요.');
+			return;
 		}
 		state.sending = true;
 		updateTarget();
 		try {
 			const attachments = fromInput ? attachmentPayload(state.commandAttachments) : [];
-			const result = await api('/api/broadcast', { sessionIds: list.map(target => target.id), text, attachments }, uploadTimeout(attachments));
-			if (fromInput && manage) {
-				clearCommand();
+			const { received, failed } = await broadcastAll(instructionsOf(receivers, text), attachments);
+			const count = received.length && (received.every(to => to.card) ? '일감 ' + received.length + '개의 담당에게' : new Set(received.map(to => to.id)).size + '개 세션에') + ' 지시를 보냈습니다.';
+			const lost = failed.filter(to => to.lost);
+			const why = failed.map(to => to.name + ' (' + to.error + ')').join(', ');
+			if (received.length && !lost.length) {
+				// PC 가 받지 않겠다고 한 곳은 다시 보내도 같다. 까닭만 알린다.
+				if (fromInput && manage) {
+					clearCommand();
+				}
+				toast(count + (failed.length ? ' ' + failed.length + '곳은 받지 못했습니다: ' + why : ''));
+			} else {
+				// 글과 첨부는 남긴다. 받은 곳이 있으면 가지 못한 곳만 고른 채로 두어, 다시 보내도 두 번 받는 곳이 없게 한다.
+				if (received.length) {
+					state.picked = new Map(lost.filter(to => to.card).map(to => [to.card.id, to.name]));
+					state.selected = new Set(lost.filter(to => !to.card).map(to => to.id));
+					state.target = 'selected';
+				}
+				toast((count ? count + ' ' : '') + failed.length + '곳은 보내지 못해 쓴 글을 남겼습니다: ' + why);
 			}
-			toast(result.sent + '개 세션에 지시를 보냈습니다.' + (result.failed && result.failed.length ? ' ' + result.failed.length + '개는 보내지 못했습니다: ' + result.failed.map(failure => failure.name).join(', ') : ''));
 			loadSnapshot().catch(() => undefined);
 		} catch (error) {
-			toast(error instanceof NetworkError ? 'PC에 닿지 않아 보내지 못했습니다.' : (error.message || '지시를 보내지 못했습니다.'));
+			toast(error.message || '지시를 보내지 못했습니다.');
 		} finally {
 			state.sending = false;
-			updateTarget();
+			updateManage();
 		}
 	}
 
@@ -5365,13 +6242,15 @@
 	const FILE_DB = 'ensemble-files';
 	/** 이 크기 이하의 이미지는 보일 때 알아서 받는다. */
 	const AUTO_IMAGE_BYTES = 8 * 1024 * 1024;
+	/** 이 크기 이하의 영상은 목록에서 첫 장면을 보인다. */
+	const AUTO_VIDEO_BYTES = 8 * 1024 * 1024;
 	/** 이 크기 이하의 글 문서(md·txt·html)는 열 때 알아서 받는다. */
 	const AUTO_TEXT_BYTES = 2 * 1024 * 1024;
 	/** 휴대폰에 남겨 두는 보고 전문 수. */
 	const KEEP_REPORTS = 200;
 	// file: 미리 볼 수 없는 그 밖의 파일(APK·ZIP 등). 받기·다운로드·다른 앱으로 열기만 한다.
-	const FILE_KIND_LABEL = { image: '이미지', video: '영상', audio: '소리', document: '문서', file: '파일' };
-	const REPORT_KIND_LABEL = { done: '완료 보고', failed: '실패 보고', question: '질문', instruction: '지시', system: '앙상블 알림', answer: '즉시 답' };
+	const FILE_KIND_LABEL = { image: '이미지', video: '영상', model: '3D 모델', audio: '소리', document: '문서', file: '파일' };
+	const REPORT_KIND_LABEL = { done: '완료 보고', progress: '진행 보고', failed: '실패 보고', question: '질문', instruction: '지시', system: '앙상블 알림', answer: '즉시 답' };
 	const TEXT_EXTENSIONS = ['md', 'markdown', 'txt', 'csv', 'log'];
 	const MODEL_EXTENSIONS = ['glb', 'fbx', 'obj'];
 	/** 휴대폰에서 3D 로 여는 크기 상한. 더 크면 메모리가 모자라 화면이 죽을 수 있다. */
@@ -5423,10 +6302,15 @@
 		return dot > 0 ? String(name).slice(dot + 1).toLowerCase() : '';
 	}
 
+	/** 화면에서 나누는 종류. 3D 모델은 PC 가 '파일'로 보내므로 이름으로 가린다. */
+	function fileGroup(file) {
+		return isModel(file.name) ? 'model' : file.kind;
+	}
+
 	function describeFiles(files) {
 		const counts = {};
-		(files || []).forEach(file => { counts[file.kind] = (counts[file.kind] || 0) + 1; });
-		return ['document', 'image', 'video', 'audio', 'file'].filter(kind => counts[kind]).map(kind => FILE_KIND_LABEL[kind] + ' ' + counts[kind]).join(' · ');
+		(files || []).map(fileGroup).forEach(kind => { counts[kind] = (counts[kind] || 0) + 1; });
+		return ['document', 'image', 'video', 'model', 'audio', 'file'].filter(kind => counts[kind]).map(kind => FILE_KIND_LABEL[kind] + ' ' + counts[kind]).join(' · ');
 	}
 
 	/** 보고 글의 파일 링크·이미지는 글자로만 남긴다. 파일은 아래에 따로 모아 보여 준다. */
@@ -5680,50 +6564,132 @@
 		}
 	}
 
-	/** 보고 아래 작은 타일 줄. 누르면 보고를 펼쳐 그 파일로 간다. */
+	/** 미리보기로 한 번에 보이는 이미지·영상 수. 더 있으면 마지막 칸에 몇 장 남았는지 적고, 누르면 이어서 넘겨 본다. */
+	const PREVIEW_TILES = 4;
+	/** 보고별 미리보기. 목록을 다시 그려도 같은 것을 써서 영상을 다시 받지 않는다. */
+	const previewNodes = new Map();
+
+	/** 보고에 딸린 이미지·영상·3D 모델의 넉넉한 미리보기. 누르면 앙상블 안에서 바로 크게 연다. 없으면 null. */
+	function reportPreviews(report) {
+		const files = (report.files || []).map((file, index) => ({ file, index }));
+		const media = files.filter(({ file }) => file.kind === 'image' || file.kind === 'video');
+		const models = files.filter(({ file }) => isModel(file.name));
+		if (!media.length && !models.length) {
+			return null;
+		}
+		const kept = previewNodes.get(report.id);
+		if (kept) {
+			kept.querySelectorAll('.rmedia-tile').forEach(tile => tile.again?.());
+			return kept;
+		}
+		const box = el('div', 'rmedia');
+		if (media.length) {
+			const grid = el('div', 'rmedia-grid' + (media.length === 1 ? ' one' : ''));
+			media.slice(0, PREVIEW_TILES).forEach((item, at) => {
+				const tile = previewTile(item.file, () => mediaViewer(media.map(({ file, index }) => ({
+					kind: file.kind, src: (savedFile(file) || file).url, label: file.name, sessionId: report.sessionId, report, fileIndex: index, file,
+				})), at, { outside: shown => openOutside(shown.file) }));
+				if (at === PREVIEW_TILES - 1 && media.length > PREVIEW_TILES) {
+					tile.appendChild(el('span', 'rmedia-more', '+' + (media.length - PREVIEW_TILES)));
+				}
+				grid.appendChild(tile);
+			});
+			box.appendChild(grid);
+		}
+		for (const { file, index } of models) {
+			const open = button('rmodel', '', () => {
+				if (file.size > MAX_MODEL_BYTES) {
+					toast(MODEL_TOO_BIG);
+					return;
+				}
+				modelViewer(file, undefined, { sessionId: report.sessionId, report, fileIndex: index });
+			});
+			const words = el('span', 'rmodel-text');
+			words.append(el('span', 'rmodel-name', file.name), el('span', 'rmodel-meta', '3D 모델 · ' + fileSize(file.size)));
+			open.append(svgIcon('cube'), words, svgIcon('expand'));
+			box.appendChild(tip(open, file.name + ' 3D로 보기'));
+		}
+		previewNodes.set(report.id, box);
+		if (previewNodes.size > KEEP_REPORTS) {
+			previewNodes.delete(previewNodes.keys().next().value);
+		}
+		return box;
+	}
+
+	/** 이미지나 영상 하나의 미리보기 칸. 화면에 들어올 때 받는다. */
+	function previewTile(file, open) {
+		const tile = button('rmedia-tile ' + file.kind, '', open);
+		tile.setAttribute('aria-label', FILE_KIND_LABEL[file.kind] + ' ' + file.name + ' 크게 보기');
+		const wait = tile.appendChild(el('span', 'rmedia-wait', FILE_KIND_LABEL[file.kind] + ' · ' + fileSize(file.size)));
+		let load = () => { };
+		const missing = () => {
+			wait.textContent = '미리보기 없음 · ' + file.name;
+			tile.classList.remove('ready');
+			// 끊긴 동안 받지 못했을 수 있다. 목록을 다시 그릴 때 한 번 더 받아 본다.
+			tile.again = () => {
+				tile.again = null;
+				whenVisible(tile, load);
+			};
+		};
+		if (file.kind === 'image') {
+			const image = tile.appendChild(el('img'));
+			image.alt = '';
+			image.decoding = 'async';
+			image.addEventListener('load', () => tile.classList.add('ready'));
+			image.addEventListener('error', missing);
+			const kept = savedFile(file);
+			if (kept) {
+				image.src = kept.url;
+			} else if (file.size <= AUTO_IMAGE_BYTES && !forgotten.has(file.url)) {
+				load = () => downloadFile(file).then(loaded => { image.src = loaded.url; }, missing);
+				whenVisible(tile, load);
+			}
+		} else {
+			// 영상은 첫 장면만 먼저 받는다. 통째로 받는 것은 보고 화면의 '받아 두기'가 한다.
+			const video = tile.appendChild(el('video'));
+			video.muted = true;
+			video.preload = 'metadata';
+			video.setAttribute('playsinline', '');
+			video.tabIndex = -1;
+			video.addEventListener('loadeddata', () => tile.classList.add('ready'));
+			video.addEventListener('error', missing);
+			load = () => { video.src = (savedFile(file) || file).url + '#t=0.1'; };
+			if (savedFile(file) || file.size <= AUTO_VIDEO_BYTES) { // 큰 영상은 첫 장면만 받으려 해도 많이 받는다. 누르면 그때 받는다.
+				whenVisible(tile, load);
+			}
+			const play = tile.appendChild(el('span', 'rmedia-play'));
+			play.appendChild(svgIcon('play'));
+		}
+		return tile;
+	}
+
+	/** 미리보기로 보이지 않는 파일(문서·소리·그 밖)의 작은 타일 줄. 누르면 보고를 펼쳐 그 파일로 간다. 없으면 null. */
 	function fileStrip(report, max) {
-		const files = report.files || [];
+		const files = (report.files || []).map((file, index) => ({ file, index })).filter(({ file }) => file.kind !== 'image' && file.kind !== 'video' && !isModel(file.name));
+		if (!files.length) {
+			return null;
+		}
 		const strip = el('div', 'rfiles');
-		strip.setAttribute('aria-label', '딸린 파일: ' + describeFiles(files));
+		strip.setAttribute('aria-label', '딸린 파일: ' + describeFiles(files.map(item => item.file)));
 		const shown = files.length > max ? max - 1 : files.length;
 		const link = (node, index) => {
 			node.href = '#/r/' + report.id;
 			node.addEventListener('click', () => { state.reportFocus = index; });
 		};
-		files.slice(0, shown).forEach((file, index) => {
+		files.slice(0, shown).forEach(({ file, index }) => {
 			const tile = el('a', 'rtile ' + file.kind);
 			link(tile, index);
 			tile.setAttribute('aria-label', FILE_KIND_LABEL[file.kind] + ' ' + file.name + ' 보기');
-			const entry = savedFile(file);
-			if (file.kind === 'image' && (entry || (file.size <= AUTO_IMAGE_BYTES && !forgotten.has(file.url)))) {
-				const image = el('img');
-				image.alt = '';
-				image.decoding = 'async';
-				if (entry) {
-					image.src = entry.url;
-				} else {
-					whenVisible(tile, () => downloadFile(file).then(loaded => { image.src = loaded.url; }, () => tile.classList.add('missing')));
-				}
-				tile.appendChild(image);
-			} else if (file.kind === 'video' && entry) {
-				const video = el('video');
-				video.muted = true;
-				video.preload = 'metadata';
-				video.src = entry.url + '#t=0.1';
-				tile.appendChild(video);
-				tile.appendChild(el('span', 'rtile-play', '▶'));
-			} else {
-				tile.appendChild(el('span', 'rtile-ext', file.kind === 'video' ? '▶' : file.kind === 'audio' ? '♪' : (extensionOf(file.name).toUpperCase().slice(0, 4) || '문서')));
-				tile.appendChild(el('span', 'rtile-name', file.name));
-			}
-			if (entry) {
+			tile.appendChild(el('span', 'rtile-ext', file.kind === 'audio' ? '♪' : (extensionOf(file.name).toUpperCase().slice(0, 4) || '문서')));
+			tile.appendChild(el('span', 'rtile-name', file.name));
+			if (savedFile(file)) {
 				tile.classList.add('saved');
 			}
 			strip.appendChild(tile);
 		});
 		if (files.length > shown) {
 			const more = el('a', 'rtile more', '+' + (files.length - shown));
-			link(more, shown);
+			link(more, files[shown].index);
 			more.setAttribute('aria-label', '파일 ' + (files.length - shown) + '개 더 보기');
 			strip.appendChild(more);
 		}
@@ -6188,7 +7154,7 @@
 			head.appendChild(top);
 			const meta = [];
 			if (report.durationMs !== undefined && report.kind !== 'question') {
-				meta.push('걸린 시간 ' + duration(report.durationMs));
+				meta.push('걸린 시간 ' + span(report.durationMs));
 			}
 			if (report.files && report.files.length) {
 				meta.push(describeFiles(report.files));
@@ -6199,12 +7165,19 @@
 			if (meta.length) {
 				head.appendChild(el('div', 'report-meta', meta.join(' · ')));
 			}
+			const links = el('div', 'report-links');
 			if (report.sessionId && sessionOf(report.sessionId)) {
 				const open = el('a', 'report-open', '대화 열기 ›');
 				open.href = '#/s/' + report.sessionId;
-				head.appendChild(open);
+				links.appendChild(open);
 			}
-			if (report.kind === 'done') head.appendChild(reportFeedbackButton(report));
+			if (report.issueKey) {
+				const task = el('a', 'report-open', report.issueKey + ' 일감 ›');
+				task.href = '#/t/' + encodeURIComponent(report.issueKey);
+				links.appendChild(task);
+			}
+			if (report.kind === 'done') links.appendChild(reportFeedbackButton(report));
+			if (links.childNodes.length) head.appendChild(links);
 			page.appendChild(head);
 
 			const body = markdown(plainLinks(full ? (report.body || report.text) : report.text));
@@ -6215,8 +7188,8 @@
 			}
 
 			const files = report.files || [];
-			for (const kind of ['image', 'video', 'audio', 'document', 'file']) {
-				const group = files.map((file, index) => ({ file, index })).filter(item => item.file.kind === kind);
+			for (const kind of ['image', 'video', 'model', 'audio', 'document', 'file']) {
+				const group = files.map((file, index) => ({ file, index })).filter(item => fileGroup(item.file) === kind);
 				if (!group.length) {
 					continue;
 				}
@@ -7080,7 +8053,14 @@
 		top.appendChild(el('span', 'chip issue', task.issueKey));
 		const status = el('span', 'pill task-status ' + task.status, taskStatusLabel(task.status));
 		top.appendChild(status);
+		if (canHurryTask(task)) {
+			top.appendChild(reportAskButton(task.issueKey, task.issueKey, 'chip-icon'));
+		}
 		hero.appendChild(top);
+		const progressed = canHurryTask(task) && progressReport(task);
+		if (progressed) {
+			hero.appendChild(progressReportLink(progressed));
+		}
 		if (task.status === 'done') {
 			hero.appendChild(doneFeedbackButton(task));
 		}
@@ -7421,7 +8401,8 @@
 				if (!message.trim() || send.disabled) { return; }
 				send.disabled = input.readOnly = true;
 				try {
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message });
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message: withPicks(owner.id, message) });
+					closeQuestions(owner.id, message);
 					close();
 					toast('검토 피드백 전송 완료');
 					refreshTask();
@@ -7547,10 +8528,10 @@
 			if (current === hash) {
 				link.setAttribute('aria-current', 'page');
 			}
-			rail.appendChild(tip(link, label + (badgeCount ? ' · 답 필요 ' + badgeCount : '')));
+			rail.appendChild(tip(link, label + (badgeCount ? ' · 확인할 것 ' + badgeCount : '')));
 		};
-		const questions = state.snapshot && state.snapshot.questions ? state.snapshot.questions.length : 0;
-		PAGES.forEach(([hash, label, icon]) => item(hash, icon, label, hash === '#/' ? questions : 0));
+		const checks = (state.snapshot && state.snapshot.questions ? state.snapshot.questions.length : 0) + problemsNow().length;
+		PAGES.forEach(([hash, label, icon]) => item(hash, icon, label, hash === '#/' ? checks : 0));
 		rail.appendChild(el('div', 'rail-gap'));
 		item('#/new', 'plus', '새 세션', 0);
 		item('#/menu', 'more', '메뉴', 0);
@@ -7577,7 +8558,6 @@
 		// 보고 목록을 이미 그려 두었으면 검색 칸은 두고 거르기 칩과 목록만 다시 그린다 (입력 중 포커스·커서가 남는다).
 		if (mode === 'reports' && side.dataset.mode === 'reports' && old && side.querySelector('.report-search')) {
 			drawSideReports(side.querySelector('.side-filters'), old);
-			old.scrollTop = scroll;
 			return;
 		}
 		side.dataset.mode = mode;
@@ -7619,6 +8599,7 @@
 				filters.appendChild(chip);
 			}
 		}
+		const position = readPosition(list);
 		list.textContent = '';
 		const match = /^#\/r\/([\w-]{1,80})$/.exec(location.hash);
 		const reports = state.reports;
@@ -7632,26 +8613,25 @@
 		}
 		shown.forEach(report => {
 			list.appendChild(reportRow(report, !!match && match[1] === report.id));
+			const previews = reportPreviews(report);
+			if (previews) list.appendChild(previews);
 			if (report.kind === 'done') list.appendChild(reportFeedbackButton(report));
 		});
+		restorePosition(list, position);
 	}
 
 	/** 왼쪽 보고 목록의 한 줄: 누가, 언제, 앞부분. 누르면 오른쪽에 전문이 열린다. */
 	function reportRow(report, on) {
 		const row = el('a', 'srow report ' + report.kind + (on ? ' on' : ''));
 		row.href = '#/r/' + report.id;
+		row.dataset.reportId = report.id;
 		const top = el('div', 'report-top');
 		top.appendChild(el('span', 'report-mark', REPORT_MARK[report.kind] || '·'));
-		const who = report.kind === 'instruction'
-			? '관리 → ' + (report.route ? (report.targets && report.targets[0]) || '세션' : ((report.targets && report.targets.length) || 0) + '개 세션')
-			: report.kind === 'system' && !report.sessionId ? '앙상블' : report.sessionName || '지워진 세션';
-		top.appendChild(el('span', 'report-who', who));
+		top.appendChild(el('span', 'report-who', report.sessionName || '지워진 세션'));
 		top.appendChild(el('span', 'report-time', ago(report.ts)));
 		row.appendChild(top);
 		row.appendChild(el('div', 'srow-text', report.text));
-		if (report.files && report.files.length) {
-			row.appendChild(el('div', 'report-meta', describeFiles(report.files)));
-		}
+		row.appendChild(el('div', 'report-meta', [REPORT_KIND_LABEL[report.kind], report.issueKey, describeFiles(report.files)].filter(Boolean).join(' · ')));
 		return row;
 	}
 
@@ -8680,30 +9660,149 @@
 		return panel;
 	}
 
+	/** 판 안의 검색 칸. */
+	function sheetSearch(body, label, changed) {
+		const input = el('input', 'report-search-input');
+		input.type = 'search';
+		input.maxLength = 256;
+		input.placeholder = label;
+		input.setAttribute('aria-label', label);
+		input.addEventListener('input', changed);
+		const box = el('div', 'report-search');
+		box.appendChild(input);
+		body.appendChild(box);
+		return input;
+	}
+
+	function sheetMatches(input, fields) {
+		const value = fields.join(' ').toLowerCase();
+		return input.value.trim().toLowerCase().split(/\s+/).every(word => value.includes(word));
+	}
+
+	/** 세션을 여러 개 골라 한꺼번에 지시하거나 지운다. */
+	function openSessionPicker() {
+		sheet('세션 여러 개 고르기', pickSessions);
+	}
+
+	function pickSessions(body, close) {
+		const selected = new Set(); // 전에 지시하려고 고른 세션이 지울 것에 섞이지 않게 늘 빈 채로 시작한다
+		let timer, folders = new Set(), only = false, generation = 0;
+		const query = sheetSearch(body, '세션 · 작업 · 일감 번호 · 폴더 검색', () => {
+			clearTimeout(timer);
+			const ticket = ++generation;
+			folders = new Set();
+			draw();
+			const term = query.value.trim();
+			if (!term) { return; }
+			timer = setTimeout(async () => {
+				if (!body.isConnected) { return; }
+				try {
+					const result = await api('/api/board/search', { query: term });
+					if (generation === ticket) { folders = new Set(result.ids); draw(); }
+				} catch {
+					if (generation === ticket && body.isConnected) { toast('폴더 검색 실패'); }
+				}
+			}, 300);
+		});
+		const actions = el('div', 'notify-row');
+		const list = el('div');
+		const apply = button('primary', '', () => {
+			const valid = new Set(candidates().filter(entry => entry.allowed).map(entry => entry.session.id));
+			if ([...selected].some(id => !valid.has(id))) { toast('대상 변경됨. 선택 초기화 후 다시 선택'); return; }
+			if (selected.size > 256) { toast('한 번에 최대 256개 선택 가능'); return; }
+			state.selected.clear();
+			for (const id of selected) { state.selected.add(id); }
+			state.target = selected.size || state.picked.size ? 'selected' : 'auto';
+			close();
+			location.hash = '#/';
+		});
+		const remove = button('secondary', '지우기', async () => {
+			const targets = candidates().filter(item => !item.external && item.allowed && selected.has(item.session.id)).map(item => item.session);
+			if (!targets.length || targets.length !== selected.size) {
+				toast('이 PC의 일반 세션만 골라 주세요.');
+				return;
+			}
+			const names = targets.map(s => s.name + (s.state === 'busy' ? ' (작업 중)' : '')).join(' · ');
+			const answer = await askWithOption('세션 ' + targets.length + '개 지우기', names + '\n진행 중인 작업도 중단됩니다. 기본적으로 대화 기록은 PC에 남습니다.', '지우기', DELETE_HISTORY_OPTION);
+			if (!answer || !body.isConnected) return;
+			body.inert = true;
+			const failed = [];
+			for (const s of targets) {
+				try {
+					await api('/api/delete-session', { sessionId: s.id, deleteHistory: answer.checked });
+					selected.delete(s.id);
+					state.selected.delete(s.id);
+					if (answer.checked) forgetSessionFiles(s.id);
+				} catch (error) {
+					failed.push(s.name + ' (' + (error instanceof NetworkError ? 'PC에 닿지 않음' : error.message) + ')');
+				}
+			}
+			toast('세션 ' + (targets.length - failed.length) + '개를 지웠습니다.' + (failed.length ? ' ' + failed.length + '개는 지우지 못했습니다: ' + failed.join(', ') : ''));
+			settleTarget(true);
+			await loadSnapshot().catch(() => undefined);
+			body.inert = false;
+			if (body.isConnected) draw();
+		});
+		remove.setAttribute('aria-label', '고른 세션 지우기');
+		const run = el('div', 'sheet-actions');
+		run.append(remove, apply);
+		body.append(actions, run, list);
+		function candidates() {
+			return sessionsInOrder().map(session => ({ session, allowed: canAssign(session), external: false }))
+				.concat((state.snapshot?.external || []).map(session => ({ session, allowed: true, external: true })));
+		}
+		function draw() {
+			const shown = candidates().filter(({ session }) => (!only || selected.has(session.id)) &&
+				(folders.has(session.id) || sheetMatches(query, [session.name, session.work?.title, session.issueKey, session.kind])));
+			actions.replaceChildren();
+			for (const add of [true, false]) {
+				actions.appendChild(button('chip-button', add ? '결과 모두 선택' : '결과 선택 해제', () => {
+					for (const { session, allowed } of shown) {
+						if (add && allowed) { selected.add(session.id); }
+						if (!add) { selected.delete(session.id); }
+					}
+					draw();
+				}));
+			}
+			actions.append(button('chip-button', only ? '전체 보기' : '선택만 보기', () => { only = !only; draw(); }),
+				button('chip-button', '전체 해제', () => { selected.clear(); only = false; draw(); }));
+			remove.hidden = !selected.size;
+			apply.textContent = selected.size ? selected.size + '개 세션에 지시 작성' : '지시할 세션을 고르세요';
+			remove.textContent = selected.size + '개 지우기';
+			apply.disabled = remove.disabled = !selected.size;
+			list.replaceChildren();
+			for (const { session, allowed, external } of shown) {
+				const line = el('div', 'notify-row');
+				const check = el('input');
+				check.type = 'checkbox';
+				check.checked = selected.has(session.id);
+				check.disabled = !allowed && !check.checked;
+				check.addEventListener('change', () => {
+					if (check.checked) { selected.add(session.id); } else { selected.delete(session.id); }
+					draw();
+				});
+				const label = el('label', 'kind');
+				label.append(check, el('span', null, [session.name, session.issueKey, session.work?.title,
+					external ? '외부' : !allowed ? '지시 제외' : ''].filter(Boolean).join(' · ')));
+				line.appendChild(label);
+				if (!external) {
+					line.appendChild(button('chip-button', '대화', () => { location.hash = '#/s/' + session.id; }));
+				}
+				list.appendChild(line);
+			}
+			if (!shown.length) { list.textContent = '표시할 세션 없음'; }
+		}
+		draw();
+	}
+
 	function boardToolsPanel() {
 		const panel = el('section', 'panel');
 		panel.appendChild(el('h3', null, '일감과 지시 대상'));
 		const row = el('div', 'notify-row');
 		panel.appendChild(row);
-		function search(body, label, changed) {
-			const input = el('input', 'report-search-input');
-			input.type = 'search';
-			input.maxLength = 256;
-			input.placeholder = label;
-			input.setAttribute('aria-label', label);
-			input.addEventListener('input', changed);
-			const box = el('div', 'report-search');
-			box.appendChild(input);
-			body.appendChild(box);
-			return input;
-		}
-		function matches(input, fields) {
-			const value = fields.join(' ').toLowerCase();
-			return input.value.trim().toLowerCase().split(/\s+/).every(word => value.includes(word));
-		}
 		function tasks(body) {
 			let items = [], removed = false, pending = false;
-			const query = search(body, '일감 번호 · 제목 · 목적 · 세션 검색', draw);
+			const query = sheetSearch(body, '일감 번호 · 제목 · 목적 · 세션 검색', draw);
 			const toggle = button('chip-button', '', () => { removed = !removed; draw(); });
 			const list = el('div');
 			body.append(toggle, button('chip-button', '새로고침', reload), list);
@@ -8727,7 +9826,7 @@
 				toggle.setAttribute('aria-pressed', String(removed));
 				list.replaceChildren();
 				for (const task of items) {
-					if ((!removed && task.removedFromBoard) || !matches(query, [task.issueKey, task.title, task.purpose,
+					if ((!removed && task.removedFromBoard) || !sheetMatches(query, [task.issueKey, task.title, task.purpose,
 						...task.sessions.map(session => session.name)])) { continue; }
 					const item = el('details', 'panel');
 					item.appendChild(el('summary', null, (task.removedFromBoard ? '[보드 제외] ' : '') +
@@ -8742,7 +9841,7 @@
 			function controls(item, task) {
 				const issueKey = task.issueKey;
 				let saving = false;
-				async function change(path, patch, label, input) {
+				async function change(path, patch, label, input, text) {
 					if (saving) { return; }
 					saving = true;
 					try {
@@ -8751,7 +9850,8 @@
 						await api(path, { issueKey, previous: task.status, ...patch });
 						toast(label + ' 완료');
 						if (input) {
-							if (input.value.trim() === patch.message) { input.value = ''; }
+							closeQuestions(patch.sessionId, text);
+							if (input.value.trim() === text) { input.value = ''; }
 						} else {
 							state.tasks = null;
 							await reload();
@@ -8783,123 +9883,17 @@
 					input.setAttribute('aria-label', input.placeholder);
 					input.maxLength = 20000;
 					item.append(input, button('secondary', '피드백 보내기', () => {
-						if (input.value.trim()) {
-							change('/api/board/feedback', { sessionId: owner.id, message: input.value.trim() }, '피드백 전송', input);
+						const text = input.value.trim();
+						if (text) {
+							change('/api/board/feedback', { sessionId: owner.id, message: withPicks(owner.id, text) }, '피드백 전송', input, text);
 						}
 					}));
 				}
 			}
 			reload();
 		}
-		function sessions(body, close) {
-			const selected = new Set(state.selected);
-			let timer, folders = new Set(), only = false, generation = 0;
-			const query = search(body, '세션 · 작업 · 일감 번호 · 폴더 검색', () => {
-				clearTimeout(timer);
-				const ticket = ++generation;
-				folders = new Set();
-				draw();
-				const term = query.value.trim();
-				if (!term) { return; }
-				timer = setTimeout(async () => {
-					if (!body.isConnected) { return; }
-					try {
-						const result = await api('/api/board/search', { query: term });
-						if (generation === ticket) { folders = new Set(result.ids); draw(); }
-					} catch {
-						if (generation === ticket && body.isConnected) { toast('폴더 검색 실패'); }
-					}
-				}, 300);
-			});
-			const actions = el('div', 'notify-row');
-			const list = el('div');
-			const apply = button('primary', '', () => {
-				const valid = new Set(candidates().filter(entry => entry.allowed).map(entry => entry.session.id));
-				if ([...selected].some(id => !valid.has(id))) { toast('대상 변경됨. 선택 초기화 후 다시 선택'); return; }
-				if (selected.size > 256) { toast('한 번에 최대 256개 선택 가능'); return; }
-				state.selected.clear();
-				for (const id of selected) { state.selected.add(id); }
-				state.target = selected.size ? 'selected' : 'auto';
-				close();
-				location.hash = '#/';
-			});
-			const remove = button('secondary', '고른 세션 지우기', async () => {
-				const targets = candidates().filter(item => !item.external && item.allowed && selected.has(item.session.id)).map(item => item.session);
-				if (!targets.length || targets.length !== selected.size) {
-					toast('이 PC의 일반 세션만 골라 주세요.');
-					return;
-				}
-				const names = targets.map(s => s.name + (s.state === 'busy' ? ' (작업 중)' : '')).join(' · ');
-				const answer = await askWithOption('세션 ' + targets.length + '개 지우기', names + '\n진행 중인 작업도 중단됩니다. 기본적으로 대화 기록은 PC에 남습니다.', '지우기', DELETE_HISTORY_OPTION);
-				if (!answer || !body.isConnected) return;
-				body.inert = true;
-				let deleted = 0;
-				try {
-					for (const s of targets) {
-						await api('/api/delete-session', { sessionId: s.id, deleteHistory: answer.checked });
-						selected.delete(s.id);
-						state.selected.delete(s.id);
-						deleted++;
-						if (answer.checked) forgetSessionFiles(s.id);
-					}
-					toast(deleted + '개 세션 삭제 완료');
-				} catch (error) {
-					toast(deleted + '개 삭제 후 중단 · ' + error.message);
-				} finally {
-					if (!state.selected.size && state.target === 'selected') state.target = 'auto';
-					await loadSnapshot().catch(() => undefined);
-					body.inert = false;
-					if (body.isConnected) draw();
-				}
-			});
-			body.append(actions, apply, remove, list);
-			function candidates() {
-				return sessionsInOrder().map(session => ({ session, allowed: canAssign(session), external: false }))
-					.concat((state.snapshot?.external || []).map(session => ({ session, allowed: true, external: true })));
-			}
-			function draw() {
-				const shown = candidates().filter(({ session }) => (!only || selected.has(session.id)) &&
-					(folders.has(session.id) || matches(query, [session.name, session.work?.title, session.issueKey, session.kind])));
-				actions.replaceChildren();
-				for (const add of [true, false]) {
-					actions.appendChild(button('chip-button', add ? '결과 모두 선택' : '결과 선택 해제', () => {
-						for (const { session, allowed } of shown) {
-							if (add && allowed) { selected.add(session.id); }
-							if (!add) { selected.delete(session.id); }
-						}
-						draw();
-					}));
-				}
-				actions.append(button('chip-button', only ? '전체 보기' : '선택만 보기', () => { only = !only; draw(); }),
-					button('chip-button', '전체 해제', () => { selected.clear(); only = false; draw(); }));
-				remove.hidden = !selected.size;
-				apply.textContent = selected.size ? selected.size + '개 세션에 지시 작성' : '선택 해제 후 관리로';
-				list.replaceChildren();
-				for (const { session, allowed, external } of shown) {
-					const line = el('div', 'notify-row');
-					const check = el('input');
-					check.type = 'checkbox';
-					check.checked = selected.has(session.id);
-					check.disabled = !allowed && !check.checked;
-					check.addEventListener('change', () => {
-						if (check.checked) { selected.add(session.id); } else { selected.delete(session.id); }
-						draw();
-					});
-					const label = el('label', 'kind');
-					label.append(check, el('span', null, [session.name, session.issueKey, session.work?.title,
-						external ? '외부' : !allowed ? '지시 제외' : ''].filter(Boolean).join(' · ')));
-					line.appendChild(label);
-					if (!external) {
-						line.appendChild(button('chip-button', '대화', () => { location.hash = '#/s/' + session.id; }));
-					}
-					list.appendChild(line);
-				}
-				if (!shown.length) { list.textContent = '표시할 세션 없음'; }
-			}
-			draw();
-		}
 		row.append(button('secondary', '일감 상태·보드', () => sheet('일감 관리', tasks)),
-			button('secondary', '세션 검색·다중 지시', () => sheet('지시 대상 선택', sessions)));
+			button('secondary', '세션 검색·다중 지시', openSessionPicker));
 		return panel;
 	}
 
@@ -8979,6 +9973,15 @@
 			look.appendChild(colors);
 		};
 		drawLook();
+
+		if (!state.offline) {
+			const tidy = el('section', 'panel');
+			tidy.appendChild(el('h3', null, '테스트 데이터 정리'));
+			tidy.appendChild(el('p', 'muted', '앙상블 세션들이 만든 시험 자료와 부산물을 담당 에이전트가 조사합니다. 남길 것과 지울 것을 물어보고, 승인한 것만 지웁니다.'));
+			const start = button('secondary', '정리 시작', () => startCleanup(start));
+			tidy.appendChild(start);
+			page.appendChild(tidy);
+		}
 
 		const cleanup = el('section', 'panel');
 		cleanup.appendChild(el('h3', null, '쉬는 세션 정리'));
@@ -9721,9 +10724,9 @@
 	function readPosition(page) {
 		const top = page.scrollTop;
 		const position = { top, pageLeft: page.scrollLeft, left: page.querySelector('.tflow-wrap')?.scrollLeft || 0 };
-		if (top && page.classList.contains('report-list')) {
+		if (top) {
 			const edge = page.getBoundingClientRect().top;
-			const card = Array.from(page.children).find(item => item.getBoundingClientRect().bottom > edge);
+			const card = Array.from(page.children).find(item => item.dataset.reportId && item.getBoundingClientRect().bottom > edge);
 			if (card) {
 				position.id = card.dataset.reportId;
 				position.offset = card.getBoundingClientRect().top - edge;
@@ -9846,6 +10849,9 @@
 			talkMove = null;
 			state.chatFind = session && state.found ? { ...state.found, hits: [], total: 0 } : null;
 			state.found = null;
+			if (state.seek && state.seek.sessionId !== state.sessionId) {
+				state.seek = null;
+			}
 			state.rev = 0;
 			state.attachments = [];
 			restartWait();
@@ -9860,7 +10866,9 @@
 		if (session) {
 			renderChat();
 			loadHistory().catch(error => {
-				if (chatBox && !(error instanceof NetworkError)) {
+				if (error instanceof NetworkError) {
+					state.rev = -1; // 바뀐 것이 없는 대화도 다시 이어지면 받는다
+				} else if (chatBox) {
 					chatBox.textContent = '';
 					chatBox.appendChild(el('p', 'boot', error.message || '대화를 불러오지 못했습니다.'));
 				}
@@ -9972,9 +10980,7 @@
 		if (document.hidden) {
 			return;
 		}
-		document.querySelectorAll('[data-since]').forEach(node => {
-			node.textContent = duration(Date.now() - Number(node.dataset.since));
-		});
+		document.querySelectorAll('[data-since]').forEach(drawSince);
 	}, 1000);
 	document.addEventListener('visibilitychange', () => {
 		// 화면을 다시 켜면 기다리던 요청이 죽어 있을 수 있다. 바로 새로 묻는다.

@@ -424,10 +424,8 @@ describe('일감의 일생 (세션 허브)', () => {
 			await agent.reply('두 번째 확인을 맡겼습니다.');
 			await untilSettled(core, parent.id);
 
-			assert.deepEqual(await core.helperHistoryCleanup(false), { count: 1, removed: 0 });
-			assert.match(await readFile(historyFile(first.id), 'utf8'), /PAY-417/);
-			assert.deepEqual(await core.helperHistoryCleanup(true), { count: 1, removed: 1 });
-			await assert.rejects(readFile(historyFile(first.id)), { code: 'ENOENT' });
+			// 부모 대화에 다 옮겨졌는지 확인한 도우미의 원본은 끝나는 대로 지운다. 일하는 도우미의 것은 남는다.
+			await until(() => readFile(historyFile(first.id)).then(() => false, error => error.code === 'ENOENT'), '첫 도우미 원본 정리');
 			assert.deepEqual(await core.helperHistoryCleanup(true), { count: 0, removed: 0 });
 			assert.match(await readFile(historyFile(parent.id), 'utf8'), /첫 결제 확인/);
 			const merged = await core.getHistory(parent.id);
@@ -437,7 +435,8 @@ describe('일감의 일생 (세션 허브)', () => {
 			assert.equal(secondAgent.alive, true);
 			await secondAgent.reply('두 번째 결제 성공');
 			await until(() => agent.sent.some(item => item.text.startsWith('[도우미 결과]') && item.text.includes('두 번째 결제 성공')), '두 번째 결과 전달');
-			assert.match(await readFile(historyFile(second.id), 'utf8'), /두 번째 결제 확인/);
+			await until(() => readFile(historyFile(second.id)).then(() => false, error => error.code === 'ENOENT'), '두 번째 도우미 원본 정리');
+			assert.match(await readFile(historyFile(parent.id), 'utf8'), /두 번째 결제 확인/);
 			await agent.reply('두 번의 확인을 마쳤습니다.');
 			await untilSettled(core, parent.id);
 		} finally {
@@ -740,7 +739,7 @@ describe('일감의 일생 (세션 허브)', () => {
 			await until(async () => (await core.getTaskEvents('AI-1')).length > 0, '일감 생김');
 			const { stdout } = await promisify(execFile)(process.execPath, [
 				join(repoRoot, 'scripts', 'task-event.mjs'), '--kind', 'status', '--summary', '검토 끝', '--status', 'done', '--progress', '100',
-			], { env: { ...process.env, ENSEMBLE_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: session.id, ENSEMBLE_ISSUE_KEY: '' } });
+			], { env: { ...process.env, ENSEMBLE_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: session.id, ENSEMBLE_ISSUE_KEY: '', ENSEMBLE_HELPER_OF: '' } });
 			const done = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'review'), '스크립트로 검토');
 			assert.deepStrictEqual([stdout.startsWith('기록했습니다: AI-1 status'), done.progress], [true, 100]);
 		} finally {

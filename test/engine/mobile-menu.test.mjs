@@ -2,12 +2,24 @@
 // 휴대폰은 띄우지 않는다. 앱이 보내는 것과 같은 /remote/api 요청을 Node 로 보낸다. PC 전원은 가짜 제어로 대신한다 (진짜로 끄지 않는다).
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, freePort, openHub, removeDir, repoRoot, until } from './helpers.mjs';
 
 const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
+const taskBoard = await import(compiled('sessionHub/common/taskBoard.js'));
+const question = await import(compiled('sessionHub/common/sessionQuestion.js'));
+const app = readFileSync(join(repoRoot, 'resources', 'ensemble-mobile', 'app.js'), 'utf8').replaceAll('\r\n', '\n');
+
+/** 휴대폰 화면 코드의 한 부분(from 부터 to 앞까지)을 실행해 names 를 꺼낸다. scope: 그 부분이 쓰는 바깥 것. */
+function phoneCode(from, to, names, scope = {}) {
+	const start = app.indexOf(from);
+	const end = app.indexOf(to, start);
+	assert.ok(start >= 0 && end > start, from + ' 부분을 찾음');
+	return new Function(...Object.keys(scope), app.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')(...Object.values(scope));
+}
 
 async function openMobile(hub, power) {
 	const core = new MobileConnectCore({
@@ -234,5 +246,157 @@ describe('휴대폰 메뉴: PC 전원', () => {
 	test('페어링하지 않은 기기는 쓸 수 없다', async () => {
 		const response = await post(mobile.port, '/remote/api', { url: '/api/pc-power', data: { action: 'shutdown' } });
 		assert.equal(response.status, 401);
+	});
+});
+
+describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
+
+	test('일감 카드의 정렬·거르기·검색', () => {
+		const phone = phoneCode('	function sortTaskBoard(', '	function renderManage()', ['sortTaskBoard', 'inTaskBoardFilter', 'matchesTaskBoard']);
+		const card = (id, title, status, updatedAt, more) => ({
+			id, issueKey: id.startsWith('session:') ? undefined : id, title, status, createdAt: 100 - updatedAt, updatedAt,
+			changes: 0, sessions: [], queuedHelpers: [], working: 0, questions: 0, stalled: false, ...more,
+		});
+		const cards = [
+			card('AI-1', '나무 심기', 'doing', 10, { progress: 40, folder: 'C:\\Game\\Forest' }),
+			card('AI-2', '가구 배치', 'review', 30, { progress: 100, sessions: [{ name: '가구 담당', doing: '의자 다듬는 중' }] }),
+			card('AI-3', '다리 놓기', 'hold', 20, { questions: 2 }),
+			card('AI-4', '나무 심기', 'todo', 10, { queuedHelpers: ['잎 색 고르기'] }),
+			card('session:a', '새 지시', 'starting', 40, { questions: 1 }),
+		];
+		for (const sort of Object.keys(taskBoard.taskBoardSorts)) {
+			assert.deepEqual(phone.sortTaskBoard(cards, sort).map(each => each.id), taskBoard.sortTaskBoard(cards, sort).map(each => each.id), sort);
+		}
+		for (const filter of ['all', 'doing', 'review']) {
+			assert.deepEqual(cards.filter(each => phone.inTaskBoardFilter(each, filter)), cards.filter(each => taskBoard.inTaskBoardFilter(each, filter)), filter);
+		}
+		for (const query of ['', 'ai-2', '나무', 'forest', '가구 의자', '잎 색', '나무 의자', '  ']) {
+			assert.deepEqual(cards.filter(each => phone.matchesTaskBoard(each, query)), cards.filter(each => taskBoard.matchesTaskBoard(each, query)), query);
+		}
+	});
+
+	test('고른 일감에 보내는 지시는 담당이 다른 일감을 들고 있으면 일감 키로 시작하고, 일감마다 따로 간다', async () => {
+		const sessions = { a: { id: 'a', name: '가', issueKey: 'AI-1' }, b: { id: 'b', name: '나', issueKey: 'AI-2' }, c: { id: 'c', name: '다' } };
+		const sent = [];
+		const refused = new Map();
+		class NetworkError extends Error { }
+		const api = async (path, body) => {
+			assert.equal(path, '/api/broadcast');
+			if (refused.has(body.text)) throw refused.get(body.text);
+			sent.push([body.text, body.sessionIds]);
+			return { sent: 1, failed: body.sessionIds.filter(id => id === 'd').map(id => ({ id, name: '라', error: '리뷰어입니다' })) };
+		};
+		const phone = phoneCode('	function addressed(', '	async function sendInstruction(', ['instructionsOf', 'broadcastAll'], { sessionOf: id => sessions[id], api, uploadTimeout: () => 1, NetworkError });
+		const to = (issueKey, id) => ({ id, name: issueKey || id, card: { id: issueKey || 'session:' + id, issueKey, mainId: id } });
+		// 가: 들고 있는 AI-1 과 예전에 하던 AI-5, 나: 들고 있는 AI-2, 다: 아직 일감이 없는 준비 중 카드. 가는 세션으로도 골랐다.
+		const picked = [to('AI-1', 'a'), to('AI-5', 'a'), to('AI-2', 'b'), to(undefined, 'c'), { id: 'a', name: '가' }];
+		const instructions = phone.instructionsOf(picked, '마무리해 줘');
+		assert.deepEqual(await phone.broadcastAll(instructions, []), { received: [picked[0], picked[2], picked[3], picked[4], picked[1]], failed: [] });
+		assert.deepEqual(sent.splice(0), [['마무리해 줘', ['a', 'b', 'c']], ['[AI-5] 마무리해 줘', ['a']]], '같은 글은 한 세션에 한 번만 간다');
+		// 못 받은 곳만 까닭과 함께 남는다. 연결이 끊기면 남은 묶음은 보내지 않는다.
+		const names = result => [result.received.map(item => item.name), result.failed.map(item => item.name + ': ' + item.error)];
+		const some = [to('AI-1', 'a'), { id: 'd', name: '라' }, to('AI-8', 'b'), to('AI-9', 'b')];
+		refused.set('[AI-8] 확인', new Error('검토 중입니다'));
+		assert.deepEqual(names(await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])), [['AI-1', 'AI-9'], ['라: 리뷰어입니다', 'AI-8: 검토 중입니다']]);
+		refused.set('[AI-8] 확인', new NetworkError());
+		sent.length = 0;
+		assert.deepEqual(names(await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])), [['AI-1'], ['라: 리뷰어입니다', 'AI-8: PC에 닿지 않음', 'AI-9: PC에 닿지 않음']]);
+		assert.deepEqual((await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])).failed.map(item => item.lost), [false, true, true], '거절한 곳과 가지 못한 곳을 가른다');
+		assert.equal(sent.length, 2, '한 번에 첫 묶음 하나씩만 갔다');
+	});
+
+	test('확인할 것의 실패는 일감마다 마지막 것만, 다시 일하거나 그 뒤에 끝냈으면 뺀다', () => {
+		const now = Date.now();
+		const state = { snapshot: { reports: [], sessions: [] } };
+		const seenFailures = new Set();
+		let cards = [];
+		const phone = phoneCode('	/** 사용자가 멈춘 차례의 보고 글.', '	/** 다시 이어 하는 때.', ['problemsNow'], {
+			state, seenFailures, boardCards: () => cards, sessionsInOrder: () => state.snapshot.sessions, sessionOf: id => state.snapshot.sessions.find(session => session.id === id), resumeClock: () => '17:00',
+		});
+		const failed = { id: 'r1', kind: 'failed', sessionId: 'a', issueKey: 'AI-1', ts: now - 1000, text: '파일이 없습니다' };
+		const show = (reports, session, card) => {
+			state.snapshot.reports = reports;
+			state.snapshot.sessions = [{ id: 'a', name: '가', state: 'idle', issueKey: 'AI-1', ...session }];
+			cards = card === null ? [] : [{ id: 'AI-1', issueKey: 'AI-1', title: '첫 일감', status: 'doing', mainId: 'a', sessions: [{ id: 'a' }], working: 0, questions: 0, stalled: false, ...card }];
+			return phone.problemsNow().map(item => item.kind + ' ' + (item.issueKey || item.title));
+		};
+		assert.deepEqual(show([failed]), ['failed AI-1']);
+		assert.deepEqual(show([failed], { work: { reportId: 'r1', reportAt: now - 1000 } }), ['failed AI-1'], '그 실패가 마지막 보고');
+		assert.deepEqual(show([failed], { work: { reportId: 'quiet', reportAt: now } }), [], '그 뒤에 알리지 않는 기록으로 끝냄');
+		assert.deepEqual(show([{ ...failed, id: 'r2', kind: 'done', ts: now }, failed]), []);
+		assert.deepEqual(show([{ ...failed, text: '중단했습니다.' }]), [], '사용자가 멈춤');
+		assert.deepEqual([show([failed], {}, { working: 1 }), show([failed], {}, { status: 'review' }), show([failed], {}, null)], [[], [], []], '다시 일함·검토 중·끝난 일감');
+		assert.deepEqual(show([failed], { stalled: true }), ['stalled AI-1'], '멈춘 세션과 겹쳐 나오지 않는다');
+		assert.deepEqual([show([failed], { state: 'busy', limitResumeAt: now + 1000 }, { working: 1 }), show([], { limitResumeAt: now + 1000 })], [[], []], '한도 뒤 다시 일하거나 검토로 간 세션은 멈춘 것이 아니다');
+		assert.deepEqual([show([], { stalled: true, limitResumeAt: now + 1000 }), show([], { state: 'error' })], [['limit AI-1'], ['error AI-1']]);
+		assert.deepEqual([show([failed], { issueKey: 'AI-2' }, { reported: true }), show([failed], { issueKey: 'AI-2' })], [[], ['failed AI-1']], '다른 일감으로 옮겨 갔으면 그 일감의 마지막 소식으로 가른다');
+		const loose = { ...failed, issueKey: undefined };
+		assert.deepEqual([show([loose], { issueKey: undefined }, null), show([{ ...loose, ts: now - 25 * 3600000 }], { issueKey: undefined }, null)], [['failed 가'], []], '일감이 없으면 하루 안의 것만');
+		seenFailures.add('r1');
+		assert.deepEqual(show([failed]), [], '확인함');
+		const { isShownReport } = phoneCode('	function isShownReport(', '	/** 거르기 칩과 검색어를', ['isShownReport']);
+		assert.deepEqual(['done', 'failed', 'progress', 'answer', 'question', 'instruction', 'system'].filter(kind => isShownReport({ kind })), ['done', 'failed', 'progress', 'answer'], '확인한 실패도 보고 탭에는 남는다');
+	});
+
+	test('받지 못한 미리보기는 목록을 다시 그릴 때 한 번 더 받고, 큰 영상은 저절로 받지 않는다', async () => {
+		class Node {
+			listeners = {};
+			classes = new Set();
+			classList = { add: name => this.classes.add(name), remove: name => this.classes.delete(name) };
+			appendChild(child) { return child; }
+			setAttribute() { }
+			addEventListener(type, run) { this.listeners[type] = run; }
+		}
+		const made = [];
+		const asked = [];
+		let online = false;
+		const { previewTile } = phoneCode('	function previewTile(', '	/** 미리보기로 보이지 않는 파일', ['previewTile'], {
+			button: () => new Node(), el: tag => { const node = new Node(); made.push([tag, node]); return node; }, svgIcon: () => new Node(), FILE_KIND_LABEL: {}, fileSize: String,
+			savedFile: () => undefined, forgotten: new Set(), AUTO_IMAGE_BYTES: 10, AUTO_VIDEO_BYTES: 10, whenVisible: (node, run) => run(),
+			downloadFile: async file => { asked.push(file.name); if (!online) throw new Error('끊김'); return { url: 'blob:' + file.name }; },
+		});
+		const tile = previewTile({ kind: 'image', name: '그림', size: 5, url: '/그림' });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(typeof tile.again, 'function', '받지 못함');
+		online = true;
+		tile.again();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepEqual([asked, tile.again, made.find(([tag]) => tag === 'img')[1].src], [['그림', '그림'], null, 'blob:그림']);
+		const video = size => { made.length = 0; previewTile({ kind: 'video', name: '영상', size, url: '/영상' }); return made.find(([tag]) => tag === 'video')[1].src; };
+		assert.deepEqual([video(10), video(11)], ['/영상#t=0.1', undefined]);
+	});
+
+	test('질문 카드의 답 글', () => {
+		const phone = phoneCode('	function questionItems(', '	/** 고르다 만 답을', ['questionItems', 'pickText', 'answeredPicks']);
+		const options = [{ value: '1', label: '둥근 상자' }, { value: '2', label: '네모 상자' }, { value: 'deny', label: '거부' }];
+		const item = { id: '1', title: '상자', options };
+		for (const pick of [{ id: '1', values: ['1'] }, { id: '1', values: ['2', '1'], text: '뚜껑은 빼고' }, { id: '1', values: [], text: '둘 다 싫음' }, { id: '1', values: ['deny'] }]) {
+			assert.equal(phone.pickText(item, pick), question.pickText(item, pick, ' · '));
+		}
+		const old = { title: '상자', options };
+		assert.deepEqual(phone.questionItems(old), question.questionItems(old));
+		assert.deepEqual(phone.questionItems({ ...old, items: [item, item] }), question.questionItems({ ...old, items: [item, item] }));
+		// 옛 기록의 답: 값, 보낸 글, 직접 쓴 글
+		for (const [answer, text] of [['2', '2. 네모 상자'], ['2. 네모 상자', '2. 네모 상자'], ['아무거나', '아무거나']]) {
+			const items = phone.questionItems(old);
+			assert.equal(phone.pickText(items[0], phone.answeredPicks({ ...old, answer }, items)[0]), text);
+		}
+	});
+
+	test('질문을 닫는 글에는 고르다 만 답이 함께 간다', () => {
+		const options = [{ value: '1', label: '둥근 것' }, { value: '2', label: '네모난 것' }];
+		const ask = (id, more) => ({ sessionId: 'a', entry: { id, questionKind: 'question', title: '질문', options: [], items: [{ id: '1', title: '상자는?', options }, { id: '2', title: '나무는?', options: [] }, { id: '3', title: '울타리는?', options }], ...more } });
+		const state = { snapshot: { questions: [
+			ask('q1'), ask('q2', { questionKind: 'permission', items: undefined }), ask('q3', { items: [{ id: '1', title: '도구의 질문', options: [{ value: '빨강', label: '빨강' }] }] }),
+			ask('q4'), { ...ask('q5'), sessionId: 'b' }, ask('q6', { items: [{ id: '1', title: '도구로 물은 개수는?', options: [{ value: '1', label: '1' }, { value: '2', label: '2' }] }] }),
+			ask('q7', { items: [{ id: '1', title: '이름은?', options: [] }] }),
+		] }, answers: new Map([['q6', { picks: { 1: { values: ['2'], text: '' } } }], ['q1', { picks: { 1: { values: ['2'], text: ' 둥글게 ' }, 2: { values: [], text: '소나무' } } }], ['q3', { picks: { 1: { values: ['빨강'], text: '' } } }], ['q5', { picks: { 1: { values: ['1'], text: '' } } }]]) };
+		const closed = [];
+		const phone = phoneCode('	function questionItems(', '	/** 그 세션의 대화를 열고', ['withPicks', 'closeQuestions'], { state, saveDrafts: () => { }, forgetQuestion: id => closed.push(id) });
+		assert.equal(phone.withPicks('a', '색은 나중에'), '색은 나중에\n\n[질문 답변 · 고르던 것까지]\n- 상자는? → 2. 네모난 것 / 덧붙임: 둥글게\n- 나무는? → 소나무\n- 울타리는? → 아직 답하지 않음');
+		assert.equal(phone.withPicks('a', '/compact'), '/compact');
+		assert.equal(phone.withPicks('c', '안녕'), '안녕');
+		phone.closeQuestions('a', '색은 나중에');
+		assert.deepEqual([closed, [...state.answers.keys()]], [['q1', 'q4', 'q7'], ['q6', 'q3', 'q5']]);
 	});
 });

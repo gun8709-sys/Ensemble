@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, freePort, get, openHub, parseAgentQuestion, post, removeDir, repoRoot, until, untilSettled } from './helpers.mjs';
 
@@ -64,7 +64,7 @@ describe('알아서 맡기기 규칙', () => {
 		assert.deepEqual(usage(60, 70), { avoid: [] }, '차이가 기준보다 작으면 그대로');
 		assert.deepEqual(usage(5, 50), { prefer: 'codex', avoid: ['claude'], note: 'Claude 사용량이 10% 아래라 Codex에 맡김 (남은 양 Claude 5% · Codex 50%)' });
 		assert.deepEqual(usage(5, 3), { avoid: [] }, '둘 다 거의 다 썼으면 피할 곳이 없다');
-		assert.deepEqual(usage(5, 90, { codexOff: true }), { avoid: [] }, '로그인 안 된 AI 로는 돌리지 않는다');
+		assert.deepEqual(usage(5, 90, { codexOff: true }), { prefer: 'claude', avoid: ['codex'], note: 'Codex 로그인이 필요해 Claude에 맡김' }, '많이 남았어도 로그인 안 된 AI 로는 돌리지 않는다');
 		assert.deepEqual(usage(30, undefined), { avoid: [] }, '한쪽 남은 양을 모르면 고르지 않는다');
 		assert.deepEqual(usage(30, 100, { routing: { ...routing, enabled: false } }), { avoid: [] }, '끄면 전처럼');
 
@@ -457,7 +457,7 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		const third = await hub.core.dispatch('로그인 화면 버그 수정 건은 모바일에서도 확인해줘');
 		assert.deepEqual([third.route, third.sessionId], ['continue', seed.id]);
 
-		const reports = (await hub.core.getReports()).filter(report => report.kind === 'instruction').slice(0, 4);
+		const reports = (await hub.core.getReports(undefined, true)).filter(report => report.kind === 'instruction').slice(0, 4);
 		assert.deepEqual(reports.map(report => [report.route, report.targets]), [
 			['continue', ['로그인 화면 버그 수정']],
 			['new', ['배포 스크립트 점검']],
@@ -532,7 +532,7 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		// 직접 고른 세션에 보내면 이름을 바꾸지 않는다.
 		const chosen = await hub.core.dispatch('이번엔 메모리 실험', named.id);
 		assert.deepEqual([chosen.route, chosen.sessionName, chosen.reason], ['continue', '내 실험 세션', '직접 고른 세션']);
-		assert.equal((await hub.core.getReports())[0].route, 'chosen');
+		assert.equal((await hub.core.getReports(1, true))[0].route, 'chosen');
 	});
 
 	test('도우미 세션을 받아 일을 나누고, 도우미의 결과는 맡긴 세션에 돌아간다', async () => {
@@ -552,7 +552,7 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		const helperAgent = hub.agentFor(android.id);
 		assert.match(helperAgent.sent[0].text, /^\[도우미 작업\] "로그인 토큰 만료 수정" 세션이 일을 나눠 맡겼습니다\.\n맡은 일: 안드로이드 확인\n\n안드로이드에서 토큰 만료를 재현하세요\./);
 		assert.match(helperAgent.options.instructions, /도우미/);
-		const system = (await hub.core.getReports()).find(report => report.kind === 'system');
+		const system = (await hub.core.getReports(undefined, true)).find(report => report.kind === 'system');
 		assert.deepEqual([system.sessionId, system.text], [requester.id, '도우미 2개 발급: 안드로이드 확인, iOS 확인 · 더 빨리']);
 
 		// 맡긴 세션의 차례를 끝낸 뒤 도우미가 끝나면, 결과가 맡긴 세션에 새 메시지로 간다.
@@ -609,7 +609,7 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		const removed = await hub.core.cleanupIdleSessions(Date.now() + 2 * 60 * 60 * 1000);
 		assert.deepEqual(removed.sort(), all.filter(session => !keep(session)).map(session => session.name).sort());
 		assert.deepEqual((await sessions()).map(session => session.id).sort(), all.filter(keep).map(session => session.id).sort());
-		assert.match((await hub.core.getReports())[0].text, /^오래 쉰 세션 \d개를 정리했습니다: .*대화 기록은 남겨 두었습니다\.$/);
+		assert.match((await hub.core.getReports(1, true))[0].text, /^오래 쉰 세션 \d개를 정리했습니다: .*대화 기록은 남겨 두었습니다\.$/);
 	});
 
 	test('설정은 다시 켜도 남고, 깨어 두기 세션은 켜자마자 깨운다', async () => {
@@ -680,7 +680,7 @@ describe('세션 허브: 도우미 전용 세션', () => {
 		assert.ok(![elsewhere.id, working.id].includes(made.id), '다른 폴더의 세션과 일하는 세션은 쓰지 않는다');
 		assert.deepEqual([made.name, made.cwd, made.model, made.effort, made.permissionMode], ['시험 작성', app, 'sonnet', 'high', 'acceptEdits'], '더 높게 고른 것은 맡긴 세션과 같게');
 		assert.equal((await find(elsewhere.id)).helperOf, undefined);
-		const system = (await hub.core.getReports()).find(report => report.kind === 'system');
+		const system = (await hub.core.getReports(undefined, true)).find(report => report.kind === 'system');
 		assert.equal(system.text, '도우미 2개 발급: 문서 정리, 시험 작성');
 	});
 });
@@ -717,11 +717,11 @@ describe('세션 허브: PC 자원 안에서 도우미 띄우기', () => {
 			rawInput: { tasks: ['화면', '엔진', '문서'].map(title => ({ title, instruction: `${title} 쪽을 맡으세요.` })) },
 		});
 		const helperNames = async () => (await sessions()).filter(session => session.helperOf === requester.id).map(session => session.name).sort();
-		await until(async () => (await hub.core.getReports()).some(report => report.kind === 'system'), '대기 보고');
+		await until(async () => (await hub.core.getReports(undefined, true)).some(report => report.kind === 'system'), '대기 보고');
 		assert.deepEqual(measured[0].sort(), [hub.agents.find(agent => agent.options.sessionId === resting.id).pid, hub.agentFor(requester.id).pid].sort());
 		assert.deepEqual(await helperNames(), []);
 		assert.equal((await sessions()).find(session => session.id === resting.id).helperOf, undefined);
-		assert.equal((await hub.core.getReports()).find(report => report.kind === 'system').text, '3개는 자원을 기다림: 화면, 엔진, 문서');
+		assert.equal((await hub.core.getReports(undefined, true)).find(report => report.kind === 'system').text, '3개는 자원을 기다림: 화면, 엔진, 문서');
 		assert.equal(await hub.core.pumpHelperQueue(), 0);
 		pc = { ...pc, cpu: 0.8 };
 		assert.equal(await hub.core.pumpHelperQueue(), 1);
@@ -747,7 +747,7 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 	let cwd;
 
 	before(async () => {
-		hub = await openHub();
+		hub = await openHub(undefined, { quickAnswer: async () => '길을 그리는 중입니다.' });
 		cwd = join(hub.dir, 'work');
 		await mkdir(join(cwd, 'shots'), { recursive: true });
 		for (const name of ['시안-1.png', '시안-2.png']) {
@@ -802,7 +802,7 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 
 		const overview = (await api('/api/overview')).json;
 		const shown = overview.questions.find(item => item.entry.id === question.id).entry;
-		const base = `/remote/question-image?session=${session.id}&q=${question.id}&i=`;
+		const base = `/remote/question-image?session=${session.id}&q=${question.id}&v=2&i=`;
 		assert.deepEqual(shown.options.map(option => [option.label, option.imageUrl]), [['카드형', `${base}0`], ['목록형', `${base}1`], ['없는 그림', undefined], ['다시 만들기', undefined]]);
 		assert.equal(JSON.stringify(shown).includes('shots'), false, 'PC 경로를 보내지 않는다');
 		const history = (await api('/api/history', { sessionId: session.id })).json;
@@ -826,6 +826,109 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		await untilSettled(hub.core, session.id);
 	});
 
+	test('휴대폰도 한 카드의 여러 질문과 그림을 모두 받고, 질문마다 고른 답을 한 번에 보낸다', async () => {
+		const session = await hub.core.createSession({ kind: 'claude', name: '마당 세션', cwd });
+		await hub.core.sendMessage(session.id, '상자와 나무를 정해 줘', []);
+		const agent = hub.agentFor(session.id);
+		await agent.reply([
+			'마당 그림입니다. ![마당](shots/시안-2.png)', '',
+			'질문: 상자는?', '1. ![둥근 상자](shots/시안-1.png) ![둥근 상자 옆](shots/시안-2.png)', '2. 네모 상자',
+			'질문(여러 개): 나무는?', '1. 소나무', '2. 참나무',
+		].join('\n'));
+		await untilSettled(hub.core, session.id);
+		const { questions } = (await api('/api/overview')).json;
+		const { entry } = questions.find(item => item.sessionId === session.id);
+		assert.deepEqual(entry.items.map(item => [item.title, !!item.multiple, item.options.map(option => [option.label, option.images?.length ?? 0])]), [
+			['상자는?', false, [['둥근 상자', 2], ['네모 상자', 0]]], ['나무는?', true, [['소나무', 0], ['참나무', 0]]],
+		]);
+		assert.deepEqual([entry.context, entry.images[0].name], ['마당 그림입니다. [이미지: 마당]', '마당']);
+		assert.equal(JSON.stringify(entry).includes('shots'), false, 'PC 경로를 보내지 않는다');
+		const urls = [...entry.items[0].options[0].images, ...entry.images].map(image => image.imageUrl);
+		for (const url of urls) {
+			assert.equal((await get(port, url, { Authorization: `Bearer ${token}` })).status, 200, url);
+		}
+
+		const answer = picks => api('/api/answer', { sessionId: session.id, questionId: entry.id, picks });
+		const partial = await answer([{ id: '1', values: ['1'] }]);
+		assert.equal(partial.status, 400);
+		assert.match(partial.json.error, /1개에 아직 답하지 않았습니다/);
+		assert.equal((await answer([{ id: '1', values: ['1'] }, { id: '2', values: ['1', '2', 7] }])).status, 200);
+		assert.equal(agent.sent.at(-1).text, '[질문 답변]\n- 상자는? → 1. 둥근 상자\n- 나무는? → 1. 소나무, 2. 참나무');
+		const answered = (await api('/api/history', { sessionId: session.id })).json.entries.find(item => item.id === entry.id);
+		assert.deepEqual(answered.picks, [{ id: '1', values: ['1'] }, { id: '2', values: ['1', '2'] }]);
+		await agent.reply('정했습니다.');
+		await untilSettled(hub.core, session.id);
+	});
+
+	test('휴대폰 관리 화면에도 일감 카드가 나오고, 보고 요청과 정리를 누를 수 있다', async () => {
+		const session = await hub.core.createSession({ kind: 'claude', cwd });
+		await hub.core.sendMessage(session.id, '지도 화면 만들어 줘', []);
+		const agent = hub.agentFor(session.id);
+		agent.emit({ type: 'tool-start', id: 'map-1', name: 'mcp__session-chat__work_status', title: '지도', rawInput: { task: '길 그리는 중', alias: '지도 화면 만들기', steps: [{ text: '길', status: 'active' }, { text: '건물', status: 'pending' }] } });
+		const board = async () => (await api('/api/overview')).json.board;
+		const card = await until(async () => (await board()).find(item => item.title === '지도 화면 만들기'), '일감 카드');
+		assert.deepEqual([card.status, card.sessions.map(item => [item.name, item.role, item.doing]), card.folder], ['doing', [['지도 화면 만들기', 'main', '길 그리는 중']], basename(cwd)], '폴더는 이름만 보낸다');
+
+		assert.equal((await api('/api/request-report', { id: '없는 일감' })).status, 400);
+		const requested = await api('/api/request-report', { id: card.id });
+		assert.deepEqual([requested.status, requested.json.sessionId], [200, session.id]);
+		const report = await until(async () => (await api('/api/overview')).json.reports.find(item => item.kind === 'progress'), '진행 보고');
+		assert.equal(report.issueKey, card.issueKey);
+
+		const cleanup = await api('/api/cleanup/start', {});
+		assert.equal(cleanup.status, 200);
+		assert.ok((await board()).some(item => item.mainId === cleanup.json.sessionId));
+		await hub.agentFor(cleanup.json.sessionId).reply('질문: 지울까요?\n1. 지움\n2. 남김');
+		await agent.reply('기다림: 건물 자료');
+	});
+
+	test('휴대폰 알림: 도우미와 중간 차례의 끝은 완료로 울리지 않는다', async () => {
+		const status = async id => (await post(port, '/remote/sessions', {}, token)).json.sessions.find(item => item.id === id)?.status;
+		const session = await hub.core.createSession({ kind: 'claude', cwd });
+		await hub.core.sendMessage(session.id, '알림 시험', []);
+		const agent = hub.agentFor(session.id);
+		const steps = done => agent.emit({ type: 'tool-start', id: `n-${done}`, name: 'mcp__session-chat__work_status', title: '알림', rawInput: { task: '알림 시험', alias: '알림 시험하기', steps: [{ text: '하기', status: done ? 'done' : 'active' }] } });
+		steps(false);
+		agent.emit({ type: 'tool-start', id: 'n-help', name: REQUEST_HELPERS, title: '도우미 요청', rawInput: { tasks: [{ title: '알림 도우미', instruction: '확인' }] } });
+		const helper = await until(async () => (await hub.core.getSnapshot()).sessions.find(item => item.helperOf === session.id), '도우미');
+		assert.deepEqual([await status(session.id), await status(helper.id)], ['working', 'idle']);
+		await agent.reply('도우미를 기다리는 중.');
+		await untilSettled(hub.core, session.id);
+		assert.equal(await status(session.id), 'working', '아직 끝난 일이 아니다');
+		await hub.agentFor(helper.id).reply('확인함.');
+		await until(() => agent.sent.some(item => item.text.startsWith('[도우미 결과]')), '결과 전달');
+		steps(true);
+		await agent.reply('다 했습니다.');
+		await untilSettled(hub.core, session.id);
+		assert.equal(await status(session.id), 'idle');
+	});
+
+	test('휴대폰 알림: 사용자가 리뷰어에게 직접 물은 답은 울리고, 끝내지 못하고 멈춘 일감은 문제로 울린다', async () => {
+		const phone = async id => { const { status, error } = (await post(port, '/remote/sessions', {}, token)).json.sessions.find(item => item.id === id); return [status, error]; };
+		const reviewer = await hub.core.createSession({ kind: 'claude', cwd, name: '알림 리뷰어' });
+		await hub.core.updateSession(reviewer.id, { reviewer: { role: '코드 검토', scope: '코드를 고친 뒤' } });
+		await hub.core.sendMessage(reviewer.id, '지금 몇 개 밀렸나요?', []);
+		assert.deepEqual(await phone(reviewer.id), ['working', false]);
+		await hub.agentFor(reviewer.id).reply('두 개 밀렸습니다.');
+		await untilSettled(hub.core, reviewer.id);
+		assert.deepEqual(await phone(reviewer.id), ['idle', false], '일하는 중에서 쉬는 중으로 바뀌어야 휴대폰이 울린다');
+		await hub.core.updateSession(reviewer.id, { reviewer: null });
+
+		const session = await hub.core.createSession({ kind: 'claude', cwd });
+		await hub.core.sendMessage(session.id, '배포 알림 시험', []);
+		const agent = hub.agentFor(session.id);
+		agent.emit({ type: 'tool-start', id: 'stuck', name: 'mcp__session-chat__work_status', title: '배포', rawInput: { task: '배포', alias: '배포 알림 시험하기', steps: [{ text: '빌드', status: 'done' }, { text: '올리기', status: 'active' }] } });
+		await agent.reply('빌드했습니다.');
+		await untilSettled(hub.core, session.id);
+		assert.deepEqual(await phone(session.id), ['working', false]);
+		for (let step = 1; step <= 3; step++) {
+			if (!(await hub.core.pushUnfinishedTasks(Date.now() + step * 30 * 60_000)).length) { break; }
+			await agent.reply('아직입니다.');
+			await untilSettled(hub.core, session.id);
+		}
+		assert.deepEqual(await phone(session.id), ['idle', true]);
+	});
+
 	test('휴대폰에서 받을 세션을 미리 보고 알아서 맡기며, 깨어 두기·서두르기·정리 시간을 바꾼다', async () => {
 		const plan = (await api('/api/dispatch-plan', { text: '시안 세션 목록형으로 화면 만들어줘' })).json;
 		const [session] = (await hub.core.getSnapshot()).sessions;
@@ -842,7 +945,8 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		const overview = (await api('/api/overview')).json;
 		const card = overview.sessions.find(item => item.id === session.id);
 		assert.deepEqual([card.keepAwake, overview.idleCleanupMs], [true, 3 * 60 * 60 * 1000]);
-		const instruction = overview.reports.find(report => report.kind === 'instruction');
+		assert.ok(!overview.reports.some(report => report.kind === 'instruction'), '휴대폰 보고에도 보낸 지시는 올리지 않는다');
+		const instruction = (await hub.core.getReports(undefined, true)).find(report => report.kind === 'instruction');
 		assert.deepEqual([instruction.route, instruction.targets], ['continue', ['시안 세션']]);
 		await hub.agentFor(session.id).reply('화면을 만들었습니다.');
 		await untilSettled(hub.core, session.id);

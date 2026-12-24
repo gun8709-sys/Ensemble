@@ -1,4 +1,4 @@
-// 검토 중인 일감을 완료로 보내는 단추. 일감 카드·일감 상세·담당 세션의 대화와 관리창 카드가 함께 쓴다.
+// 검토 중인 일감을 완료로 보내는 단추. 관리창의 일감 카드, 일감 보드·상세, 담당 세션의 대화가 함께 쓴다.
 
 import { CheckCircle2 } from 'lucide-react';
 import type { ISessionHubSession, ITask } from '@core/sessionHub';
@@ -16,7 +16,9 @@ export function useSessionReview(session: ISessionHubSession): { readonly review
 	return { review, locked };
 }
 
-async function approveTask(task: ITask): Promise<void> {
+type ReviewTask = Pick<ITask, 'issueKey' | 'title'>;
+
+export async function approveTask(task: ReviewTask): Promise<void> {
 	if (!await confirmAction('검토 완료', `${task.issueKey} ${task.title || ''} 일감을 완료로 보낼까요?`, '완료로 보내기')) {
 		return;
 	}
@@ -25,7 +27,7 @@ async function approveTask(task: ITask): Promise<void> {
 	}
 }
 
-export function ApproveButton({ task, size }: { task: ITask; size?: 'xs' }) {
+export function ApproveButton({ task, size }: { task: ReviewTask; size?: 'xs' }) {
 	// 카드 안에서도 쓰므로 누름이 카드로 번지지 않게 한다. 빈 title 은 카드의 풍선을 가린다.
 	return <IconButton icon={CheckCircle2} size={size} tone="accent" title="" aria-label={`${task.issueKey} 완료로 보내기`} label="검토 완료 · 완료로 보내기"
 		onClick={event => { event.stopPropagation(); void approveTask(task); }}

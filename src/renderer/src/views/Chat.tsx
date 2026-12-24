@@ -2,13 +2,13 @@
 
 import { AnimatePresence, motion } from 'motion/react';
 import {
-	ArrowDown, ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, FileText, FolderOpen, Globe, Info, Loader2, Zap, MessagesSquare,
-	MoreHorizontal, Paperclip, Pencil, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, TriangleAlert, Wrench, XCircle,
+	ArrowDown, ArrowRightLeft, Brain, Check, ChevronRight, Cpu, Clock, CopyCheck, Eye, EyeOff, FileText, FolderOpen, Globe, Info, ListChecks, Loader2, Zap, MessagesSquare,
+	MoreHorizontal, Paperclip, Pencil, Plus, Search, Send, ShieldAlert, ShieldCheck, Square, SquareTerminal, Trash2, TriangleAlert, Wrench, XCircle,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { IProviderOptions, ISessionHubSession, IToolEntry, ITask, SessionEntry } from '@core/sessionHub';
 import { ApproveButton, useSessionReview } from '../components/ApproveTask';
-import { Menu } from '../components/Floating';
+import { ContextMenu, Menu } from '../components/Floating';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
 import { ReviewerMark } from '../components/ReviewerDialog';
@@ -28,24 +28,29 @@ import { wordRanges } from '../lib/foundWords';
 import { FIND_KEY, useFindKey, useNow, useSession, useSessions } from '../lib/hooks';
 import { effortsFor, sessionModelChoices } from '../lib/models';
 import { clearFound, foundIn, navigate, openChat } from '../lib/nav';
+import { withPicks } from '../lib/openPicks';
 import { useListChoice } from '../components/useListChoice';
-import { groupLabels, sessionSections, sortLabels } from '../lib/sessionListSort';
+import { groupLabels, isHelperSession, keepReason, sessionSections, sortLabels } from '../lib/sessionListSort';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
-import { attempt, chatHistoryLifetime, loadHistory, useStore } from '../lib/store';
-import { isHelperSession, renameSession, sessionMenu } from './AgentCard';
+import { attempt, chatHistoryLifetime, getState, loadHistory, toast, useStore } from '../lib/store';
 import { ChatFind } from './ChatFind';
 import { openNewSession } from './NewSession';
 import { QuestionCard } from './Question';
+import { deleteSessions, renameSession, sessionMenu } from './SessionMenu';
 
 // ---- 세션 목록 ----
 
-function SessionRow({ session, active }: { session: ISessionHubSession; active: boolean }) {
+/** 세션 목록의 한 줄. picked 가 있으면 여러 세션을 고르는 중이라 누르면 골라진다. */
+function SessionRow({ session, active, picked, onPick }: { session: ISessionHubSession; active: boolean; picked?: boolean; onPick: (id: string) => void }) {
 	return (
+		<ContextMenu items={() => sessionMenu(session)}>
 		<button
 			type="button"
-			onClick={() => openChat(session.id)}
-			className={cx('group relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors', active ? 'text-fg' : 'text-muted hover:bg-sunken hover:text-fg')}
+			aria-pressed={picked}
+			onClick={event => picked !== undefined || event.ctrlKey || event.metaKey ? onPick(session.id) : openChat(session.id)}
+			className={cx('group relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors', active ? 'text-fg' : 'text-muted hover:bg-sunken hover:text-fg', session.hidden && 'opacity-60')}
 		>
+			{picked !== undefined && <span className={cx('relative z-[1] flex h-4 w-4 shrink-0 items-center justify-center rounded border', picked ? 'border-accent bg-accent text-white' : 'border-line-strong')}>{picked && <Check size={11} strokeWidth={3} />}</span>}
 			{active && <motion.span layoutId="chat-active" className="grad-pill absolute inset-0 rounded-lg" transition={{ duration: 0.22, ease: EASE }} />}
 			<span className="relative flex items-center gap-2"><StateDot state={session.state} questions={session.pendingQuestions} /><KindGlyph kind={session.kind} size={12} /></span>
 			<span className="relative min-w-0 flex-1">
@@ -53,11 +58,13 @@ function SessionRow({ session, active }: { session: ISessionHubSession; active: 
 					<span className="truncate text-[12.5px] font-medium">{session.name}</span>
 					{isHelperSession(session) && <Chip tone="accent">도우미</Chip>}
 					<ReviewerMark session={session} size={12} />
+					{session.hidden && <EyeOff size={11} className="shrink-0" aria-label="숨긴 세션" />}
 				</span>
 				<span className="block truncate text-[11px] text-faint">{session.work?.task ?? session.lastActivity ?? folderLabel((session.mainFolder ?? session.cwd), session.id)}</span>
 			</span>
 			{session.pendingQuestions > 0 && <span className="relative rounded-full bg-warn px-1.5 text-[10px] font-semibold text-white">{session.pendingQuestions}</span>}
 		</button>
+		</ContextMenu>
 	);
 }
 
@@ -68,13 +75,44 @@ function SessionList({ activeId }: { activeId: string | undefined }) {
 	const tasks = useStore(state => state.tasks);
 	const [sort, sortSelect] = useListChoice('chat.sessionSort', sortLabels, 'recent', '세션 정렬');
 	const [grouping, groupSelect] = useListChoice('chat.sessionGrouping', groupLabels, 'kind', '세션 묶기');
-	const sections = useMemo(() => sessionSections(sessions, groups ?? [], tasks, sort, grouping, query),
-		[sessions, groups, tasks, sort, grouping, query]);
+	const [showHidden, setShowHidden] = useState(false);
+	/** 한꺼번에 지우려고 고른 세션. 고르는 중이 아니면 없다. */
+	const [picking, setPicking] = useState<readonly string[]>();
+	const hidden = useMemo(() => sessions.filter(session => session.hidden).length, [sessions]);
+	// 보고 있는 세션은 숨겼어도 목록에 둔다.
+	const listed = useMemo(() => showHidden ? sessions : sessions.filter(session => !session.hidden || session.id === activeId), [sessions, showHidden, activeId]);
+	const sections = useMemo(() => sessionSections(listed, groups ?? [], tasks, sort, grouping, query),
+		[listed, groups, tasks, sort, grouping, query]);
+	/** 한꺼번에 지울 수 있는 것은 지금 목록에 보이는 세션뿐이다. 고른 뒤 검색하거나 숨긴 세션을 감춰 안 보이게 된 것은 세지도 지우지도 않는다. */
+	const pickable = useMemo(() => sections.flatMap(section => section.items).filter(session => !keepReason(session, sessions)), [sections, sessions]);
+	const picked = useMemo(() => pickable.filter(session => picking?.includes(session.id)), [pickable, picking]);
+	const unseen = useMemo(() => sessions.filter(session => picking?.includes(session.id)).length - picked.length, [sessions, picking, picked]);
+	const allPicked = pickable.length > 0 && picked.length === pickable.length;
+	const list = useRef<HTMLDivElement>(null);
+	const choosing = !!picking;
+	// 고르기를 시작하면 목록 아래에 띠가 생긴다. 맨 아래 줄을 골랐으면 띠에 가리지 않게 보이는 데까지만 올린다.
+	useEffect(() => {
+		if (choosing) {
+			list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
+		}
+	}, [choosing]);
+	const pick = useCallback((id: string) => {
+		const all = getState().snapshot?.sessions ?? [];
+		const session = all.find(item => item.id === id);
+		const reason = session && keepReason(session, all);
+		if (reason) {
+			toast(reason, 'error');
+			return;
+		}
+		setPicking(current => current?.includes(id) ? current.filter(item => item !== id) : [...(current ?? []), id]);
+	}, []);
 
 	return (
 		<div className="flex w-64 @max-[54rem]/chat:w-52 shrink-0 flex-col border-r border-line bg-bg">
 			<div className="drag flex h-12 items-center gap-1 px-3">
 				<div className="flex-1 text-[13px] font-semibold">대화</div>
+				{(hidden > 0 || showHidden) && <IconButton icon={showHidden ? Eye : EyeOff} label={showHidden ? '숨긴 세션 감추기' : `숨긴 세션 ${hidden}개도 보기`} active={showHidden} onClick={() => setShowHidden(!showHidden)} />}
+				<IconButton icon={ListChecks} label={picking ? '그만 고르기' : '여러 세션 골라 지우기 (Ctrl+클릭)'} active={!!picking} onClick={() => setPicking(picking ? undefined : [])} />
 				<IconButton icon={Plus} label="새 세션" onClick={() => openNewSession()} />
 			</div>
 			<div className="px-2 pb-2">
@@ -87,15 +125,23 @@ function SessionList({ activeId }: { activeId: string | undefined }) {
 				{sortSelect}
 				{groupSelect}
 			</div>
-			<div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+			<div ref={list} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
 				{sections.map(section => (
 					<div key={section.id || 'loose'} className="mb-2">
 						{section.name && <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold tracking-wide text-faint">{section.name} · {section.items.length}</div>}
-						{section.items.map(session => <SessionRow key={session.id} session={session} active={session.id === activeId} />)}
+						{section.items.map(session => <SessionRow key={session.id} session={session} active={session.id === activeId} picked={picking?.includes(session.id)} onPick={pick} />)}
 					</div>
 				))}
 				{!sections.length && <div className="px-2 py-6 text-center text-[12px] text-faint">{query ? '맞는 세션이 없습니다' : '세션이 없습니다'}</div>}
 			</div>
+			{/* 목록 위에 두면 나타날 때 줄이 밀려, 누르려던 세션이 다른 세션으로 바뀐다. */}
+			{picking && (
+				<div className="m-2 mt-1 flex items-center gap-1 rounded-lg bg-accent-soft py-1 pl-2 pr-1 text-[12px]">
+					<span className="min-w-0 flex-1 truncate font-medium text-accent">{picked.length}개 고름{unseen > 0 && ` · 안 보이는 ${unseen}개는 빼고`}</span>
+					<IconButton icon={CopyCheck} size="xs" label={allPicked ? '모두 풀기' : '보이는 세션 모두 고르기'} disabled={!pickable.length} onClick={() => setPicking(allPicked ? [] : pickable.map(session => session.id))} />
+					<IconButton icon={Trash2} size="xs" tone="danger" label="고른 세션 지우기" disabled={!picked.length} onClick={() => void deleteSessions(picked, left => setPicking(left.length ? left : undefined))} />
+				</div>
+			)}
 		</div>
 	);
 }
@@ -308,8 +354,9 @@ function Composer({ session, options, review, locked, autoFocus }: { review: ITa
 			return;
 		}
 		setSending(true);
-		const request = reviewKey ? hub.sendBetweenSessions(undefined, session.id, value, reviewKey, attachments)
-			: hub.sendMessage(session.id, value, attachments);
+		const body = withPicks(session.id, value);
+		const request = reviewKey ? hub.sendBetweenSessions(undefined, session.id, body, reviewKey, attachments)
+			: hub.sendMessage(session.id, body, attachments);
 		const ok = await attempt(request.then(() => true), reviewKey ? '피드백을 보내지 못했습니다' : '보내지 못했습니다');
 		if (ok) {
 			clear();
@@ -456,11 +503,12 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 	/** 그리는 범위. 없으면 최근 PAGE 개이고, end 가 있으면 새 글과 떨어진 앞부분이다. */
 	const [range, setRange] = useState<{ readonly start: number; readonly end?: number }>();
 	/** 대화 안 검색 줄이 처음 찾을 검색어와 글. 없으면 줄이 닫혀 있다. */
-	const [find, setFind] = useState(() => foundIn(session.id));
+	const [opened] = useState(() => foundIn(session.id));
+	const [find, setFind] = useState(opened?.query ? opened : undefined);
 	/** 검색해서 보고 있는 글. */
 	const [target, setTarget] = useState<{ readonly entryId: string; readonly words: readonly string[] }>();
 	const scroller = useRef<HTMLDivElement>(null);
-	const stick = useRef(!find);
+	const stick = useRef(!opened);
 	/** 이전 대화를 더 그리기 직전, 보던 자리에서 끝까지의 높이. 그린 뒤 같은 자리로 맞춘다. */
 	const below = useRef<number>(undefined);
 	const [showLatest, setShowLatest] = useState(false);
@@ -571,6 +619,18 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 		setRange(index >= start && index < (end ?? count) ? { start, end } : { start: from, end: until(from + PAGE) });
 		setTarget({ entryId, words });
 	};
+	// 관리창의 질문 카드에서 왔으면 그 질문을 보인다. 대화에 없으면 끝을 보인다.
+	useEffect(() => {
+		if (hasHistory && opened?.entryId && !opened.query) {
+			if (history!.some(entry => entry.id === opened.entryId)) {
+				showFound(opened.entryId, []);
+			} else {
+				showLast();
+			}
+		}
+		// 대화를 처음 받았을 때 한 번만 옮긴다.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [hasHistory]);
 	const closeFind = () => {
 		setFind(undefined);
 		setTarget(undefined);
@@ -591,7 +651,7 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 					{!history && <div className="flex justify-center py-10 text-faint"><Loader2 className="animate-spin" size={18} /></div>}
 					{history && !history.length && <Empty icon={MessagesSquare} title="아직 대화가 없습니다">아래에 첫 메시지를 적어 보세요. 첫 메시지를 보내면 에이전트가 깨어납니다.</Empty>}
 					{shown.map(entry => (
-						<motion.div key={entry.id} data-entry={entry.id} className={entry.id === target?.entryId ? 'found-entry' : undefined} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: EASE }}>
+						<motion.div key={entry.id} data-entry={entry.id} className={entry.id === target?.entryId && (find || entry.type !== 'question' || entry.answer === undefined) ? 'found-entry' : undefined} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: EASE }}>
 							<Entry entry={entry} sessionId={session.id} />
 						</motion.div>
 					))}
@@ -618,7 +678,7 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 export function ChatView({ sessionId }: { sessionId: string | undefined }) {
 	const sessions = useSessions();
 	const ready = useStore(state => state.ready);
-	const fallback = sessionId ?? sessions.toSorted((a, b) => b.lastActivityAt - a.lastActivityAt)[0]?.id;
+	const fallback = sessionId ?? sessions.filter(item => !item.hidden).toSorted((a, b) => b.lastActivityAt - a.lastActivityAt)[0]?.id;
 	const session = useSession(fallback);
 
 	useEffect(() => {

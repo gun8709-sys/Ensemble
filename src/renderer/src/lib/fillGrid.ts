@@ -3,54 +3,73 @@
 import { RefObject, useLayoutEffect, useState } from 'react';
 
 /** 읽기 좋은 최소 카드 크기(px). 이보다 작아지면 크기를 줄이지 않고 아래로 넘긴다. */
-export const CARD_MIN_WIDTH = 300;
+const CARD_MIN_WIDTH = 330;
 const CARD_MIN_HEIGHT = 200;
 /** 카드 가로세로 비의 목표. 이 비에 가까운 배치를 고른다(너무 길쭉하거나 납작하지 않게). */
 const TARGET_RATIO = 1.45;
 
 interface IFillGrid {
-	/** 열 수. undefined 면 넓이에 맞춰 알아서(넘치는 경우). */
-	readonly columns: number | undefined;
-	/** 줄 높이(px). 카드 내용이 더 길면 그만큼 늘어난다. */
-	readonly rowHeight: number;
+	readonly columns: number;
+	/** 카드 하나의 너비(px). */
+	readonly cardWidth: number;
+	/** 줄마다의 높이(px). 카드 내용이 더 길면 그만큼 늘어난다. */
+	readonly rows: readonly number[];
+}
+
+const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+
+/** 줄마다 필요한 높이(needs)를 지키면서 남는 자리(room)를 낮은 줄부터 채워, 줄 높이를 되도록 고르게 한다. */
+function levelRows(needs: readonly number[], room: number): number[] {
+	let level = 0;
+	let left = room;
+	let count = needs.length;
+	// 고른 높이보다 더 필요한 줄은 필요한 만큼 주고, 나머지 줄끼리 다시 나눈다.
+	for (const need of [...needs].sort((a, b) => b - a)) {
+		level = Math.floor(left / count);
+		if (need <= level) {
+			break;
+		}
+		left -= need;
+		count--;
+	}
+	return needs.map(need => Math.max(need, level));
 }
 
 /**
- * 빈 자리(width × height)에 묶음별 카드 수(counts)를 놓을 열 수와 줄 높이를 고른다.
- * 모든 묶음은 같은 열 수를 쓴다. 최소 크기를 지키며 다 들어가는 배치가 없으면 columns 는 undefined.
+ * 빈 자리(width × height)에 카드들을 놓을 열 수와 줄 높이를 고른다. cards 는 카드 너비를 주면 카드마다 적어도 필요한 높이(보이는 차례)를 준다.
+ * 다 들어가는 배치가 없으면 넓이에 들어가는 만큼 놓고 아래로 넘긴다.
  */
-function planFillGrid(width: number, height: number, counts: readonly number[], gap: number): IFillGrid {
-	const total = counts.reduce((sum, count) => sum + count, 0);
-	if (!total || width <= 0 || height <= 0) {
-		return { columns: undefined, rowHeight: CARD_MIN_HEIGHT };
-	}
-	const maxColumns = Math.max(1, Math.floor((width + gap) / (CARD_MIN_WIDTH + gap)));
-	let best: { columns: number; rowHeight: number; score: number } | undefined;
-	for (let columns = 1; columns <= Math.min(maxColumns, total); columns++) {
-		const rows = counts.reduce((sum, count) => sum + Math.ceil(count / columns), 0);
+function planFillGrid(width: number, height: number, cards: (cardWidth: number) => readonly number[], gap: number): IFillGrid {
+	const count = cards(width).length;
+	const maxColumns = Math.max(1, Math.min(count, Math.floor((width + gap) / (CARD_MIN_WIDTH + gap))));
+	const layout = (columns: number): IFillGrid => {
 		const cardWidth = (width - gap * (columns - 1)) / columns;
-		const rowHeight = Math.floor((height - gap * (rows - 1)) / rows) - 1;
-		if (rowHeight < CARD_MIN_HEIGHT) {
+		const needs = cards(cardWidth);
+		return { columns, cardWidth, rows: Array.from({ length: Math.ceil(count / columns) }, (_, row) => Math.max(CARD_MIN_HEIGHT, ...needs.slice(row * columns, (row + 1) * columns))) };
+	};
+	let best: IFillGrid & { readonly score: number } | undefined;
+	for (let columns = 1; columns <= maxColumns; columns++) {
+		const plan = layout(columns);
+		const room = height - gap * (plan.rows.length - 1) - 1;
+		if (!count || sum(plan.rows) > room) {
 			continue;
 		}
 		// 목표 비에서 얼마나 먼지(로그 비). 빈 칸이 많은 배치는 조금 덜 좋게 본다.
-		const empty = rows * columns - total;
-		const score = Math.abs(Math.log(cardWidth / rowHeight / TARGET_RATIO)) + empty * 0.08;
+		const score = Math.abs(Math.log(plan.cardWidth / (room / plan.rows.length) / TARGET_RATIO)) + (plan.rows.length * columns - count) * 0.08;
 		if (!best || score < best.score) {
-			best = { columns, rowHeight, score };
+			best = { ...plan, rows: levelRows(plan.rows, room), score };
 		}
 	}
-	return best ? { columns: best.columns, rowHeight: best.rowHeight } : { columns: undefined, rowHeight: CARD_MIN_HEIGHT };
+	return best ?? layout(maxColumns);
 }
 
 /**
  * 스크롤 상자(scroller) 안에서 카드 격자가 쓸 수 있는 자리를 재어 배치를 고른다.
- * 카드 말고 자리를 차지하는 것(질문함, 묶음 제목)에는 data-fill-extra 를 붙여 두면 그 높이(바깥 여백 포함)를 뺀다.
- * reserve 는 그 밖에 늘 비워 둘 높이(묶음 사이 여백 등).
+ * 카드 말고 자리를 차지하는 것(‘확인할 것’ 등)에는 data-fill-extra 를 붙여 두면 그 높이(바깥 여백 포함)를 뺀다.
+ * reserve 는 그 밖에 늘 비워 둘 높이(격자 아래 여백 등).
  */
-export function useFillGrid(scroller: RefObject<HTMLElement | null>, counts: readonly number[], gap: number, reserve = 0): IFillGrid {
-	const [plan, setPlan] = useState<IFillGrid>({ columns: undefined, rowHeight: CARD_MIN_HEIGHT });
-	const key = counts.join(',');
+export function useFillGrid(scroller: RefObject<HTMLElement | null>, cards: (cardWidth: number) => readonly number[], gap: number, reserve = 0): IFillGrid {
+	const [size, setSize] = useState({ width: 0, height: 0 });
 	useLayoutEffect(() => {
 		const element = scroller.current;
 		if (!element) {
@@ -64,8 +83,7 @@ export function useFillGrid(scroller: RefObject<HTMLElement | null>, counts: rea
 				const box = getComputedStyle(extra);
 				height -= extra.offsetHeight + parseFloat(box.marginTop) + parseFloat(box.marginBottom);
 			}
-			const next = planFillGrid(width, height, counts, gap);
-			setPlan(current => current.columns === next.columns && current.rowHeight === next.rowHeight ? current : next);
+			setSize(current => current.width === width && current.height === height ? current : { width, height });
 		};
 		measure();
 		const observer = new ResizeObserver(measure);
@@ -74,8 +92,6 @@ export function useFillGrid(scroller: RefObject<HTMLElement | null>, counts: rea
 			observer.observe(extra);
 		}
 		return () => observer.disconnect();
-		// counts 는 key 로 본다.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [scroller, key, gap, reserve]);
-	return plan;
+	}, [scroller, reserve]);
+	return planFillGrid(size.width, size.height, cards, gap);
 }

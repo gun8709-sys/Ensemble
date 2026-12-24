@@ -39,7 +39,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('beforeunload', flush);
 
-function getDraft(key: string): string {
+export function getDraft(key: string): string {
 	return drafts[key] ?? '';
 }
 

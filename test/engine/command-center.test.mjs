@@ -109,6 +109,17 @@ describe('관리창: 작업 기록과 보고', () => {
 		}, '알린 작업이 보임');
 		assert.deepEqual([busy.title, busy.done, busy.steps.length, busy.instruction], ['세션 만료 처리 고치기', 1, 3, '로그인 화면의 세션 만료 오류를 고쳐 주세요']);
 
+		// 남은 단계가 있는 채로 차례를 끝내면 중간 말이라 관리창에 올리지 않는다.
+		await agent.reply('원인을 찾아 고치는 중입니다.');
+		await untilSettled(core, session.id);
+		assert.deepEqual(await core.getReports(), []);
+		assert.deepEqual([(await sessionOf(core, session.id)).work.reportQuiet, (await core.getReports(1, true))[0].text], [true, '원인을 찾아 고치는 중입니다.']);
+
+		await core.sendMessage(session.id, '이어서 끝내 주세요', []);
+		agent.emit({
+			type: 'tool-start', id: 't3', name: 'mcp__session-chat__work_status', title: '마무리',
+			rawInput: { task: '세션 만료 처리 고치기', steps: [{ text: '원인 찾기', status: 'done' }, { text: '토큰 갱신 고치기', status: 'done' }, { text: '시험', status: 'done' }] },
+		});
 		await agent.reply('토큰 갱신 순서를 고쳤고 시험이 통과했습니다.');
 		await untilSettled(core, session.id);
 		const done = work.describeWork((await sessionOf(core, session.id)).work);
@@ -116,11 +127,14 @@ describe('관리창: 작업 기록과 보고', () => {
 		const [latest] = await core.getReports(1);
 		assert.deepEqual([latest.kind, latest.sessionId, latest.sessionName, latest.text], ['done', session.id, '로그인 담당', '토큰 갱신 순서를 고쳤고 시험이 통과했습니다.']);
 
-		// 다음 지시를 받으면 지난 작업과 보고는 지난 것이 된다.
+		// 단계를 다 끝냈으므로 일감은 검토로 넘어간다. 완료로 옮긴 뒤 다음 지시를 받으면 지난 작업과 보고는 지난 것이 된다.
+		await core.setTaskStatus(latest.issueKey, 'done');
 		await core.sendMessage(session.id, '이번엔 회원가입 화면', []);
 		const next = work.describeWork((await sessionOf(core, session.id)).work);
 		assert.deepEqual([next.title, next.source, next.steps.length, next.report], ['이번엔 회원가입 화면', 'instruction', 0, undefined]);
-		await agent.reply('확인했습니다.');
+		// 새 일감은 빈 대화에서 시작하므로 프로세스도 새로 뜬다.
+		assert.notEqual(hub.agentFor(session.id), agent);
+		await hub.agentFor(session.id).reply('확인했습니다.');
 		await untilSettled(core, session.id);
 	});
 
@@ -141,17 +155,18 @@ describe('관리창: 작업 기록과 보고', () => {
 
 		await core.interrupt(session.id);
 		await untilSettled(core, session.id);
-		const [latest] = await core.getReports(1);
-		assert.deepEqual([latest.kind, latest.sessionName, latest.text], ['failed', '할 일 목록', '중단했습니다.']);
+		assert.ok(!(await core.getReports()).some(report => report.text === '중단했습니다.'), '사용자가 멈춘 것은 관리창 보고에 올리지 않는다');
+		const [stopped] = await core.getReports(1, true);
+		assert.deepEqual([stopped.kind, stopped.sessionName, stopped.text], ['failed', '할 일 목록', '중단했습니다.']);
 		assert.equal(work.describeWork((await sessionOf(core, session.id)).work).reportOk, false);
 	});
 
 	test('보고는 앱을 다시 켜도 남는다', async () => {
-		const before = await hub.core.getReports();
+		const before = await hub.core.getReports(undefined, true);
 		assert.ok(before.length >= 2);
 		await hub.close();
 		hub = await openHub(hub.dir);
-		const reopened = await hub.core.getReports();
+		const reopened = await hub.core.getReports(undefined, true);
 		assert.deepEqual(reopened.map(report => report.id), before.map(report => report.id));
 	});
 });
@@ -199,7 +214,8 @@ describe('관리창: 질문함과 일괄 지시', () => {
 
 		// 일괄 지시를 받았어도 질문은 그대로 답을 기다린다.
 		assert.equal((await core.getPendingQuestions()).length, 2);
-		const [instruction] = await core.getReports(1);
+		assert.ok(!(await core.getReports()).some(report => report.kind === 'instruction'), '사용자가 보낸 지시는 보고로 올리지 않는다');
+		const [instruction] = await core.getReports(1, true);
 		assert.deepEqual([instruction.kind, instruction.targets], ['instruction', ['질문하는 세션', '권한 묻는 세션', '조용한 세션']]);
 
 		// 질문함에서 답하면 목록에서 빠진다.

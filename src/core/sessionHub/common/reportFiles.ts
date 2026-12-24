@@ -21,7 +21,7 @@ export interface IReportFile {
 }
 
 const KINDS: Record<string, ReportFileKind> = {
-	glb: 'file', fbx: 'file',
+	glb: 'file', fbx: 'file', obj: 'file',
 	png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image', svg: 'image',
 	mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
 	mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio',

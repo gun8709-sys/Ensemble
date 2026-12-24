@@ -745,7 +745,9 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal(hub.agentFor(first).sent.at(-1).text, '진행 상황을 보고해 주세요');
 
 		const reports = (await api(mobile, phone.token, '/api/reports', { limit: 5 })).json.reports;
-		assert.deepEqual([reports[0].kind, reports[0].targets], ['instruction', ['관리 시험 1', '관리 시험 2']]);
+		assert.ok(!reports.some(report => report.kind === 'instruction'), '보낸 지시는 보고로 올리지 않는다');
+		const [instruction] = await hub.core.getReports(1, true);
+		assert.deepEqual([instruction.kind, instruction.targets], ['instruction', ['관리 시험 1', '관리 시험 2']]);
 		assert.equal((await api(mobile, phone.token, '/api/broadcast', { sessionIds: [first], text: '  ' })).status, 400);
 
 		// 질문함에서 답한다.

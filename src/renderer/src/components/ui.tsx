@@ -232,7 +232,7 @@ export function Empty({ icon: Icon, title, children }: { icon: LucideIcon; title
 		<div className="flex flex-col items-center justify-center gap-2 py-14 text-center text-muted">
 			<div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sunken"><Icon size={22} className="text-faint" /></div>
 			<div className="text-[13px] font-medium text-fg">{title}</div>
-			{children && <div className="max-w-sm text-[12px]">{children}</div>}
+			{children && <div className="max-w-sm text-[12px] [text-wrap:balance]">{children}</div>}
 		</div>
 	);
 }

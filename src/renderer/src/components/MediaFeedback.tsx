@@ -3,6 +3,7 @@ import { hub } from '../lib/engine';
 import { useSessions } from '../lib/hooks';
 import { SessionKind } from '@core/sessionHub';
 import { navigate, openChat } from '../lib/nav';
+import { withPicks } from '../lib/openPicks';
 import { closeImageViewer } from './ImageViewer';
 import { setVideo } from './VideoViewer';
 import { toast, useStore } from '../lib/store';
@@ -98,9 +99,9 @@ function Editor({ item }: { item: Frame }) {
 			return;
 		}
 		if (review && session.issueKey) {
-			await hub.sendBetweenSessions(undefined, session.id, message, session.issueKey, [attachment]);
+			await hub.sendBetweenSessions(undefined, session.id, withPicks(session.id, message), session.issueKey, [attachment]);
 		} else {
-			await hub.sendMessage(session.id, message, [attachment]);
+			await hub.sendMessage(session.id, withPicks(session.id, message), [attachment]);
 		}
 		update();
 		toast(session.name + '에 피드백을 보냈습니다', 'ok');

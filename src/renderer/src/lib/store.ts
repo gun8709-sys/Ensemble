@@ -218,7 +218,7 @@ function forgetHistory(sessionId: string): void {
 }
 
 const reportListeners = new Set<(report: ISessionReport) => void>();
-/** 새 보고를 들을 때 (데스크톱 알림 등). */
+/** 새 보고를 들을 때 (데스크톱 알림 등). 알리지 않는 기록(quiet)은 오지 않는다. */
 export function onReport(listener: (report: ISessionReport) => void): () => void {
 	reportListeners.add(listener);
 	return () => reportListeners.delete(listener);
@@ -277,6 +277,10 @@ export function startStore(): void {
 				return;
 			case 'report': {
 				const report = data as ISessionReport;
+				if (report.quiet) {
+					// 알리지 않는 기록. 일감 상세가 그 일감의 보고서를 볼 때 따로 받는다.
+					return;
+				}
 				setState(current => ({ reports: [report, ...current.reports.filter(item => item.id !== report.id)].slice(0, 300) }));
 				for (const listener of reportListeners) {
 					listener(report);

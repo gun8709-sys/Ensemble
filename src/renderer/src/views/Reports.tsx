@@ -1,95 +1,95 @@
-// 보고 흐름: 세션이 끝내고 남긴 보고, 멈춤, 질문, 관리창 지시, 앙상블이 한 일.
+// 보고 흐름: 일감을 마치고 남긴 완료 보고, 사용자가 요청해 받은 진행 보고와 답, 끝내지 못하고 멈춘 일.
 
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertOctagon, ArrowUpRight, Bot, CheckCircle2, ChevronDown, FileText, Film, Image as ImageIcon, Inbox, MessageCircleQuestion, Megaphone, MessageSquareReply, Music, Reply, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertOctagon, ArrowUpRight, CheckCircle2, ChevronDown, ClipboardList, Inbox, MessageSquareReply, Reply, Search, X } from 'lucide-react';
+import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { findMarkdownLinks } from '@core/markdownPaths';
 import type { ISessionReport } from '@core/sessionHub';
 import { Tip } from '../components/Floating';
 import { Markdown } from '../components/Markdown';
 import { Chip, EASE, Empty, Segmented } from '../components/ui';
-import { hub, native } from '../lib/engine';
+import { ReportMedia } from '../components/ReportMedia';
+import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration } from '../lib/format';
-import { isModelPath, localImageUrl, openLocalFile } from '../lib/localFiles';
-import { openModelViewer } from '../components/ModelViewer';
-import { type IViewerImage, openImageViewer } from '../components/ImageViewer';
-import { openVideoViewer } from '../components/VideoViewer';
 import { openNewSession } from './NewSession';
-import { useSession } from '../lib/hooks';
-import { openChat } from '../lib/nav';
-import { attempt, useStore } from '../lib/store';
+import { useNow } from '../lib/hooks';
+import { navigate, openChat } from '../lib/nav';
+import { attempt, getState, useStore } from '../lib/store';
 
-const KIND = {
-	done: { icon: CheckCircle2, color: 'text-ok', label: '보고' },
+type FeedKind = 'done' | 'failed' | 'progress' | 'answer';
+
+const KIND: Record<FeedKind, { readonly icon: typeof CheckCircle2; readonly color: string; readonly label: string }> = {
+	done: { icon: CheckCircle2, color: 'text-ok', label: '완료 보고' },
+	progress: { icon: ClipboardList, color: 'text-accent', label: '진행 보고' },
 	failed: { icon: AlertOctagon, color: 'text-bad', label: '멈춤' },
-	question: { icon: MessageCircleQuestion, color: 'text-warn', label: '질문' },
-	instruction: { icon: Megaphone, color: 'text-accent', label: '지시' },
-	system: { icon: Bot, color: 'text-muted', label: '앙상블' },
 	answer: { icon: Reply, color: 'text-accent', label: '답' },
-} as const;
+};
 
-const ROUTE_LABEL: Record<string, string> = { continue: '하던 세션', idle: '쉬던 세션', new: '새 세션', chosen: '직접 고름' };
-
-/** 보고에 딸린 그림 파일들(그림 보기 창에서 넘겨 보기용). */
-function imageFiles(files: ISessionReport['files']): IViewerImage[] {
-	return (files ?? []).flatMap(file => {
-		const src = file.kind === 'image' ? localImageUrl(file.path) : undefined;
-		return src ? [{ src, name: file.name, path: file.path }] : [];
-	});
+/** 관리창과 보고 화면에 보이는 보고: 완료 보고, 멈춤, 사용자가 요청해 받은 보고와 답. 질문은 관리창의 ‘확인할 것’에 있고, 지시·앙상블이 한 일은 보이지 않는다. */
+export function isFeedReport(report: ISessionReport): boolean {
+	return !report.quiet && Object.hasOwn(KIND, report.kind);
 }
 
-function FileStrip({ report, onFeedback }: { report: ISessionReport; onFeedback: (index: number) => void }) {
-	if (!report.files?.length) {
-		return null;
+const comparable = (path: string) => path.replace(/\\/g, '/').toLowerCase();
+
+/** 코드 블록과 인라인 코드를 같은 길이의 빈칸으로 가린 글. 그 안에 적힌 그림은 그림이 아니라 글이라 본문에서 빼면 안 된다. */
+function hideCode(text: string): string {
+	return text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n(?! {0,3}\1)[^\n]*)*(?:\n {0,3}\1[^\n]*)?|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)/gm, code => code.replace(/[^\n]/g, ' '));
+}
+
+/** 본문에 그림으로 넣은 보고 파일의 경로와 설명. 접혀 있을 때는 본문에서 빼고(rest) 아래 미리보기로만 보인다. */
+function inlinedImages(text: string, files: ISessionReport['files']): { readonly labels: ReadonlyMap<string, string>; readonly rest: string } {
+	const images = new Map((files ?? []).filter(file => file.kind === 'image').map(file => [comparable(file.path), file.path]));
+	const labels = new Map<string, string>();
+	let rest = '';
+	let at = 0;
+	for (const link of images.size ? findMarkdownLinks(hideCode(text)) : []) {
+		const path = link.image && link.localPath ? images.get(comparable(link.localPath)) : undefined;
+		if (path) {
+			labels.set(path, labels.get(path) || link.label.trim());
+			rest += text.slice(at, link.start);
+			at = link.end;
+		}
+	}
+	return { labels, rest: rest + text.slice(at) };
+}
+
+/** 접힌 글이 줄 수 제한에 잘렸는지. 글자 수로는 칸 너비와 글 모양에 따라 틀리므로 그려진 높이를 잰다. 펼친 동안은 접었을 때 잰 값을 둔다. */
+function useClamped(ref: React.RefObject<HTMLElement | null>, open: boolean, guess: boolean): boolean {
+	const [clamped, setClamped] = useState(guess);
+	useLayoutEffect(() => {
+		const element = ref.current;
+		if (!element || open) {
+			return;
+		}
+		const measure = () => setClamped(element.scrollHeight > element.clientHeight + 1);
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [ref, open]);
+	return clamped;
+}
+
+/** 보고한 일감의 키. 누르면 일감 상세를 연다. 지운 일감이면 글로만 보인다. */
+function IssueChip({ issueKey }: { issueKey: string }) {
+	const task = useStore(state => state.tasks.find(item => item.issueKey === issueKey));
+	if (!task) {
+		return <Chip className="shrink-0 font-mono">{issueKey}</Chip>;
 	}
 	return (
-		<div className="mt-2 flex flex-wrap gap-1.5">
-			{report.files.map((file, index) => {
-				const Icon = file.kind === 'image' ? ImageIcon : file.kind === 'video' ? Film : file.kind === 'audio' ? Music : FileText;
-				return (
-					<div key={file.path} className="flex max-w-full items-center gap-0.5">
-						<Tip label={`${file.path} (${file.kind === 'image' ? '눌러서 크게 보기' : isModelPath(file.path) ? '눌러서 3D 로 보기' : '눌러서 열기'}, 우클릭은 폴더에서 보기)`}>
-							<button
-								type="button"
-								onClick={event => {
-									event.stopPropagation();
-									const images = imageFiles(report.files);
-									const at = images.findIndex(image => image.path === file.path);
-									if (at >= 0) {
-										openImageViewer(images, at, report.sessionId, report.kind === 'done' ? report.text : undefined);
-									} else if (file.kind === 'video') {
-										openVideoViewer(file.path, report.sessionId, report.kind === 'done' ? report.text : undefined);
-									} else if (isModelPath(file.path)) {
-										openModelViewer(file.path, report.sessionId, report.kind === 'done' ? report.text : undefined);
-									} else {
-										openLocalFile(file.path);
-									}
-								}}
-								onContextMenu={event => { event.preventDefault(); native?.showItemInFolder(file.path); }}
-								className="group/file relative overflow-hidden rounded-lg border border-line bg-sunken"
-							>
-								{file.kind === 'image' && localImageUrl(file.path) ? (
-									<img src={localImageUrl(file.path)} alt={file.name} loading="lazy" className="h-16 w-24 object-cover transition-transform duration-200 group-hover/file:scale-105" />
-								) : (
-									<span className="flex h-8 items-center gap-1.5 px-2 text-[11.5px] text-muted"><Icon size={13} />{file.name}</span>
-								)}
-							</button>
-						</Tip>
-						{report.kind === 'done' && <Tip label={file.name + ' · 새 세션으로 피드백'}>
-							<button type="button" aria-label={file.name + ' · 새 세션으로 피드백'} className="shrink-0 rounded p-1 text-accent hover:bg-sunken"
-								onClick={() => onFeedback(index)}><MessageSquareReply size={15} /></button>
-						</Tip>}
-					</div>
-				);
-			})}
-		</div>
+		<Tip label={`${task.title} · 일감 상세 열기`}>
+			<button type="button" onClick={event => { event.stopPropagation(); navigate({ name: 'tasks', issueKey }); }} className="shrink-0 rounded-md hover:brightness-110"><Chip tone="accent" className="font-mono">{issueKey}</Chip></button>
+		</Tip>
 	);
 }
 
 export function ReportItem({ report, dense }: { report: ISessionReport; dense?: boolean }) {
 	const [open, setOpen] = useState(false);
 	const [body, setBody] = useState<string | undefined>();
-	const source = useSession(report.sessionId);
 	const feedback = async (index?: number) => {
+		// 누를 때만 읽는다. 여기서 세션을 지켜보면 세션 상태가 바뀔 때마다(1초에도 여러 번) 보고 카드를 모두 다시 그린다.
+		const source = getState().snapshot?.sessions.find(session => session.id === report.sessionId);
 		const file = index === undefined ? undefined : report.files?.[index];
 		const full = report.long && body === undefined
 			? await attempt(hub.getReport(report.id), '보고 전문을 받지 못했습니다') : undefined;
@@ -100,18 +100,27 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 			body: file ? '피드백 대상 원본\n' + file.path + '\n\n' + content : [content, ...new Set(report.files?.map(file => file.path).filter(path => !content.includes(path)))].join('\n'),
 		});
 	};
-	const kind = KIND[report.kind] ?? KIND.system;
+	const kind = KIND[report.kind as FeedKind] ?? KIND.done;
+	const brief = useMemo(() => inlinedImages(report.text, report.files), [report.text, report.files]);
+	const text = useRef<HTMLDivElement>(null);
+	// 펼친 본문에 실제로 그려진 그림. 코드·HTML 안에 적혀 글자로만 보이는 그림은 들지 않아 아래 미리보기에 남는다.
+	const [drawn, setDrawn] = useState<ReadonlySet<string>>();
+	useLayoutEffect(() => {
+		setDrawn(open ? new Set([...text.current!.querySelectorAll('img')].map(image => image.getAttribute('src')!.toLowerCase())) : undefined);
+	}, [open, body]);
 	const Icon = kind.icon;
 	const toggle = async () => {
 		const next = !open;
 		setOpen(next);
 		if (next && report.long && body === undefined) {
 			const detail = await attempt(hub.getReport(report.id), '보고 전문을 받지 못했습니다');
-			setBody(detail?.body ?? report.text);
+			// 받지 못했으면 두지 않는다. 다시 펼칠 때 한 번 더 받는다.
+			setBody(detail?.body);
 		}
 	};
-	// 길어서 접히는 보고만 펼치기·접기를 한다.
-	const foldable = Boolean(report.long || report.text.length > 260);
+	// 잘린 보고와, 어느 그림이 무엇인지 글의 자리로 알 수 있는 보고(그림 둘 이상)만 펼치기·접기를 한다. 좁은 칸(dense)은 세 줄, 넓은 칸은 여섯 줄까지 보인다.
+	const clamped = useClamped(text, open, brief.rest.trim().length > (dense ? 90 : 260));
+	const foldable = Boolean(report.long || clamped || brief.labels.size > 1);
 	// 누른 채 끌어서(글 고르기) 뗀 것은 펼치기·접기로 보지 않는다. 다른 카드에 남은 선택과는 상관없이 이 누름의 움직임만 본다.
 	const pressAt = useRef<{ x: number; y: number } | undefined>(undefined);
 	const onPress = (event: React.PointerEvent) => { pressAt.current = { x: event.clientX, y: event.clientY }; };
@@ -129,18 +138,18 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 				onPointerDown={foldable ? onPress : undefined}
 				onClick={foldable ? onFoldClick : undefined}
 			>
-				<Icon size={13} className={cx('shrink-0', kind.color)} />
+				<Tip label={kind.label}><span className={cx('inline-flex shrink-0', kind.color)}><Icon size={13} /></span></Tip>
+				{report.issueKey && <IssueChip issueKey={report.issueKey} />}
 				{report.sessionName ? (
-					<button type="button" onClick={event => { event.stopPropagation(); if (report.sessionId) { openChat(report.sessionId); } }} className="truncate font-semibold text-fg hover:text-accent">{report.sessionName}</button>
+					<button type="button" onClick={event => { event.stopPropagation(); if (report.sessionId) { openChat(report.sessionId); } }} className="min-w-0 truncate font-semibold text-fg hover:text-accent">{report.sessionName}</button>
 				) : (
 					<span className="font-semibold">{kind.label}</span>
 				)}
-				{report.kind === 'instruction' && report.targets?.length ? <span className="truncate text-muted">→ {report.targets.join(', ')}</span> : null}
-				{report.route && <Tip label={report.reason ?? ''}><span><Chip>{ROUTE_LABEL[report.route] ?? report.route}</Chip></span></Tip>}
+				{report.kind !== 'done' && report.sessionName && <span className={cx('shrink-0 font-medium', kind.color)}>{kind.label}</span>}
 				<span className="flex-1" />
-				{report.durationMs ? <span className="text-faint tabular-nums">{formatDuration(report.durationMs)}</span> : null}
+				{report.durationMs ? <span className={cx('shrink-0 text-faint tabular-nums', dense && 'hidden')}>{formatDuration(report.durationMs)}</span> : null}
 				<Tip label={formatClock(report.ts)}><span className="shrink-0 text-faint">{formatAgo(report.ts)}</span></Tip>
-				{foldable && (
+				{foldable && !dense && (
 					<Tip label={open ? '접기' : '전체 보기'}>
 						<button type="button" onClick={event => { event.stopPropagation(); void toggle(); }} className="text-faint hover:text-fg" aria-label={open ? '접기' : '전체 보기'}>
 							<ChevronDown size={13} className={cx('transition-transform', open && 'rotate-180')} />
@@ -153,46 +162,63 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 				</Tip>}
 				{report.sessionId && (
 					<Tip label="대화 열기">
-						<button type="button" onClick={event => { event.stopPropagation(); openChat(report.sessionId!); }} className={cx('text-faint transition-opacity hover:text-fg', foldable ? 'opacity-60 group-hover:opacity-100' : 'opacity-0 group-hover:opacity-100')} aria-label="대화 열기"><ArrowUpRight size={13} /></button>
+						<button type="button" onClick={event => { event.stopPropagation(); openChat(report.sessionId!); }} className="shrink-0 text-faint opacity-70 transition-opacity hover:text-fg group-hover:opacity-100" aria-label="대화 열기"><ArrowUpRight size={13} /></button>
 					</Tip>
 				)}
 			</div>
 			{/* 본문: 접혀 있을 때만 눌러 펼친다. 펼친 뒤에는 눌러도 접히지 않아 글을 골라 복사할 수 있다. */}
 			<div
+				ref={text}
 				className={cx('mt-1 text-[12.5px]', open ? 'selectable cursor-text' : foldable && 'cursor-pointer', !open && (dense ? 'line-clamp-3' : 'line-clamp-6'))}
 				onPointerDown={foldable && !open ? onPress : undefined}
 				onClick={foldable && !open ? onFoldClick : undefined}
 			>
-				<Markdown reportText={report.kind === 'done' ? body ?? report.text : undefined} sessionId={report.sessionId} text={open && body !== undefined ? body : report.text} />
+				<Markdown reportText={report.kind === 'done' ? body ?? report.text : undefined} sessionId={report.sessionId} text={open ? body ?? report.text : brief.rest} />
 			</div>
 			{foldable && (
 				<button type="button" onClick={() => void toggle()} className="mt-1 inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-faint hover:bg-sunken hover:text-fg">
 					<ChevronDown size={12} className={cx('transition-transform', open && 'rotate-180')} />{open ? '접기' : '전체 보기'}
 				</button>
 			)}
-			<FileStrip report={report} onFeedback={index => void feedback(index)} />
+			<ReportMedia report={report} inlined={open ? drawn : undefined} labels={brief.labels} onFeedback={index => void feedback(index)} />
 		</motion.div>
 	);
 }
 
-type Filter = 'all' | 'done' | 'question' | 'instruction';
+/** 넓은 화면의 카드 격자에서 한 줄의 높이와 카드 사이 간격(px). */
+const TILE_ROW = 4;
+const TILE_GAP = 12;
+
+/** 제 높이만큼 줄을 차지하는 칸. 격자가 다음 카드를 가장 먼저 빈 칸에 놓으므로 짧은 카드 밑이 비지 않는다. */
+function Tile({ children }: { children: ReactNode }) {
+	const ref = useRef<HTMLDivElement>(null);
+	const [rows, setRows] = useState(40);
+	useLayoutEffect(() => {
+		const element = ref.current!;
+		const measure = () => setRows(Math.ceil((element.offsetHeight + TILE_GAP) / TILE_ROW));
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, []);
+	return <div className="min-w-0" style={{ gridRow: `span ${rows}` }}><div ref={ref}>{children}</div></div>;
+}
+
+type Filter = 'all' | 'done' | 'asked' | 'failed';
 
 /** 검색할 때는 관리창이 받아 둔 최근 보고 말고도 앙상블이 남긴 보고(최대 이만큼)까지 찾는다. */
 const SEARCH_LIMIT = 300;
 
 function passes(report: ISessionReport, filter: Filter): boolean {
-	return filter === 'all'
-		|| (filter === 'done' && (report.kind === 'done' || report.kind === 'failed'))
-		|| (filter === 'question' && (report.kind === 'question' || report.kind === 'answer'))
-		|| (filter === 'instruction' && (report.kind === 'instruction' || report.kind === 'system'));
+	return isFeedReport(report) && (filter === 'all' || (filter === 'asked' ? report.kind === 'progress' || report.kind === 'answer' : report.kind === filter));
 }
 
-/** 검색어(띄어 쓴 낱말 모두)가 보고 글·세션 이름·지시 대상·파일 이름 어딘가에 다 들어 있는지. 대소문자는 가리지 않는다. */
+/** 검색어(띄어 쓴 낱말 모두)가 보고 글·일감 키·세션 이름·파일 이름 어딘가에 다 들어 있는지. 대소문자는 가리지 않는다. */
 function reportMatches(report: ISessionReport, words: readonly string[]): boolean {
 	if (!words.length) {
 		return true;
 	}
-	const haystack = [report.text, report.sessionName, KIND[report.kind]?.label, ...(report.targets ?? []), ...(report.files ?? []).map(file => file.name)]
+	const haystack = [report.text, report.issueKey, report.sessionName, KIND[report.kind as FeedKind]?.label, ...(report.files ?? []).map(file => file.name)]
 		.filter(Boolean).join('\n').toLowerCase();
 	return words.every(word => haystack.includes(word));
 }
@@ -209,7 +235,7 @@ function SearchBox({ value, onChange, className }: { value: string; onChange: (v
 				value={value}
 				onChange={event => onChange(event.target.value)}
 				onKeyDown={event => { if (event.key === 'Escape') { onChange(''); } }}
-				placeholder="보고 찾기 (세션·글·파일)"
+				placeholder="보고 찾기 (일감·글·파일)"
 				className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-faint"
 			/>
 			{value && <button type="button" onClick={() => onChange('')} className="shrink-0 text-faint hover:text-fg" aria-label="검색 지우기"><X size={13} /></button>}
@@ -220,9 +246,11 @@ function SearchBox({ value, onChange, className }: { value: string; onChange: (v
 /**
  * 보고 흐름. 검색어가 있으면 오래된 보고까지 한 번 더 받아 함께 찾는다.
  * wide: 보고 화면처럼 넓은 곳에서는 카드를 여러 줄로 깔아 가로 자리를 쓴다 (관리 화면 옆칸은 한 줄).
+ * memo: 관리창은 세션 상태가 올 때마다 다시 그려진다. 보고가 그대로면 카드를 다시 그리지 않는다.
  */
-export function ReportFeed({ dense, wide }: { dense?: boolean; wide?: boolean }) {
+export const ReportFeed = memo(function ReportFeed({ dense, wide }: { dense?: boolean; wide?: boolean }) {
 	const reports = useStore(state => state.reports);
+	useNow(30_000); // ‘몇 분 전’ 이 멈춰 있지 않게
 	const [filter, setFilter] = useState<Filter>('all');
 	const [query, setQuery] = useState('');
 	const [older, setOlder] = useState<readonly ISessionReport[] | undefined>();
@@ -245,19 +273,19 @@ export function ReportFeed({ dense, wide }: { dense?: boolean; wide?: boolean })
 			<div className={cx('flex items-center gap-2 pb-2', wide ? 'px-0' : 'px-2')}>
 				<Segmented<Filter> value={filter} onChange={setFilter} options={[
 					{ value: 'all', label: '전체' },
-					{ value: 'done', label: <CheckCircle2 size={13} />, tip: '보고·멈춤' },
-					{ value: 'question', label: <MessageCircleQuestion size={13} />, tip: '질문·답' },
-					{ value: 'instruction', label: <Megaphone size={13} />, tip: '지시·앙상블' },
+					{ value: 'done', label: <CheckCircle2 size={13} />, tip: '완료 보고' },
+					{ value: 'asked', label: <ClipboardList size={13} />, tip: '요청한 보고와 답' },
+					{ value: 'failed', label: <AlertOctagon size={13} />, tip: '끝내지 못하고 멈춘 일' },
 				]} />
 				<SearchBox value={query} onChange={setQuery} className={wide ? 'w-80' : 'min-w-0 flex-1'} />
 				{words.length > 0 && <span className="shrink-0 text-[11.5px] text-faint">{older ? `${shown.length}개` : '찾는 중…'}</span>}
 			</div>
-			<div className={cx('min-h-0 flex-1 overflow-y-auto', wide ? 'pb-4 pr-1' : 'space-y-2 pr-1')}>
+			<div className={cx('min-h-0 flex-1 overflow-y-auto', wide ? 'pb-4 pr-1 [scrollbar-gutter:stable]' : 'space-y-2 px-2 pb-3')}>
 				{wide ? (
-					// 가로로 넓으면 여러 칸에 새것부터 왼쪽→오른쪽으로 깐다. 카드 높이는 저마다라 줄 위쪽에 맞춘다.
-					<div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,24rem),1fr))] items-start gap-3">
+					// 가로로 넓으면 여러 칸에 새것부터 왼쪽→오른쪽으로 깐다.
+					<div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,24rem),1fr))]" style={{ gridAutoRows: TILE_ROW, columnGap: TILE_GAP }}>
 						<AnimatePresence initial={false}>
-							{shown.map(report => <ReportItem key={report.id} report={report} dense={dense} />)}
+							{shown.map(report => <Tile key={report.id}><ReportItem report={report} dense={dense} /></Tile>)}
 						</AnimatePresence>
 					</div>
 				) : (
@@ -267,11 +295,11 @@ export function ReportFeed({ dense, wide }: { dense?: boolean; wide?: boolean })
 				)}
 				{!shown.length && (words.length
 					? <Empty icon={Search} title="찾은 보고가 없습니다">{older ? '다른 낱말로 찾아 보세요. 오래된 보고는 최근 300개까지 찾습니다.' : '불러오는 중입니다.'}</Empty>
-					: <Empty icon={Inbox} title="보고가 없습니다">세션이 일을 마치면 여기에 보고가 쌓입니다.</Empty>)}
+					: <Empty icon={Inbox} title="보고가 없습니다">일감이 다 되면 완료 보고가, 일감 카드에서 보고를 요청하면 진행 보고가 여기에 쌓입니다.</Empty>)}
 			</div>
 		</div>
 	);
-}
+});
 
 export function ReportsView() {
 	return (

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
 import type { ISessionHubSession } from '@core/sessionHub';
 import { useStore } from './store';
 
@@ -14,6 +14,15 @@ export function useNow(intervalMs = 1000, active = true): number {
 		return () => clearInterval(timer);
 	}, [intervalMs, active]);
 	return now;
+}
+
+/** 창 너비가 min(px) 이상인지. */
+export function useWide(min: number): boolean {
+	return useSyncExternalStore(listener => {
+		const media = window.matchMedia(`(min-width: ${min}px)`);
+		media.addEventListener('change', listener);
+		return () => media.removeEventListener('change', listener);
+	}, () => window.matchMedia(`(min-width: ${min}px)`).matches);
 }
 
 /** 대화상자가 떠 있으면 그 뒤 화면을 바꾸지 않는다. */

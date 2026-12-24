@@ -93,7 +93,7 @@ test('한도 해제 전에는 대기열을 보존하고 해제 뒤 한 번만 �
 	core.providers.getAll = () => [{ kind: 'claude', installed: true, limits: { windows: [window] } }];
 	const runtime = core.runtimes.get(parent.id);
 	await core.grantHelpers(runtime, { tasks: [task] });
-	assert.ok((await core.getReports()).some(report => report.text.includes('사용량 회복 또는 CLI 업데이트를 기다림')));
+	assert.ok((await core.getReports(undefined, true)).some(report => report.text.includes('사용량 회복 또는 CLI 업데이트를 기다림')));
 	assert.equal(await core.pumpHelperQueue(), 0);
 	assert.equal(runtime.record.helperQueue.length, 1);
 	window.resetsAt = Date.now() - 1;

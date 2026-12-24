@@ -35,6 +35,8 @@ export function openVideoViewer(path: string, sessionId?: string, reportText?: s
 		toast('PC 드라이브에 있는 영상만 열 수 있습니다', 'error');
 		return;
 	}
+	// 보고 카드에서 재생하던 영상을 멈춘다. 그대로 두면 보기 창과 소리가 겹친다.
+	document.querySelectorAll('video').forEach(video => video.pause());
 	setVideo({ src, path, sessionId, reportText });
 }
 

@@ -29,6 +29,8 @@ export interface ISessionWork {
 	readonly reportOk?: boolean;
 	/** 마지막 보고의 ID. 관리창이 딸린 파일을 찾을 때 쓴다. */
 	readonly reportId?: string;
+	/** 마지막 보고를 사용자에게 알리지 않았다 (일감이 아직 끝나지 않음, 도우미·리뷰어). */
+	readonly reportQuiet?: boolean;
 }
 
 /** 화면에 보일 모양으로 정리한 작업. */

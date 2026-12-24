@@ -15,10 +15,12 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '../common/sessionDispatch.js';
 import {
-	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, ISessionAttachment, ISessionEntryEvent,
+	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionPick, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
+import { optionImages, questionImages, questionItems } from '../common/sessionQuestion.js';
 import { layoutTaskFlow, measureTaskWork, taskWorkSession } from '../common/taskFlow.js';
+import { taskBoard } from '../common/taskBoard.js';
 import { taskReportEvents, taskReportId, taskReports } from '../common/taskReport.js';
 import { describeWork } from '../common/sessionWork.js';
 import type { IPcUpdateStatus } from '../common/pcUpdate.js';
@@ -50,9 +52,9 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
 	createSession(options: ICreateSessionOptions): Promise<ISessionHubSession>;
 	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
-	answerQuestion(sessionId: string, questionId: string, answer: string): Promise<void>;
+	answerQuestion(sessionId: string, questionId: string, answer: string | readonly IQuestionPick[]): Promise<void>;
 	interrupt(sessionId: string, thenRead?: boolean, waitingEntryId?: string): Promise<void>;
-	getReports(limit?: number): Promise<ISessionReport[]>;
+	getReports(limit?: number, withQuiet?: boolean): Promise<ISessionReport[]>;
 	getReport(reportId: string): Promise<ISessionReportDetail | undefined>;
 	getPendingQuestions(): Promise<IPendingQuestion[]>;
 	broadcast(sessionIds: readonly string[], text: string, attachments?: readonly ISessionAttachment[]): Promise<IBroadcastResult>;
@@ -66,6 +68,8 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	deleteTask(issueKey: string): Promise<void>;
 	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
 	hurryTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }>;
+	requestReport(id: string): Promise<{ sessionId: string; sessionName: string }>;
+	startCleanup(): Promise<{ sessionId: string; sessionName: string; existing: boolean }>;
 	resumeStalled(): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
 	getProviders?(): Promise<IProviderStatus[]>;
@@ -194,7 +198,7 @@ const HISTORY_LEAD = 40;
 /** 관리 화면에 함께 내려주는 최근 보고 수. */
 const OVERVIEW_REPORTS = 30;
 /** 일감의 보고 사건을 보고 흐름의 보고와 이을 때 찾아보는 보고 수 (앙상블이 남기는 최대). */
-const TASK_REPORT_LOOKUP = 300;
+const TASK_REPORT_LOOKUP = 500;
 const CLIP = 4000;
 
 const MIME: Record<string, string> = {
@@ -300,14 +304,37 @@ function isLocalImage(reference: string | undefined): reference is string {
  * 질문 항목은 바뀌지 않으므로 주소에 질문 ID 를 넣어 오래 캐시해도 된다.
  */
 function mobileQuestion(sessionId: string, entry: IQuestionEntry): object {
+	let next = 0; // questionImages 와 같은 차례로 센다. 앞 판은 선택지 차례였으므로 주소에 v=2 를 붙여, 휴대폰이 받아 둔 앞 판의 그림을 쓰지 않게 한다.
+	const pictures = (images: readonly IQuestionImage[] | undefined) => images?.length ? images.map(image => {
+		const index = next++;
+		return {
+			name: image.name ?? (isLocalImage(image.src) ? basename(image.src) : undefined),
+			imageUrl: isLocalImage(image.src) ? `/remote/question-image?session=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(entry.id)}&v=2&i=${index}` : undefined,
+			link: /^https?:\/\//i.test(image.src) ? image.src : undefined,
+		};
+	}) : undefined;
+	const items = questionItems(entry).map(item => ({
+		id: item.id, title: withoutImageMarkdown(item.title), detail: clip(item.detail), multiple: item.multiple, images: pictures(item.images),
+		options: item.options.map(option => {
+			const images = pictures(optionImages(option));
+			return { label: option.label, value: option.value, description: option.description, preview: clip(option.preview), imageUrl: images?.[0].imageUrl, images };
+		}),
+	}));
 	return {
-		...entry,
-		detail: clip(entry.detail),
-		options: entry.options.map((option, index) => ({
-			label: option.label, value: option.value, description: option.description,
-			imageUrl: isLocalImage(option.image) ? `/remote/question-image?session=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(entry.id)}&i=${index}` : undefined,
-		})),
+		id: entry.id, ts: entry.ts, type: entry.type, questionKind: entry.questionKind, title: entry.title, detail: clip(entry.detail), allowFreeText: entry.allowFreeText,
+		options: entry.options.length ? items[0].options : [], items: entry.questionKind === 'question' ? items : undefined,
+		context: entry.context && clip(withoutImageMarkdown(entry.context)), images: pictures(entry.images), picks: entry.picks, answer: entry.answer, answeredAt: entry.answeredAt,
 	};
+}
+
+/** 휴대폰이 보낸 질문마다의 답. 모양이 틀리면 버린다 (맞는 선택지인지는 엔진이 본다). */
+function phonePicks(value: unknown): IQuestionPick[] | undefined {
+	return Array.isArray(value) ? value.slice(0, 20)
+		.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && typeof item.id === 'string')
+		.map(item => ({
+			id: String(item.id), values: (Array.isArray(item.values) ? item.values : []).filter((one): one is string => typeof one === 'string').slice(0, 100),
+			text: typeof item.text === 'string' && item.text.trim() ? item.text : undefined,
+		})) : undefined;
 }
 
 class RequestError extends Error {
@@ -1206,16 +1233,21 @@ export class MobileConnectCore implements IMobileConnectService {
 		return info;
 	}
 
-	/** 휴대폰 앱의 작업 알림이 비교하는 목록. 작업 중 → 대기는 "작업 완료", 대기 0 → 1 이상은 "답 필요", 오류가 되면 "오류"로 알린다. */
+	/**
+	 * 휴대폰 앱의 작업 알림이 비교하는 목록. 작업 중 → 대기는 "작업 완료", 대기 0 → 1 이상은 "답 필요", 오류가 되면 "오류"로 알린다.
+	 * 관리창과 같은 규칙이다: 도우미·리뷰어가 마친 차례와 담당 세션의 중간 차례는 완료가 아니므로 "작업 완료"로 울리지 않게 한다.
+	 */
 	private async notifySessions(): Promise<object[]> {
 		const snapshot = await this.options.hub.getSnapshot();
 		return snapshot.sessions.filter(session => !session.hidden).map(session => ({
 			id: session.id,
 			name: session.name,
-			status: session.state === 'busy' ? 'working' : 'idle',
+			// 도우미·리뷰어는 사용자가 그 대화에 직접 시킨 차례만 알린다.
+			status: (session.helperOf || session.reviewer) && !session.askedByUser ? 'idle' : session.state === 'busy' || session.work?.reportQuiet ? 'working' : 'idle',
 			pending: session.pendingQuestions,
 			// 옛 휴대폰 앱은 이 값을 모른다(무시한다). status 는 옛 앱과 같게 둔다.
-			error: session.state === 'error',
+			// 거듭 불러도 일감을 끝내지 못하고 멈춘 것도 문제로 알린다. 한도로 멈춘 것은 알아서 이어 하므로 뺀다.
+			error: session.state === 'error' || (!!session.stalled && !session.limitResumeAt),
 			last: session.state !== 'busy' && (session.work?.report || session.lastActivity) ? { role: 'assistant', text: session.work?.report || session.lastActivity } : undefined,
 		}));
 	}
@@ -1315,17 +1347,18 @@ export class MobileConnectCore implements IMobileConnectService {
 		return values;
 	}
 
-	/** 관리 화면 한 장에 필요한 것: 세션별 지금 하는 일, 답을 기다리는 질문, 최근 보고, AI 별 사용량. */
+	/** 관리 화면 한 장에 필요한 것: 일감 카드(안에 일하는 세션들), 답을 기다리는 질문, 최근 보고, AI 별 사용량. */
 	private async overview(): Promise<object> {
 		const hub = this.options.hub;
 		// 번호는 자료를 모으기 전에 읽는다. 모으는 사이에 바뀌면 휴대폰이 옛 번호를 들고 바로 다시 받는다.
 		const gen = this.gen;
-		const [snapshot, questions, reports] = await Promise.all([hub.getSnapshot(), hub.getPendingQuestions(), hub.getReports(OVERVIEW_REPORTS)]);
+		const [snapshot, questions, reports, tasks] = await Promise.all([hub.getSnapshot(), hub.getPendingQuestions(), hub.getReports(OVERVIEW_REPORTS), hub.getTasks()]);
 		const sessions = snapshot.sessions.filter(session => !session.hidden);
 		const closed = await this.boardClosedTimes(sessions);
 		const byId = new Map(sessions.map(s => [s.id, s]));
 		const owners = new Map([...closed.reviews].map(([key, ids]) => [key, taskWorkSession(ids, key, byId)?.id]));
 		const names = new Map(snapshot.sessions.map(session => [session.id, session.name]));
+		const reported = new Set<string | undefined>(tasks.filter(({ lastEvent }) => lastEvent?.kind === 'report' && lastEvent.actor !== 'system').map(task => task.issueKey));
 		return {
 			computer: this.options.computerName,
 			version: this.options.version,
@@ -1343,6 +1376,9 @@ export class MobileConnectCore implements IMobileConnectService {
 			live: snapshot.liveProcesses,
 			maxLive: snapshot.maxLiveProcesses,
 			bus: { running: snapshot.bus.running, error: !!snapshot.bus.error },
+			// 관리 화면의 일감 카드 (PC 관리창과 같은 규칙). 폴더는 이름만 싣는다.
+			// reported: 그 일감의 마지막 소식이 세션의 보고다 (지난 실패를 다시 보이지 않게 가른다).
+			board: taskBoard(tasks, sessions).map(card => ({ ...card, folder: card.folder ? basename(card.folder) : undefined, reported: reported.has(card.issueKey) || undefined })),
 			sessions: sessions.map(session => {
 				const key = session.issueKey;
 				const review = !!key && owners.has(key);
@@ -1378,7 +1414,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		const layout = layoutTaskFlow(events);
 		const work = measureTaskWork(events, task?.status ?? 'unknown');
 		// 보고서: 보고 사건마다 이어진 보고, 그리고 검토 중이거나 끝난 일감이면 마지막 보고 (새것부터 고른다).
-		const reports = taskReportEvents(events).length ? await hub.getReports(TASK_REPORT_LOOKUP) : [];
+		const reports = taskReportEvents(events).length ? await hub.getReports(TASK_REPORT_LOOKUP, true) : [];
 		const reported = taskReports(events, reports);
 		const reportIds = new Map(reported.flatMap(item => item.report ? [[item.event.id, item.report.id] as const] : []));
 		const latest = task?.status === 'review' || task?.status === 'done' ? reported.find(item => item.report)?.report : undefined;
@@ -1926,6 +1962,15 @@ export class MobileConnectCore implements IMobileConnectService {
 					throw new RequestError(400, '빨리 진행할 일감을 고르세요.');
 				}
 				return hub.hurryTask(text('issueKey'));
+			case '/api/request-report':
+				// 일감 카드의 보고 요청. 보고는 만들어지는 대로 보고 흐름(kind 'progress')으로 온다.
+				if (!text('id').trim()) {
+					throw new RequestError(400, '보고받을 일감을 고르세요.');
+				}
+				return hub.requestReport(text('id'));
+			case '/api/cleanup/start':
+				// 테스트 데이터·부산물 정리 담당 세션을 만든다. 남길 것과 지울 것은 담당이 질문으로 물어본다.
+				return hub.startCleanup();
 			case '/api/finish-task':
 			case '/api/finish-task-with-claude':
 				// 클로드 요청은 이름이 다른 경로로 받는다. 옛 PC 에서 기존 담당 세션으로 잘못 보내는 일을 막는다.
@@ -1998,7 +2043,7 @@ export class MobileConnectCore implements IMobileConnectService {
 				return { ok: true };
 			}
 			case '/api/answer':
-				await hub.answerQuestion(text('sessionId'), text('questionId'), text('answer'));
+				await hub.answerQuestion(text('sessionId'), text('questionId'), phonePicks(data['picks']) ?? text('answer'));
 				return { ok: true };
 			case '/api/interrupt':
 				await hub.interrupt(text('sessionId'), data['thenRead'] === true, text('entryId') || undefined);
@@ -2223,7 +2268,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		}
 		const history = await this.options.hub.getHistory(sessionId).catch(() => [] as SessionEntry[]);
 		const entry = history.find(candidate => candidate.id === questionId);
-		const image = entry?.type === 'question' ? entry.options[index]?.image : undefined;
+		const image = entry?.type === 'question' ? questionImages(entry)[index]?.src : undefined;
 		if (!isLocalImage(image)) {
 			throw new RequestError(404, '질문에 그런 이미지가 없습니다.');
 		}
