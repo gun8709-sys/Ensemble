@@ -3,6 +3,7 @@
 // 에이전트 글은 믿지 않는다: 그림은 웹 주소(https)와 드라이브 경로만 그리고(UNC·file://서버 는 SMB 로 읽혀 로그인 정보가 샌다),
 // 로컬 링크는 문서·그림 등만 열고 실행 파일은 폴더에서 보여 준다 (lib/localFiles).
 
+import { Film } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import ReactMarkdown, { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -48,6 +49,15 @@ const mediaComponents = (sessionId?: string, reportText?: string): Components =>
 	),
 	img: ({ src, alt }) => {
 		const value = typeof src === 'string' ? src : '';
+		const video = toLocalPath(value);
+		if (video && isVideoPath(video)) {
+			// 영상을 그림 문법으로 붙인 글(질문의 선택지·결과 화면). <img> 로는 깨진 그림이 되므로 눌러서 보기 창을 여는 단추로 보인다.
+			return (
+				<button type="button" title={video} onClick={() => openVideoViewer(video, sessionId, reportText)} className="inline-flex max-w-full items-center gap-1 rounded-lg border border-line bg-sunken px-2 py-0.5 align-middle text-[12px] text-accent hover:border-accent">
+					<Film size={13} className="shrink-0" /><span className="truncate">{alt || video.split(/[\\/]/).pop()}</span>
+				</button>
+			);
+		}
 		const source = toLocalPath(value) !== undefined ? localImageUrl(toLocalPath(value)) : /^https?:\/\//i.test(value) ? value : undefined;
 		if (!source) {
 			// 그리지 않는 그림(네트워크 경로 등)은 설명만 보인다. src 를 넘기면 브라우저가 그 주소를 읽으러 간다.

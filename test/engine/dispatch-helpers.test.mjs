@@ -952,6 +952,21 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		await untilSettled(hub.core, session.id);
 	});
 
+	test('선택지 영상은 영상 주소로 주고, 일부 구간만 받을 수 있다', async () => {
+		const session = await hub.core.createSession({ kind: 'claude', name: '달리기 고르기', cwd });
+		await writeFile(join(cwd, 'shots', '동작.mp4'), Buffer.from('0123456789'));
+		await hub.core.sendMessage(session.id, '동작을 골라 달라고 해', []);
+		await hub.agentFor(session.id).reply('질문: 어느 동작으로 갈까요?\n1. 뛰기 ![뛰기](shots/동작.mp4)\n2. 걷기 ![걷기](shots/시안-1.png)');
+		await untilSettled(hub.core, session.id);
+		const shown = (await api('/api/overview')).json.questions.find(item => item.sessionId === session.id).entry;
+		const [run, walk] = shown.options.map(option => option.images[0]);
+		assert.deepEqual([run.imageUrl, !!run.videoUrl, !!walk.imageUrl, walk.videoUrl], [undefined, true, true, undefined]);
+		assert.deepEqual([run.size, walk.size], [10, undefined], '휴대폰이 큰 영상을 저절로 받지 않게 크기를 준다');
+		const part = await get(port, run.videoUrl, { Authorization: `Bearer ${token}`, Range: 'bytes=2-4' });
+		assert.deepEqual([part.status, part.headers['content-type'], part.raw.toString()], [206, 'video/mp4', '234']);
+		await hub.core.answerQuestion(session.id, shown.id, '1');
+	});
+
 	test('휴대폰에서 리뷰어로 지정하고 역할을 고치고 풀며, 리뷰어에게는 직접 골라 맡기지 못한다', async () => {
 		const session = await hub.core.createSession({ kind: 'claude', name: '휴대폰 리뷰어' });
 		const card = async () => (await api('/api/overview')).json.sessions.find(item => item.id === session.id);

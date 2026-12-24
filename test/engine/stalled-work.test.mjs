@@ -115,6 +115,46 @@ describe('멈춘 일 이어 하기', () => {
 		}
 	});
 
+	test('이어서 하기: 고른 일만 깨우고 다른 멈춘 일은 그대로 둔다', async () => {
+		const hub = await open();
+		try {
+			const works = [];
+			for (const name of ['첫째', '둘째']) {
+				const work = await startWork(hub, name, `${name} 고치기`);
+				work.agent.emit({ type: 'turn-end', ok: false, durationMs: 5, error: '오류' });
+				await untilSettled(hub.core, work.session.id);
+				works.push(work.session.id);
+			}
+			assert.deepEqual(await hub.core.resumeStalled(['없는 세션']), { resumed: [], failed: [] });
+			assert.deepEqual(await hub.core.resumeStalled([]), { resumed: [], failed: [] });
+			assert.deepEqual(await hub.core.resumeStalled([works[1]]), { resumed: ['둘째'], failed: [] });
+			assert.deepEqual([(await sessionOf(hub, works[0])).stalled, (await sessionOf(hub, works[1])).state], [true, 'busy']);
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
+	test('이어서 하기를 거듭 누르거나 모두 깨우기·한도 풀림과 겹쳐도 이어 하라는 글은 한 번만 간다', async () => {
+		const hub = await open();
+		try {
+			const asked = agent => agent.sent.filter(item => /^\[(?:멈춘 일 이어 하기|사용 한도 풀림)\]/.test(item.text)).length;
+			const works = [];
+			for (const name of ['첫째', '둘째']) {
+				const work = await startWork(hub, name, `${name} 고치기`);
+				limitHit(work.agent, Date.now() - 1000);
+				await untilSettled(hub.core, work.session.id);
+				works.push(work);
+			}
+			const id = works[1].session.id;
+			await Promise.all([hub.core.resumeStalled(), hub.core.resumeStalled([id]), hub.core.resumeStalled([id]), hub.core.resumeAfterLimits()]);
+			assert.deepEqual(works.map(work => asked(work.agent)), [1, 1]);
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
 	test('멈춘 일 깨우기: 끝나지 않은 일감을 든 채 실패로 멈춘 세션만 깨운다', async () => {
 		const hub = await open();
 		try {

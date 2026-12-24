@@ -232,11 +232,14 @@ export function aliasFromText(text: string): string {
 	return normalizeAlias(value.replace(/[\s:：;,·\-–—]+$/, ''), MAX_DRAFT_ALIAS);
 }
 
+/** 하던 일을 견줄 때 보는 단계 수. 단계가 많은 세션은 어떤 지시와도 낱말이 겹쳐 엉뚱한 일을 떠안는다. */
+const MATCH_STEPS = 20;
+
 function contextOf(candidate: IDispatchCandidate): { name: string; rest: string } {
 	const work = candidate.work;
 	return {
 		name: [candidate.name, candidate.baseName].filter(Boolean).join('\n').toLowerCase(),
-		rest: [candidate.issueKey, work?.instruction, work?.task, work?.steps?.map(step => step.text).join('\n'), work?.report?.slice(0, 400)]
+		rest: [candidate.issueKey, work?.instruction, work?.task, work?.steps?.slice(0, MATCH_STEPS).map(step => step.text).join('\n'), work?.report?.slice(0, 400)]
 			.filter(Boolean).join('\n').toLowerCase(),
 	};
 }

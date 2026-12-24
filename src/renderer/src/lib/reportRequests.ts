@@ -15,6 +15,8 @@ interface IReportRequest {
 
 /** 이만큼 지나도 보고가 없으면 다시 요청할 수 있게 한다. */
 const WAIT_MS = 5 * 60_000;
+/** 앞에 줄 선 보고 하나마다 더 기다리는 시간. */
+const AHEAD_MS = 3 * 60_000;
 
 let requests: ReadonlyMap<string, IReportRequest> = new Map();
 const listeners = new Set<() => void>();
@@ -77,12 +79,12 @@ export async function requestReport(id: string, label: string): Promise<void> {
 	}
 	const waiting: IReportRequest = { state: 'waiting', label };
 	set(id, waiting);
-	toast(`${label} 진행 상황 보고를 요청했습니다. 오는 대로 보고 칸에 나옵니다`, 'ok');
+	toast(`${label} 진행 상황 보고를 요청했습니다. ${result.ahead ? `앞의 보고 ${result.ahead}개에 이어 차례로 만듭니다` : '오는 대로 보고 칸에 나옵니다'}`, 'ok');
 	setTimeout(() => {
 		if (requests.get(id) === waiting) {
 			set(id, undefined);
 		}
-	}, WAIT_MS);
+	}, WAIT_MS + result.ahead * AHEAD_MS);
 }
 
 /** 보고 요청 상태. 요청하지 않았으면 undefined. */

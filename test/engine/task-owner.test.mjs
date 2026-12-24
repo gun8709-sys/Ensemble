@@ -426,7 +426,7 @@ describe('보고 요청과 테스트 데이터 정리', () => {
 		const asked = [];
 		return withHub({ quickAnswer: async request => { asked.push(request); return '빌드를 끝냈고 올리는 중입니다.'; } }, async (hub, core) => {
 			const main = await owner(hub, '배포 준비', [['빌드', true], ['올리기', false]]);
-			assert.deepEqual(await core.requestReport(main.key), { sessionId: main.id, sessionName: '배포 준비' });
+			assert.deepEqual(await core.requestReport(main.key), { sessionId: main.id, sessionName: '배포 준비', ahead: 0 });
 			const [report] = await until(async () => (await core.getReports()).length ? core.getReports() : undefined, '진행 보고');
 			assert.deepEqual([report.kind, report.issueKey, !!report.quiet], ['progress', main.key, false]);
 			assert.match(report.text, /빌드를 끝냈고 올리는 중입니다\./);

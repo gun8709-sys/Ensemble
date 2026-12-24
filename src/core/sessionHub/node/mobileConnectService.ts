@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
 import * as os from 'os';
-import type { Duplex } from 'stream';
+import { type Duplex, pipeline } from 'stream';
 import * as zlib from 'zlib';
 import { basename, extname, isAbsolute, join } from 'path';
 import {
@@ -15,7 +15,7 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '../common/sessionDispatch.js';
 import {
-	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionPick, ISessionAttachment, ISessionEntryEvent,
+	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IReportRequestResult, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionPick, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
 import { optionImages, questionImages, questionItems } from '../common/sessionQuestion.js';
@@ -68,9 +68,9 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	deleteTask(issueKey: string): Promise<void>;
 	finishTask(issueKey: string, toClaude?: boolean): Promise<{ sessionId: string; sessionName: string }>;
 	hurryTask(issueKey: string): Promise<{ sessionId: string; sessionName: string }>;
-	requestReport(id: string): Promise<{ sessionId: string; sessionName: string }>;
+	requestReport(id: string): Promise<IReportRequestResult>;
 	startCleanup(): Promise<{ sessionId: string; sessionName: string; existing: boolean }>;
-	resumeStalled(): Promise<IResumeStalledResult>;
+	resumeStalled(sessionIds?: readonly string[]): Promise<IResumeStalledResult>;
 	/** AI 별 로그인·남은 사용량 (PC 관리창 머리의 사용량 띠와 같은 값). 없으면 휴대폰에 사용량을 보이지 않는다. */
 	getProviders?(): Promise<IProviderStatus[]>;
 	/** 남은 사용량을 지금 공급자에 다시 묻는다 (휴대폰의 사용량 새로고침 단추). */
@@ -294,22 +294,27 @@ function chatFilePaths(text: string): string[] {
 	return findFileMentions(text).filter(path => isAbsolute(path) && isAutoReadablePath(path, process.platform === 'win32') && !looksSecret(path)).slice(0, MAX_REPORT_FILES);
 }
 
-/** 이미지 선택지가 휴대폰에서 열 수 있는 PC 파일인지 본다. 웹 주소나 없는 경로는 휴대폰에 보내지 않는다. */
-function isLocalImage(reference: string | undefined): reference is string {
-	return !!reference && isAbsolute(reference) && isAutoReadablePath(reference, process.platform === 'win32') && reportFileKind(reference) === 'image';
+/** 선택지의 그림·영상이 휴대폰에서 열 수 있는 PC 파일이면 그 종류. 웹 주소나 없는 경로는 휴대폰에 보내지 않는다. */
+function localMediaKind(reference: string | undefined): 'image' | 'video' | undefined {
+	const kind = reference && isAbsolute(reference) && isAutoReadablePath(reference, process.platform === 'win32') ? reportFileKind(reference) : undefined;
+	return kind === 'image' || kind === 'video' ? kind : undefined;
 }
 
 /**
- * 휴대폰에 보내는 질문. 선택지 이미지는 PC 경로 대신 이 서버에서 받을 주소를 준다.
+ * 휴대폰에 보내는 질문. 선택지의 그림(imageUrl)과 영상(videoUrl)은 PC 경로 대신 이 서버에서 받을 주소를 준다.
  * 질문 항목은 바뀌지 않으므로 주소에 질문 ID 를 넣어 오래 캐시해도 된다.
  */
 function mobileQuestion(sessionId: string, entry: IQuestionEntry): object {
 	let next = 0; // questionImages 와 같은 차례로 센다. 앞 판은 선택지 차례였으므로 주소에 v=2 를 붙여, 휴대폰이 받아 둔 앞 판의 그림을 쓰지 않게 한다.
 	const pictures = (images: readonly IQuestionImage[] | undefined) => images?.length ? images.map(image => {
 		const index = next++;
+		const kind = localMediaKind(image.src);
+		const url = `/remote/question-image?session=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(entry.id)}&v=2&i=${index}`;
 		return {
-			name: image.name ?? (isLocalImage(image.src) ? basename(image.src) : undefined),
-			imageUrl: isLocalImage(image.src) ? `/remote/question-image?session=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(entry.id)}&v=2&i=${index}` : undefined,
+			name: image.name ?? (kind ? basename(image.src) : undefined),
+			imageUrl: kind === 'image' ? url : undefined,
+			videoUrl: kind === 'video' ? url : undefined,
+			size: image.size,
 			link: /^https?:\/\//i.test(image.src) ? image.src : undefined,
 		};
 	}) : undefined;
@@ -1056,7 +1061,7 @@ export class MobileConnectCore implements IMobileConnectService {
 			throw new RequestError(401, '이 기기는 연결이 해제됐거나 페어링되지 않았습니다. 앱에서 다시 페어링하세요.');
 		}
 		if (get && path === '/remote/file') {
-			return this.attachmentFile(response, url);
+			return this.attachmentFile(request, response, url);
 		}
 		if (get && path === '/remote/report-file') {
 			return this.reportFile(request, response, url);
@@ -1270,7 +1275,8 @@ export class MobileConnectCore implements IMobileConnectService {
 				...entry,
 				attachments: await Promise.all(entry.attachments.map(async attachment => {
 					const file = attachment.path && await this.checkedAttachment(dir, attachment.path);
-					return { name: attachment.name, mimeType: attachment.mimeType, url: file ? `/remote/file?session=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(basename(file))}` : undefined };
+					// 앞 판은 보호 머리글 없이 한 시간 저장하게 했다. 브라우저가 받아 둔 그 응답을 쓰지 않게 주소에 v=2 를 붙인다.
+					return { name: attachment.name, mimeType: attachment.mimeType, url: file ? `/remote/file?session=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(basename(file))}&v=2` : undefined };
 				})),
 			};
 		}
@@ -1924,6 +1930,12 @@ export class MobileConnectCore implements IMobileConnectService {
 			case '/api/resume-stalled':
 				// 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류)을 모두 깨워 이어서 하게 한다.
 				return hub.resumeStalled();
+			case '/api/resume-session':
+				// 멈춘 일 하나만 깨운다. 모두 깨우기와 주소를 나눠, 하나만 깨우지 못하는 옛 PC 가 모두 깨우는 일이 없게 한다.
+				if (!text('sessionId')) {
+					throw new RequestError(400, '이어서 할 세션을 고르세요.');
+				}
+				return hub.resumeStalled([text('sessionId')]);
 			case '/api/providers/refresh':
 				// AI 별 남은 사용량을 지금 Claude·Codex 에 다시 묻고 새 값을 돌려준다 (사용량 띠의 새로고침 단추).
 				if (!hub.refreshProviders) {
@@ -2212,7 +2224,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		return file;
 	}
 
-	private async attachmentFile(response: http.ServerResponse, url: URL): Promise<void> {
+	private async attachmentFile(request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<void> {
 		const session = url.searchParams.get('session') ?? '';
 		const name = url.searchParams.get('name') ?? '';
 		const dir = await this.attachmentDirectory(session);
@@ -2221,7 +2233,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		if (!file) {
 			throw new RequestError(404, 'Not found');
 		}
-		this.sendFile(response, file, { 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+		return this.sendOriginal(request, response, file);
 	}
 
 	/**
@@ -2258,7 +2270,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		return this.sendOriginal(request, response, path);
 	}
 
-	/** 질문 선택지에 딸린 이미지(화면 시안 등)를 원본 그대로 보낸다. 그 질문에 적힌 이미지만 내준다. */
+	/** 질문 선택지에 딸린 그림·영상(화면 시안 등)을 원본 그대로 보낸다. 그 질문에 적힌 것만 내준다. */
 	private async questionImage(request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<void> {
 		const sessionId = url.searchParams.get('session') ?? '';
 		const questionId = url.searchParams.get('q') ?? '';
@@ -2269,8 +2281,8 @@ export class MobileConnectCore implements IMobileConnectService {
 		const history = await this.options.hub.getHistory(sessionId).catch(() => [] as SessionEntry[]);
 		const entry = history.find(candidate => candidate.id === questionId);
 		const image = entry?.type === 'question' ? questionImages(entry)[index]?.src : undefined;
-		if (!isLocalImage(image)) {
-			throw new RequestError(404, '질문에 그런 이미지가 없습니다.');
+		if (!image || !localMediaKind(image)) {
+			throw new RequestError(404, '질문에 그런 그림이나 영상이 없습니다.');
 		}
 		return this.sendOriginal(request, response, image);
 	}
@@ -2287,14 +2299,17 @@ export class MobileConnectCore implements IMobileConnectService {
 			throw new RequestError(404, '원본 파일이 없습니다.');
 		}
 		const etag = `"${stat.size.toString(36)}-${Math.round(stat.mtimeMs).toString(36)}"`;
+		const type = MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
+		// 영상·소리를 새 탭에서 열면 브라우저가 같은 주소를 다시 받아 튼다. sandbox 면 출처가 달라져 그 요청이 막힌다. 영상·소리에는 스크립트가 없으므로 뺀다.
+		const sandbox = /^(video|audio)\//.test(type) ? '' : 'sandbox; ';
 		const headers: Record<string, string> = {
-			'Content-Type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream',
+			'Content-Type': type,
 			'Accept-Ranges': 'bytes',
 			'ETag': etag,
 			'Cache-Control': 'private, max-age=86400',
 			'X-Content-Type-Options': 'nosniff',
-			// 보고서 HTML·SVG 를 바로 열어도 스크립트는 돌지 않게 한다.
-			'Content-Security-Policy': `sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; media-src 'self'`,
+			// 첨부·보고서의 HTML·SVG 를 바로 열어도 스크립트가 돌지 않고, 앙상블과 다른 출처로 다뤄 PC 자료를 읽지 못하게 한다.
+			'Content-Security-Policy': `${sandbox}default-src 'none'; img-src data:; style-src 'unsafe-inline'; media-src 'self'`,
 		};
 		if (request.headers['if-none-match'] === etag) {
 			response.writeHead(304, headers);
@@ -2318,11 +2333,11 @@ export class MobileConnectCore implements IMobileConnectService {
 				return;
 			}
 			response.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': String(end - start + 1) });
-			fs.createReadStream(path, { start, end }).on('error', () => response.destroy()).pipe(response);
+			pipeline(fs.createReadStream(path, { start, end }), response, () => { /* 받다가 끊기면 읽던 파일도 닫힌다 */ });
 			return;
 		}
 		response.writeHead(200, { ...headers, 'Content-Length': String(stat.size) });
-		fs.createReadStream(path).on('error', () => response.destroy()).pipe(response);
+		pipeline(fs.createReadStream(path), response, () => { /* 받다가 끊기면 읽던 파일도 닫힌다 */ });
 	}
 
 	private sendFile(response: http.ServerResponse, path: string, headers: Record<string, string>): void {
@@ -2336,7 +2351,7 @@ export class MobileConnectCore implements IMobileConnectService {
 			throw new RequestError(404, 'Not found');
 		}
 		response.writeHead(200, { 'Content-Type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'Content-Length': String(stat.size), ...headers });
-		fs.createReadStream(path).on('error', () => response.destroy()).pipe(response);
+		pipeline(fs.createReadStream(path), response, () => { /* 받다가 끊기면 읽던 파일도 닫힌다 */ });
 	}
 
 	dispose(): void {

@@ -48,6 +48,24 @@ describe('지금 하는 일 정리', () => {
 		]);
 	});
 
+	test('단계가 아주 많아도 남은 단계를 버리지 않는다: 넘는 뒤쪽은 한 단계로 묶는다', () => {
+		const steps = (count, done) => Array.from({ length: count }, (_, index) => ({ text: `단계 ${index + 1}`, status: index < done ? 'done' : 'pending' }));
+		const read = list => work.parseWorkStatus({ task: '긴 일', steps: list }).steps;
+		assert.deepEqual(read(steps(30, 20)), steps(30, 20), '스무 단계를 넘어도 그대로 둔다');
+		assert.equal(read(steps(100, 0)).length, 100);
+		for (const [done, last] of [[99, 'pending'], [149, 'pending'], [150, 'done']]) {
+			const folded = read(steps(150, done));
+			assert.deepEqual([folded.length, folded.at(-1)], [100, { text: '그 밖의 단계 51개', status: last }]);
+		}
+		assert.equal(read([...steps(120, 110), { text: '하는 중', status: 'active' }]).at(-1).status, 'active');
+		for (const [done, last] of [[129, 'pending'], [130, 'done']]) {
+			const todos = work.parseTodoWrite({ todos: steps(130, done).map(step => ({ content: step.text, status: step.status === 'done' ? 'completed' : 'pending' })) }).steps;
+			assert.deepEqual([todos.length, todos.at(-1)], [100, { text: '그 밖의 단계 31개', status: last }]);
+		}
+		const codex = work.parseCodexTodos(steps(130, 0).map((step, index) => ({ text: step.text, completed: index < 110 })));
+		assert.deepEqual([codex.length, codex.at(-1).status], [100, 'active']);
+	});
+
 	test('지시는 한 줄로 줄이고 슬래시 명령은 지시로 보지 않는다', () => {
 		assert.equal(work.instructionSummary('빌드를\n\n고쳐 주세요'), '빌드를 고쳐 주세요');
 		assert.equal(work.instructionSummary('/compact'), undefined);

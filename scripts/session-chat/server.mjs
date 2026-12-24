@@ -30,7 +30,8 @@ const INSTRUCTIONS = [
 ].join(' ');
 
 const STEP_STATUSES = new Set(['pending', 'active', 'done']);
-const MAX_STEPS = 20;
+/** 싣는 단계 수. 넘는 뒤쪽은 버리지 않고 한 단계로 묶는다 (앙상블의 sessionWork.ts 와 같다). */
+const MAX_STEPS = 100;
 /** request_helpers 한 번에 요청할 수 있는 도우미 수. 앙상블의 MAX_HELPERS_PER_REQUEST 와 같다. 몇 개를 바로 띄울지는 앙상블이 PC 자원을 보고 정한다. */
 const MAX_HELPERS_PER_REQUEST = 16;
 /** 앙상블이 도우미를 만들어 응답할 때까지 기다리는 시간. */
@@ -225,8 +226,12 @@ function normalizeWorkStatus(args) {
 	}
 	const steps = (Array.isArray(args.steps) ? args.steps : [])
 		.filter(step => step && typeof step.text === 'string' && step.text.trim())
-		.slice(0, MAX_STEPS)
 		.map(step => ({ text: step.text.replace(/\s+/g, ' ').trim().slice(0, 160), status: STEP_STATUSES.has(step.status) ? step.status : 'pending' }));
+	if (steps.length > MAX_STEPS) {
+		const rest = steps.splice(MAX_STEPS - 1);
+		const status = rest.every(step => step.status === 'done') ? 'done' : rest.some(step => step.status === 'active') ? 'active' : 'pending';
+		steps.push({ text: `그 밖의 단계 ${rest.length}개`, status });
+	}
 	return { task, steps, at: Date.now() };
 }
 

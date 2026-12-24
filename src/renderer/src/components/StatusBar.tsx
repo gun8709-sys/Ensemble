@@ -35,9 +35,9 @@ function stalledLabel(stalled: readonly ISessionHubSession[]): string {
 	].filter(Boolean).join('\n');
 }
 
-/** 멈춘 세션을 모두 깨워 하던 일을 이어서 하게 한다. */
-export async function resumeStalled(): Promise<void> {
-	const result = await attempt(hub.resumeStalled(), '멈춘 일을 깨우지 못했습니다');
+/** 멈춘 세션을 깨워 하던 일을 이어서 하게 한다. sessionIds 를 주지 않으면 모두 깨운다. */
+export async function resumeStalled(sessionIds?: readonly string[]): Promise<void> {
+	const result = await attempt(hub.resumeStalled(sessionIds), '멈춘 일을 깨우지 못했습니다');
 	if (!result) {
 		return;
 	}

@@ -13,7 +13,7 @@ import { DelayedTask, Listen, runEach, Signal, StopListening, Teardown } from '.
 import { carryClaudeConversation } from './agentFolders.js';
 import { cleanupHelperHistory, isSessionId, removeMergedHelper } from './helperHistory.js';
 import {
-	IBroadcastResult, IBusSession, IChoice, IConversationHit, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, ISessionDefaults, IDispatchSettings, IPendingQuestion, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionItem, IQuestionPick, ISessionAttachment,
+	IBroadcastResult, IBusSession, IChoice, IConversationHit, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, ISessionDefaults, IDispatchSettings, IPendingQuestion, IReportRequestResult, IResumeStalledResult, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionItem, IQuestionPick, ISessionAttachment,
 	ISessionEntryEvent, ISessionHubBusStatus, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement,
 	ISessionReport, ISessionReportDetail, ISessionReviewer, ISessionUsage, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind,
 	SessionSetting, SessionState, TaskEventInit, TaskStatus,
@@ -280,6 +280,8 @@ interface IRuntime {
 	turnContext?: IContextOptimization;
 	/** 차례 끝을 처리하는 중인 수 (onTurnEnd, 안에서 다음 차례가 끝나 겹칠 수 있다). 이때는 state 가 아직 busy 라도 차례 끝을 놓친 것이 아니다. */
 	endingTurn?: number;
+	/** 멈춘 일을 이어서 하라는 글을 넘기는 중이다 (아직 busy 가 아니다). 다시 멈춘 것으로 보지 않는다. */
+	resuming?: boolean;
 	/**
 	 * 지금 차례를 연 사용자 지시. carried: 일감 없이 나눈 앞 대화에 이어서 받았다. 이 차례에 일감이 생기면 빈 대화로 다시 시작한다.
 	 * changed: 이미 파일을 고치거나 도우미를 불러 되풀이할 수 없다.
@@ -456,6 +458,8 @@ const MAX_LIMIT_RESUMES = 3;
 const LIMIT_UNKNOWN_WAIT_MS = 60 * 60 * 1000;
 /** «완료까지 하기» 를 보낸 뒤 이 시간 안에는 같은 세션에 같은 일감의 요청을 다시 보내지 않는다 (차례가 시작되기 전에 거듭 누름). */
 const FINISH_REQUEST_REPEAT_MS = 60 * 1000;
+/** 진행 보고를 함께 만드는 수. 보고마다 에이전트 프로세스가 하나씩 뜬다. */
+const REPORTS_AT_ONCE = 2;
 
 /** 저장하는 보고. 전문(body)은 앞부분보다 길 때만 둔다. */
 interface IStoredReport extends ISessionReport {
@@ -1075,7 +1079,7 @@ export class SessionHubCore implements ISessionHubService {
 	private isStalled(runtime: IRuntime): boolean {
 		const record = runtime.record;
 		// 검토를 기다리는 일감은 멈춘 것이 아니지만, 검토 피드백을 고치다 멈춘 것은 이어서 해야 한다.
-		if ((this.inReview(runtime) && !this.fixesFeedback(runtime)) || record.hidden || runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size) {
+		if ((this.inReview(runtime) && !this.fixesFeedback(runtime)) || record.hidden || runtime.resuming || runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size) {
 			return false;
 		}
 		// 차례가 오류로 끝나면 줄 선 메시지도 멈춘다. 그 밖의 줄은 곧 넘어간다.
@@ -2106,8 +2110,7 @@ export class SessionHubCore implements ISessionHubService {
 	 * 완료 보고에 결과 화면(스크린샷·영상·3D)이 없으면, 같은 일감에서 앞서 남긴 기록(도우미의 결과, 중간 글)에 딸린 것을 붙인다. 새것부터.
 	 * 사용자가 마지막으로 시킨(검토 피드백 포함) 뒤의 것만 본다. 그 앞의 화면은 고치기 전 모습이라 결과로 보이면 안 된다.
 	 */
-	private async withResultFiles(runtime: IRuntime, files: readonly IReportFile[], max = MAX_BORROWED_FILES): Promise<readonly IReportFile[]> {
-		const issueKey = runtime.record.issueKey;
+	private async withResultFiles(runtime: IRuntime, files: readonly IReportFile[], max = MAX_BORROWED_FILES, issueKey = runtime.record.issueKey): Promise<readonly IReportFile[]> {
 		if (!issueKey || files.some(isResultFile)) {
 			return files;
 		}
@@ -3055,8 +3058,8 @@ export class SessionHubCore implements ISessionHubService {
 	/** 질문 카드를 만든다. 그림은 이 PC 의 실제 경로로 바꿔 둔다. */
 	private async questionEntry(runtime: IRuntime, id: string, items: readonly IQuestionItem[], context: string | undefined, images: readonly IQuestionImage[]): Promise<IQuestionEntry> {
 		const resolve = async (list: readonly IQuestionImage[] | undefined): Promise<readonly IQuestionImage[] | undefined> => {
-			const found = (await Promise.all((list ?? []).map(async image => ({ ...image, src: await this.resolveOptionImage(runtime, image.src) }))))
-				.filter((image): image is IQuestionImage => !!image.src);
+			const found = (await Promise.all((list ?? []).map(async image => ({ ...image, ...await this.resolveOptionImage(runtime, image.src) }))))
+				.filter(image => !!image.src);
 			return found.length ? found : undefined;
 		};
 		const ready = await Promise.all(items.map(async (item): Promise<IQuestionItem> => ({
@@ -4549,11 +4552,17 @@ export class SessionHubCore implements ISessionHubService {
 		return { sessionId: runtime.record.id, sessionName: runtime.record.name };
 	}
 
-	/** 보고를 만드는 중인 일감 카드. 거듭 누른 요청을 막는다. */
+	/** 보고를 만드는 중이거나 줄 세운 일감 카드. 거듭 누른 요청을 막는다. */
 	private readonly reportRequests = new Set<string>();
+	/** 자리가 나기를 기다리는 보고. 먼저 요청한 것부터 만든다. */
+	private readonly reportQueue: (() => Promise<void>)[] = [];
+	private reportsRunning = 0;
 
-	/** 일감의 지금까지 진행 상황을 보고받는다. 담당 세션의 대화 사본이 답하므로 하던 일은 멈추지 않는다. */
-	async requestReport(id: string): Promise<{ sessionId: string; sessionName: string }> {
+	/**
+	 * 일감의 지금까지 진행 상황을 보고받는다. 담당 세션의 대화 사본이 답하므로 하던 일은 멈추지 않는다.
+	 * 여러 일감에 한꺼번에 요청해도 REPORTS_AT_ONCE 개씩만 만들고 나머지는 줄을 세운다.
+	 */
+	async requestReport(id: string): Promise<IReportRequestResult> {
 		await this.ready;
 		await this.journal.ensureLoaded();
 		this.journal.syncFromDisk();
@@ -4573,32 +4582,70 @@ export class SessionHubCore implements ISessionHubService {
 		if (this.reportRequests.has(card.id)) {
 			throw new Error('보고를 이미 만들고 있습니다. 잠시 뒤 보고에 나옵니다.');
 		}
+		const ahead = this.reportsRunning < REPORTS_AT_ONCE ? 0 : this.reportRequests.size;
 		this.reportRequests.add(card.id);
-		void this.reportProgress(runtime, card)
-			.catch(error => this.options.log(`진행 보고 실패: ${error}`))
-			.finally(() => this.reportRequests.delete(card.id));
-		return { sessionId: runtime.record.id, sessionName: runtime.record.name };
+		this.reportQueue.push(() => this.reportProgress(runtime, card)
+			.catch(error => {
+				this.options.log(`진행 보고 실패: ${error}`);
+				// 요청하면 보고가 꼭 하나 온다. 만들지 못했으면 그렇게 알려, 화면이 «요청함» 으로 남지 않게 한다.
+				this.addReport({ kind: 'progress', sessionId: runtime.record.id, sessionName: runtime.record.name, issueKey: card.issueKey, text: `보고를 만들지 못했습니다: ${(error as Error).message}` });
+			})
+			.finally(() => this.reportRequests.delete(card.id)));
+		this.runReports();
+		return { sessionId: runtime.record.id, sessionName: runtime.record.name, ahead };
 	}
 
-	private async reportProgress(runtime: IRuntime, card: ITaskBoardCard): Promise<void> {
-		const { id, name } = runtime.record;
-		await this.loadEntries(runtime);
+	/** 빈자리만큼 줄 선 보고를 만들기 시작한다. */
+	private runReports(): void {
+		while (this.reportsRunning < REPORTS_AT_ONCE && this.reportQueue.length) {
+			this.reportsRunning++;
+			void this.reportQueue.shift()!().finally(() => {
+				this.reportsRunning--;
+				this.runReports();
+			});
+		}
+	}
+
+	private async reportProgress(asked: IRuntime, card: ITaskBoardCard): Promise<void> {
+		// 줄을 서고 답을 받는 데 길게는 몇 분이 걸린다. 지금 상태는 묻기 전과 받은 뒤에 다시 본다.
+		// 일감이 있던 카드는 그 일감만 본다. 담당으로 찾으면 담당이 그사이 옮겨 간 다른 일감이 걸린다. 준비 중이던 카드만 담당으로 찾는다 (일감이 생겼을 수 있다).
+		const look = async () => {
+			const cards = taskBoard(await this.getTasks(), this.snapshot().sessions);
+			const latest = cards.find(item => item.id === card.id) ?? (card.issueKey ? undefined : cards.find(item => item.mainId === asked.record.id));
+			const issueKey = latest?.issueKey ?? card.issueKey;
+			const status = issueKey && this.journal.statusOf(issueKey);
+			return { latest, issueKey, finished: status === 'review' || status === 'done', deleted: !!issueKey && this.journal.isDeleted(issueKey) };
+		};
+		let runtime = asked;
 		let answer = '';
 		let failure = '';
 		try {
-			answer = (await this.askCopy(runtime, progressQuestion(card.issueKey ? this.taskLabel(card.issueKey) : `「${oneLine(card.title, 80)}」`, describeTaskCard(card)))).split(QUICK_FORWARD_MARK).join('').trim();
+			const { latest = card, issueKey, finished, deleted } = await look();
+			if (deleted) {
+				return;
+			}
+			// 줄을 서는 사이에 인계했으면 지금 담당에게 묻는다.
+			const owner = latest.mainId ? this.runtimes.get(latest.mainId) : undefined;
+			runtime = owner ?? asked;
+			if (!finished) {
+				if (!owner) {
+					throw new Error('지금 이 일감을 맡은 세션이 없습니다');
+				}
+				await this.loadEntries(runtime);
+				answer = (await this.askCopy(runtime, progressQuestion(issueKey ? this.taskLabel(issueKey) : `「${oneLine(latest.title, 80)}」`, describeTaskCard(latest)))).split(QUICK_FORWARD_MARK).join('').trim();
+			}
 		} catch (error) {
 			failure = (error as Error).message;
 		}
-		// 답을 받는 데 길게는 몇 분이 걸린다. 지금 상태는 받은 뒤에 다시 보고, 그사이 일을 마쳤으면 옛 말을 완료 보고 위에 얹지 않는다.
-		const latest = taskBoard(await this.getTasks(), this.snapshot().sessions).find(item => item.id === card.id || item.mainId === id);
-		const issueKey = latest?.issueKey ?? card.issueKey;
-		const status = issueKey && this.journal.statusOf(issueKey);
-		const finished = status === 'review' || status === 'done';
-		const files = finished ? [] : await this.withResultFiles(runtime, await this.existingFiles(runtime, findFileMentions(answer)), 4);
+		// 그사이 일을 마쳤으면 옛 말을 완료 보고 위에 얹지 않는다.
+		const { latest, issueKey, finished, deleted } = await look();
+		if (deleted) {
+			return;
+		}
+		const files = finished ? [] : await this.withResultFiles(runtime, await this.existingFiles(runtime, findFileMentions(answer)), 4, issueKey);
 		const said = finished ? '답을 받는 사이에 일을 마쳤습니다. 완료 보고를 확인하세요.' : answer || `담당 세션의 말을 받지 못해 앙상블이 아는 상태만 보고합니다: ${failure || '빈 답'}`;
 		const text = [said, ...(latest ? ['', '지금 상태', describeTaskCard(latest)] : [])].join('\n');
-		this.addReport({ kind: 'progress', sessionId: id, sessionName: name, issueKey, ...this.textReport(text, files) });
+		this.addReport({ kind: 'progress', sessionId: runtime.record.id, sessionName: runtime.record.name, issueKey, ...this.textReport(text, files) });
 	}
 
 	private startingCleanup: Promise<{ sessionId: string; sessionName: string; existing: boolean }> | undefined;
@@ -4694,12 +4741,13 @@ export class SessionHubCore implements ISessionHubService {
 		this.tasksSignal.send();
 	}
 
-	async resumeStalled(): Promise<IResumeStalledResult> {
+	async resumeStalled(sessionIds?: readonly string[]): Promise<IResumeStalledResult> {
 		await this.ready;
 		await this.journal.ensureLoaded();
 		const resumed: string[] = [];
 		const failed: { id: string; name: string; error: string }[] = [];
-		for (const runtime of [...this.runtimes.values()].filter(item => this.isStalled(item))) {
+		for (const runtime of [...this.runtimes.values()].filter(item => (!sessionIds || sessionIds.includes(item.record.id)) && this.isStalled(item))) {
+			if (!this.stillStalled(runtime)) { continue; }
 			try {
 				if (runtime.record.limitStop || this.failedOpenTask(runtime)) {
 					await this.continueStopped(runtime, 'manual');
@@ -4719,6 +4767,11 @@ export class SessionHubCore implements ISessionHubService {
 		return { resumed, failed };
 	}
 
+	/** 앞 세션을 깨우는 사이에 다른 누름이나 한도 풀림이 먼저 깨웠거나 지웠으면 건너뛴다. */
+	private stillStalled(runtime: IRuntime): boolean {
+		return this.runtimes.get(runtime.record.id) === runtime && this.isStalled(runtime);
+	}
+
 	/** 공급자가 알려 준 사용량 창 가운데 막힌 창이 풀리는 가장 늦은 때. 모르면 undefined. */
 	private knownLimitReset(kind: SessionKind): number | undefined {
 		const windows = this.providers.getAll().find(provider => provider.kind === kind)?.limits?.windows ?? [];
@@ -4732,6 +4785,7 @@ export class SessionHubCore implements ISessionHubService {
 		const due = [...this.runtimes.values()].filter(runtime => runtime.record.limitStop && this.isStalled(runtime) && now >= this.limitResumeAt(runtime.record.limitStop));
 		const resumed: string[] = [];
 		for (const runtime of due) {
+			if (!this.stillStalled(runtime)) { continue; }
 			const record = runtime.record;
 			if ((record.limitResumes ?? 0) >= MAX_LIMIT_RESUMES) {
 				record.limitStop = undefined;
@@ -4760,6 +4814,17 @@ export class SessionHubCore implements ISessionHubService {
 	 * limit: 한도가 풀려 앙상블이 알아서. manual: 사용자가 "멈춘 일 깨우기" 로.
 	 */
 	private async continueStopped(runtime: IRuntime, reason: 'limit' | 'manual'): Promise<void> {
+		// 긴 기록을 읽거나 CLI 업데이트를 기다리는 사이에 또 눌러도 같은 글을 두 번 넘기지 않는다.
+		runtime.resuming = true;
+		try {
+			await this.sendContinue(runtime, reason);
+		} finally {
+			runtime.resuming = undefined;
+			this.changed(true, true);
+		}
+	}
+
+	private async sendContinue(runtime: IRuntime, reason: 'limit' | 'manual'): Promise<void> {
 		const record = runtime.record;
 		record.limitStop = undefined;
 		if (reason === 'manual') { record.pausedByUser = undefined; }
@@ -4781,11 +4846,7 @@ export class SessionHubCore implements ISessionHubService {
 			{ ...this.taskEventBase(runtime, issueKey), kind: 'message', summary: reason === 'limit' ? '사용 한도가 풀려 멈춘 작업을 이어서 함' : '멈춘 작업을 이어서 하라고 깨움', actor: reason === 'limit' ? 'system' as const : 'user' as const },
 		], false);
 		this.touch(runtime, '멈춘 일 이어 하기');
-		try {
-			await this.deliver(runtime, text, [], { feedbackKey: this.fixesFeedback(runtime) ? record.issueKey : undefined });
-		} finally {
-			this.changed(true, true);
-		}
+		await this.deliver(runtime, text, [], { feedbackKey: this.fixesFeedback(runtime) ? record.issueKey : undefined });
 	}
 
 	// ---- 관리창 ----
@@ -6018,9 +6079,9 @@ export class SessionHubCore implements ISessionHubService {
 	}
 
 	/** 질문 선택지의 이미지 참조를 실제 파일 경로로 바꾼다. 상대 경로는 세션 폴더 기준이다. 웹 주소는 그대로 둔다. */
-	private async resolveOptionImage(runtime: IRuntime, reference: string): Promise<string | undefined> {
+	private async resolveOptionImage(runtime: IRuntime, reference: string): Promise<{ src: string; size?: number }> {
 		if (/^(?:https?:|data:)/i.test(reference)) {
-			return reference;
+			return { src: reference };
 		}
 		let path = reference;
 		if (/^file:\/\//i.test(reference)) {
@@ -6029,10 +6090,10 @@ export class SessionHubCore implements ISessionHubService {
 		path = normalize(isAbsolute(path) ? path : join(runtime.record.cwd, path));
 		if (!isAutoReadablePath(path, isWindows)) {
 			// UNC(\\서버)·//서버 는 stat 만으로도 SMB 연결이 열린다 (로그인 정보 유출). 화면·휴대폰이 읽지 않게 그림을 뺀다.
-			return undefined;
+			return { src: '' };
 		}
 		const stat = await fs.promises.stat(path).catch(() => undefined);
-		return stat?.isFile() ? path : reference;
+		return !stat?.isFile() ? { src: reference } : reportFileKind(path) === 'video' ? { src: path, size: stat.size } : { src: path };
 	}
 
 	dispose(): void {

@@ -269,6 +269,8 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 					clearAttachments();
 				}
 				(selected.length ? setSelected : setChosen)(rest);
+				// 보내는 사이 다른 화면으로 갔으면 위에서 바꾼 상태는 버려진다. 돌아왔을 때 이미 받은 일감이 다시 골라지지 않게 남겨 둔 것도 바꾼다.
+				kept = !rest.length ? { selected: [], chosen: [] } : selected.length ? { selected: rest, chosen } : { selected: [], chosen: rest };
 				toast(result.failed.length ? `${result.sent}곳에 전함, ${result.failed.length}곳 실패 — ${result.failed.map(item => `${item.name}: ${item.error}`).join(' / ')}` : `일감 ${result.sent}개의 담당에게 지시했습니다`, result.failed.length ? 'error' : 'ok');
 			}
 		} else {
@@ -281,6 +283,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 				setNewSettings({});
 				setNewOptions({});
 				setChosen([]);
+				kept = { selected: [], chosen: [] };
 				toast(`${chosenCard ? `${cardLabel(chosenCard)} 담당` : result.sessionName}에게 맡겼습니다${result.settingsNote ? ` · ${result.settingsNote}` : ''}`, 'ok');
 			}
 		}

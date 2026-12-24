@@ -5,9 +5,10 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -631,6 +632,67 @@ describe('휴대폰에서 세션 다루기', () => {
 		await untilSettled(hub.core, sessionId);
 	});
 
+	test('첨부한 HTML·SVG 를 브라우저에서 바로 열어도 스크립트가 돌거나 PC 자료를 읽지 못한다', async () => {
+		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '위험한 첨부' })).json.id;
+		const attachments = [['쪽.html', 'text/html'], ['그림.svg', 'image/svg+xml']].map(([name, mimeType]) => ({ name, mimeType, data: Buffer.from('<script>fetch("/remote/api")</script>').toString('base64') }));
+		assert.equal((await api(mobile, phone.token, '/api/send', { sessionId, text: '이 파일을 봐 줘', attachments })).status, 200);
+		await until(() => hub.agentFor(sessionId)?.sent.length === 1, '메시지 전달');
+		const entry = (await api(mobile, phone.token, '/api/history', { sessionId })).json.entries.find(item => item.type === 'user');
+		assert.equal(entry.attachments.length, 2);
+		for (const { url, name } of entry.attachments) {
+			const file = await call(mobile.port, url, { method: 'GET', token: phone.token });
+			assert.equal(file.status, 200);
+			const policy = file.headers['content-security-policy'] ?? '';
+			assert.match(policy, /(^|;)\s*sandbox\s*(;|$)/, name);
+			assert.match(policy, /default-src 'none'/, name);
+			assert.doesNotMatch(policy, /script-src|allow-/, name);
+			assert.equal(file.headers['x-content-type-options'], 'nosniff');
+		}
+		await hub.agentFor(sessionId).reply('봤습니다.');
+		await untilSettled(hub.core, sessionId);
+	});
+
+	test('첨부한 영상·소리는 새 탭에서도 틀 수 있고, 받다가 끊긴 요청은 읽던 파일을 닫는다', async () => {
+		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '영상 첨부' })).json.id;
+		const attachments = ['동작.mp4', '소리.wav'].map(name => ({ name, mimeType: 'application/octet-stream', data: Buffer.alloc(4_000_000, 7).toString('base64') }));
+		assert.equal((await api(mobile, phone.token, '/api/send', { sessionId, text: '이 영상을 봐 줘', attachments })).status, 200);
+		await until(() => hub.agentFor(sessionId)?.sent.length === 1, '메시지 전달');
+		const entry = (await api(mobile, phone.token, '/api/history', { sessionId })).json.entries.find(item => item.type === 'user');
+		const reading = new Set();
+		const createReadStream = fs.createReadStream;
+		fs.createReadStream = (...args) => {
+			const stream = createReadStream(...args);
+			reading.add(stream);
+			return stream.once('close', () => reading.delete(stream));
+		};
+		syncBuiltinESMExports();
+		try {
+			for (const { url, name } of entry.attachments) {
+				// 첫 장면만 읽는 브라우저처럼 앞부분만 받고 끊는다.
+				const headers = await new Promise((resolve, reject) => {
+					const request = https.get({ host: '127.0.0.1', port: mobile.port, path: url, rejectUnauthorized: false, agent: false, headers: { Authorization: `Bearer ${phone.token}`, Range: 'bytes=0-' } }, response => {
+						response.on('error', () => { /* 일부러 끊었다 */ });
+						response.once('data', () => {
+							resolve(response.headers);
+							request.destroy();
+						});
+					});
+					request.on('error', reject);
+				});
+				// sandbox 면 새 탭의 재생기가 다른 출처가 되어 영상을 다시 받지 못한다.
+				assert.doesNotMatch(headers['content-security-policy'] ?? '', /sandbox/, name);
+				assert.match(headers['content-security-policy'] ?? '', /default-src 'none'/, name);
+				assert.equal(headers['x-content-type-options'], 'nosniff');
+			}
+			await until(() => !reading.size, '끊긴 요청이 읽던 파일을 닫음');
+		} finally {
+			fs.createReadStream = createReadStream;
+			syncBuiltinESMExports();
+		}
+		await hub.agentFor(sessionId).reply('봤습니다.');
+		await untilSettled(hub.core, sessionId);
+	});
+
 	test('이전 저장소 접합점의 첨부는 열고 세션 밖으로 연결된 첨부는 거부한다', async t => {
 		const sessionId = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '이전 첨부' })).json.id;
 		const root = join(hub.dir, 'sessionHub', 'attachments');
@@ -961,10 +1023,34 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal((await hurry(issueKey)).status, 400);
 	});
 
+	test('이어서 하기는 고른 세션만 깨운다', async () => {
+		const sessionOf = async id => (await api(mobile, phone.token, '/api/overview')).json.sessions.find(session => session.id === id);
+		const stop = async name => {
+			const id = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name })).json.id;
+			assert.equal((await api(mobile, phone.token, '/api/send', { sessionId: id, text: `${name} 고쳐 줘` })).status, 200);
+			const agent = await until(() => hub.agentFor(id), '에이전트');
+			agent.emit({ type: 'tool-start', id: `w-${id}`, name: 'mcp__session-chat__work_status', title: '작업 알림', rawInput: { task: `${name} 고치기`, steps: [{ text: '고치기', status: 'active' }] } });
+			await until(async () => (await sessionOf(id)).issueKey, '일감');
+			agent.emit({ type: 'turn-end', ok: false, durationMs: 5, error: '오류' });
+			await until(async () => (await sessionOf(id)).stalled, '멈춤');
+			return id;
+		};
+		const [left, picked] = [await stop('남길 일'), await stop('고른 일')];
+		const resume = sessionId => api(mobile, phone.token, '/api/resume-session', { sessionId });
+		assert.deepEqual((await resume('없는-세션')).json, { resumed: [], failed: [] });
+		assert.deepEqual((await resume(picked)).json, { resumed: ['고른 일'], failed: [] });
+		assert.deepEqual([(await sessionOf(left)).stalled, (await sessionOf(picked)).state], [true, 'busy'], '고르지 않은 일은 그대로 둔다');
+		for (const id of [left, picked]) {
+			assert.equal((await api(mobile, phone.token, '/api/delete-session', { sessionId: id })).status, 200);
+		}
+	});
+
 	test('멈춘 일 깨우기, 세션 지우기, 일감 지우기', async () => {
 		const woke = await api(mobile, phone.token, '/api/resume-stalled', {});
 		assert.equal(woke.status, 200, woke.text);
 		assert.ok(Array.isArray(woke.json.resumed) && Array.isArray(woke.json.failed));
+		assert.equal((await api(mobile, phone.token, '/api/resume-session', {})).status, 400, '고르지 않으면 모두 깨우지 않는다');
+		assert.deepEqual((await api(mobile, phone.token, '/api/resume-session', { sessionId: '없는-세션' })).json, { resumed: [], failed: [] });
 
 		const id = (await api(mobile, phone.token, '/api/create', { kind: 'claude', name: '지울 세션' })).json.id;
 		assert.equal((await api(mobile, phone.token, '/api/delete-session', { sessionId: id })).status, 200);

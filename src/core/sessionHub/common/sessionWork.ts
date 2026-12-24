@@ -52,7 +52,8 @@ interface IWorkView {
 	readonly reportId?: string;
 }
 
-const MAX_STEPS = 20;
+/** 남기는 단계 수. 넘는 뒤쪽은 버리지 않고 마지막 한 단계로 묶는다. */
+const MAX_STEPS = 100;
 const STEP_STATUSES = new Set(['pending', 'active', 'done']);
 
 function flat(text: unknown, max: number): string {
@@ -73,6 +74,19 @@ export function isWorkStatusTool(name: string): boolean {
 	return /(?:^|__|\.)work_status$/.test(name);
 }
 
+/**
+ * 단계가 너무 많으면 뒤쪽을 한 단계로 묶는다. 잘라 버리면 남은 단계를 모른 채 100% 로 읽혀 일감이 일찍 끝난다.
+ * 묶은 단계는 그 안의 것이 모두 끝나야 끝난 것이다.
+ */
+function foldSteps(steps: IWorkStep[]): IWorkStep[] {
+	if (steps.length <= MAX_STEPS) {
+		return steps;
+	}
+	const rest = steps.slice(MAX_STEPS - 1);
+	const status = rest.every(step => step.status === 'done') ? 'done' : rest.some(step => step.status === 'active') ? 'active' : 'pending';
+	return [...steps.slice(0, MAX_STEPS - 1), { text: `그 밖의 단계 ${rest.length}개`, status }];
+}
+
 /** work_status 도구 입력을 읽는다. 형식이 틀리면 undefined. alias 는 에이전트가 정한 세션 별칭(작업 이름)이다. */
 export function parseWorkStatus(input: unknown): { task: string; steps: IWorkStep[]; alias?: string } | undefined {
 	if (!input || typeof input !== 'object') {
@@ -85,7 +99,7 @@ export function parseWorkStatus(input: unknown): { task: string; steps: IWorkSte
 	}
 	const steps: IWorkStep[] = [];
 	if (Array.isArray(record['steps'])) {
-		for (const step of record['steps'].slice(0, MAX_STEPS)) {
+		for (const step of record['steps']) {
 			const text = flat((step as Record<string, unknown>)?.['text'], 160);
 			const status = (step as Record<string, unknown>)?.['status'];
 			if (text) {
@@ -94,7 +108,7 @@ export function parseWorkStatus(input: unknown): { task: string; steps: IWorkSte
 		}
 	}
 	const alias = flat(record['alias'], 40);
-	return alias ? { task, steps, alias } : { task, steps };
+	return { task, steps: foldSteps(steps), ...(alias ? { alias } : {}) };
 }
 
 /** Claude 의 TodoWrite 입력({ todos: [{ content, status, activeForm }] })을 단계로 바꾼다. */
@@ -105,7 +119,7 @@ export function parseTodoWrite(input: unknown): { task: string | undefined; step
 	}
 	let task: string | undefined;
 	const steps: IWorkStep[] = [];
-	for (const todo of todos.slice(0, MAX_STEPS)) {
+	for (const todo of todos) {
 		const item = todo as Record<string, unknown>;
 		const text = flat(item?.['content'], 160);
 		if (!text) {
@@ -117,7 +131,7 @@ export function parseTodoWrite(input: unknown): { task: string | undefined; step
 		}
 		steps.push({ text, status });
 	}
-	return { task, steps };
+	return { task, steps: foldSteps(steps) };
 }
 
 /** Codex 의 할 일 목록({ text, completed }[])을 단계로 바꾼다. 끝나지 않은 첫 단계를 진행 중으로 본다. */
@@ -127,7 +141,7 @@ export function parseCodexTodos(items: unknown): IWorkStep[] {
 	}
 	let activeGiven = false;
 	const steps: IWorkStep[] = [];
-	for (const item of items.slice(0, MAX_STEPS)) {
+	for (const item of items) {
 		const text = flat((item as Record<string, unknown>)?.['text'], 160);
 		if (!text) {
 			continue;
@@ -139,7 +153,7 @@ export function parseCodexTodos(items: unknown): IWorkStep[] {
 		}
 		steps.push({ text, status });
 	}
-	return steps;
+	return foldSteps(steps);
 }
 
 /** 지시를 한 줄로 줄인다. 슬래시 명령은 지시로 보지 않는다. */

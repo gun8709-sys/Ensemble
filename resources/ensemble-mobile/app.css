@@ -4220,6 +4220,7 @@ body:has(.command) .toast {
 }
 
 .qpic-view {
+	position: relative;
 	display: block;
 	width: 100%;
 	min-height: 96px;
@@ -4236,12 +4237,21 @@ body:has(.command) .toast {
 	min-height: 44px;
 }
 
-.qpic img {
+.qpic img, .qpic video {
 	display: block;
 	width: 100%;
 	height: auto;
 	max-height: 320px;
 	object-fit: contain;
+}
+
+/* 저절로 받지 않은 큰 영상의 크기 */
+.qpic-size {
+	position: absolute;
+	inset: auto 0 6px;
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 1.2;
 }
 
 .qpic-lost, .qpic-link {
@@ -4284,7 +4294,7 @@ body:has(.command) .toast {
 	margin: 6px 0 0;
 }
 
-.qpics.small img {
+.qpics.small img, .qpics.small video {
 	max-height: 140px;
 }
 

@@ -155,6 +155,14 @@ export interface IReviewerOptions {
 	readonly scope: string;
 }
 
+/** 보고 요청을 받은 결과. */
+export interface IReportRequestResult {
+	readonly sessionId: string;
+	readonly sessionName: string;
+	/** 먼저 만들고 있거나 줄 선 다른 보고의 수. 바로 만들기 시작했으면 0. */
+	readonly ahead: number;
+}
+
 /** 멈춘 일을 깨운 결과. */
 export interface IResumeStalledResult {
 	/** 깨워서 하던 일을 이어서 하게 한 세션 이름. */
@@ -247,6 +255,8 @@ export interface IQuestionImage {
 	/** PC 의 절대 경로 또는 웹 주소. */
 	readonly src: string;
 	readonly name?: string;
+	/** 영상의 바이트 수. 휴대폰이 큰 영상을 저절로 받지 않게 한다. */
+	readonly size?: number;
 }
 
 export interface IQuestionOption {
@@ -712,14 +722,17 @@ export interface ISessionHubService {
 	 * 담당 세션의 대화 사본이 답하므로 하던 일은 멈추지 않는다.
 	 * 요청만 하고 바로 돌아온다. 보고는 보고 흐름에 kind 'progress' 로 온다. 검토·완료 일감은 거절한다.
 	 */
-	requestReport(id: string): Promise<{ sessionId: string; sessionName: string }>;
+	requestReport(id: string): Promise<IReportRequestResult>;
 	/**
 	 * 앙상블 세션들이 남긴 테스트 데이터와 부산물을 정리할 담당 세션을 만든다. 담당은 정리할 것을 조사하고,
 	 * 남길 것과 지울 것을 사용자에게 물어본 뒤 지운다. 이미 정리 중인 담당이 있으면 새로 만들지 않고 그 세션을 돌려준다 (existing).
 	 */
 	startCleanup(): Promise<{ sessionId: string; sessionName: string; existing: boolean }>;
-	/** 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류로 차례가 끝나지 못함)을 모두 깨워 하던 일을 이어서 하게 한다. */
-	resumeStalled(): Promise<IResumeStalledResult>;
+	/**
+	 * 끝나지 않은 일감을 든 채 멈춘 세션(사용 한도·오류로 차례가 끝나지 못함)을 깨워 하던 일을 이어서 하게 한다.
+	 * sessionIds 를 주면 그 세션들만, 주지 않으면 모두 깨운다.
+	 */
+	resumeStalled(sessionIds?: readonly string[]): Promise<IResumeStalledResult>;
 
 	/** 보고 흐름. 새것부터 limit 개. */
 	/** AI 별 설치·로그인·남은 사용량. */

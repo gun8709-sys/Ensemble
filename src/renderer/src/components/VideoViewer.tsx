@@ -47,8 +47,15 @@ function Viewer({ src, path, sessionId, reportText }: VideoSource) {
 
 	useEffect(() => {
 		const video = player.current;
+		// 닫으면 연 단추로 초점을 돌려준다. 그대로 두면 창과 함께 사라져 Tab 이 앱 맨 앞에서 다시 시작한다.
+		const opener = document.activeElement;
 		video?.focus();
-		return () => video?.pause();
+		return () => {
+			video?.pause();
+			if (opener instanceof HTMLElement && opener.isConnected) {
+				opener.focus({ preventScroll: true });
+			}
+		};
 	}, []);
 
 	function capture() {

@@ -2184,10 +2184,12 @@
 				},
 			});
 		};
-		/** 그림 하나. 잘리지 않게 보이고 누르면 크게 본다. 받지 못하면 이름과 다시 받기를 보인다. */
+		/** 그림이나 영상 하나. 잘리지 않게 보이고 누르면 크게 본다(영상은 재생한다). 받지 못하면 이름과 다시 받기를 보인다. */
 		const picture = (image, label, item, option) => {
 			const name = image.name || label;
-			if (!image.imageUrl && /^https?:\/\//i.test(image.link || '')) {
+			const video = !!image.videoUrl;
+			const url = image.videoUrl || image.imageUrl;
+			if (!url && /^https?:\/\//i.test(image.link || '')) {
 				const link = el('a', 'qpic qpic-link');
 				link.href = image.link;
 				link.target = '_blank';
@@ -2196,18 +2198,33 @@
 				return link;
 			}
 			const frame = el('div', 'qpic');
-			const spot = { kind: 'image', src: image.imageUrl, label, sessionId, item, option, broken: !image.imageUrl };
+			const spot = { kind: video ? 'video' : 'image', src: url, label, sessionId, item, option, broken: !url };
 			album.push(spot);
 			const view = button('qpic-view', '', () => viewAlbum(spot));
-			view.setAttribute('aria-label', label + ' 크게 보기');
-			const img = el('img');
-			img.alt = label;
-			img.loading = 'lazy';
-			img.decoding = 'async';
+			view.setAttribute('aria-label', label + (video ? ' 재생' : ' 크게 보기'));
+			const img = el(video ? 'video' : 'img');
+			if (video) {
+				// 첫 장면만 받아 보인다. 재생은 크게 보는 창에서 한다.
+				img.muted = true;
+				img.preload = 'metadata';
+				img.setAttribute('playsinline', '');
+				img.tabIndex = -1;
+			} else {
+				img.alt = label;
+				img.loading = 'lazy';
+				img.decoding = 'async';
+			}
 			view.appendChild(img);
+			const big = video && image.size > AUTO_VIDEO_BYTES; // 보고 미리보기와 같은 한도. 큰 영상은 누르면 그때 받는다.
+			if (video) {
+				view.appendChild(el('span', 'rmedia-play')).appendChild(svgIcon('play'));
+				if (big) {
+					view.appendChild(el('span', 'qpic-size', fileSize(image.size)));
+				}
+			}
 			const lost = el('div', 'qpic-lost');
-			lost.append(el('span', null, '그림을 받지 못함'), el('span', 'qpic-name', name), button('chip-button', '다시 받기', () => {
-				if (image.imageUrl) {
+			lost.append(el('span', null, video ? '받지 못했거나 이 휴대폰이 틀 수 없는 영상' : '그림을 받지 못함'), el('span', 'qpic-name', name), button('chip-button', '다시 받기', () => {
+				if (url) {
 					load();
 				} else {
 					(owner ? loadSnapshot() : loadHistory()).catch(() => toast('PC에 닿지 않아 받지 못했습니다.'));
@@ -2221,13 +2238,19 @@
 			const load = () => {
 				draw(false);
 				img.removeAttribute('src');
-				img.src = image.imageUrl;
+				img.src = video ? url + '#t=0.1' : url;
 			};
-			img.addEventListener('load', () => frame.classList.add('ready'));
+			// 영상 코덱만 모르면 오류 없이 소리만 받는다. 빈칸 대신 틀 수 없다고 알린다.
+			img.addEventListener(video ? 'loadeddata' : 'load', () => video && !img.videoWidth ? draw(true) : frame.classList.add('ready'));
 			img.addEventListener('error', () => draw(true));
 			frame.append(view, lost);
-			if (image.imageUrl) {
-				load();
+			if (url) {
+				draw(false);
+				if (!video) {
+					load();
+				} else if (!big) {
+					whenVisible(frame, load);
+				}
 			} else {
 				draw(true);
 			}
@@ -2776,15 +2799,21 @@
 		let tx = 0;
 		let ty = 0;
 
+		/** 화면에서 뗀 영상도 끝까지 받는다. 그만 받게 주소를 뗀다. */
+		const dropVideo = () => {
+			if (video) {
+				video.pause();
+				video.removeAttribute('src');
+				video.load();
+			}
+		};
 		const close = fromHistory => {
 			if (closed) {
 				return;
 			}
 			closed = true;
 			const time = video ? video.currentTime : 0;
-			if (video) {
-				video.pause();
-			}
+			dropVideo();
 			clearTimeout(tapTimer);
 			overlay.remove();
 			document.removeEventListener('keydown', onKey);
@@ -2978,9 +3007,7 @@
 			index = (i + items.length) % items.length;
 			const item = items[index];
 			feedback.hidden = !item.sessionId && !item.report;
-			if (video) {
-				video.pause();
-			}
+			dropVideo();
 			frame.textContent = '';
 			target = null;
 			video = null;
@@ -5039,7 +5066,7 @@
 		const look = JSON.stringify(problems.map(item => [item.id, item.kind, item.text, item.title, item.issueKey]));
 		if (manage.problems.dataset.look !== look) {
 			manage.problems.dataset.look = look;
-			manage.problems.replaceChildren(...problems.map(item => problemItem(item, problems)));
+			manage.problems.replaceChildren(...problems.map(problemItem));
 		}
 		manage.inbox.hidden = !questions;
 		manage.problems.hidden = !problems.length;
@@ -5048,7 +5075,7 @@
 	}
 
 	/** 문제 하나: 어느 일감의 무엇이 문제인지 한 줄, 그 자리에서 이어서 하기와 대화 열기. */
-	function problemItem(item, all) {
+	function problemItem(item) {
 		const node = el('div', 'problem ' + item.kind);
 		node.appendChild(svgIcon(item.kind === 'limit' ? 'clock' : 'alarm'));
 		const body = el('a', 'problem-body');
@@ -5066,8 +5093,7 @@
 		node.appendChild(body);
 		const actions = el('div', 'problem-actions');
 		if (item.kind === 'limit' || item.kind === 'stalled') {
-			const stalled = all.filter(other => other.kind === 'limit' || other.kind === 'stalled');
-			const wake = iconButton('work', '이어서 하기' + (stalled.length > 1 ? ' · 멈춘 일 ' + stalled.length + '개가 함께 이어서 합니다' : ' · 하던 일을 이어서 합니다'), () => resumeProblems(stalled, wake));
+			const wake = iconButton('work', '이어서 하기 · 이 일만 이어서 합니다', () => resumeProblem(item, wake));
 			actions.appendChild(wake);
 		} else if (item.kind === 'failed' && item.issueKey) {
 			const card = (boardCards() || []).find(other => other.issueKey === item.issueKey);
@@ -5088,25 +5114,21 @@
 		return node;
 	}
 
-	/** 멈춘 일을 이어서 하게 한다. PC 는 멈춘 일을 한꺼번에 깨우므로 여럿이거나 한도가 아직 안 풀렸으면 먼저 묻는다. */
-	async function resumeProblems(stalled, trigger) {
-		const limited = stalled.some(item => item.at > Date.now());
-		if (stalled.length > 1 || limited) {
-			const detail = stalled.map(item => (item.issueKey ? item.issueKey + ' ' : '') + item.title).join('\n')
-				+ (limited ? '\n\n한도가 풀리기 전에 이어서 하면 다시 한도에 걸릴 수 있습니다.' : '');
-			if (!await ask(stalled.length > 1 ? '멈춘 일 ' + stalled.length + '개를 함께 이어서 할까요?' : '지금 이어서 할까요?', detail, '이어서 하기')) {
-				return;
-			}
+	/** 멈춘 일 하나만 이어서 하게 한다. 한도가 아직 안 풀렸으면 먼저 묻는다. */
+	async function resumeProblem(item, trigger) {
+		if (item.at > Date.now() && !await ask('지금 이어서 할까요?', (item.issueKey ? item.issueKey + ' ' : '') + item.title + '\n\n한도가 풀리기 전에 이어서 하면 다시 한도에 걸릴 수 있습니다.', '이어서 하기')) {
+			return;
 		}
-		return resumeStalled(trigger);
+		return resumeStalled(trigger, item.sessionId);
 	}
 
-	async function resumeStalled(trigger) {
+	/** 멈춘 일을 이어서 하게 한다. sessionId 를 주지 않으면 모두 깨운다. */
+	async function resumeStalled(trigger, sessionId) {
 		if (trigger) {
 			trigger.disabled = true;
 		}
 		try {
-			const result = await api('/api/resume-stalled', {});
+			const result = await (sessionId ? api('/api/resume-session', { sessionId }) : api('/api/resume-stalled', {}));
 			if (!result.resumed.length && !result.failed.length) {
 				toast('깨울 멈춘 일이 없습니다.');
 			} else if (result.failed.length) {
@@ -5116,7 +5138,8 @@
 			}
 			loadSnapshot().catch(() => undefined);
 		} catch (error) {
-			toast(error instanceof NetworkError ? 'PC에 닿지 않아 깨우지 못했습니다.' : (error.message || '깨우지 못했습니다.'));
+			const old = sessionId && /쓸 수 없는 기능/.test(error.message); // 하나만 깨우기를 모르는 옛 PC
+			toast(error instanceof NetworkError ? 'PC에 닿지 않아 깨우지 못했습니다.' : old ? OLD_PC + ' 지금은 맨 위의 멈춘 일 단추로 모두 이어서 할 수 있습니다.' : (error.message || '깨우지 못했습니다.'));
 		} finally {
 			if (trigger) {
 				trigger.disabled = false;
@@ -5422,10 +5445,12 @@
 
 	// -- 보고 요청 --
 
-	/** 보고를 요청하고 기다리는 일감: 일감 키(준비 중이면 세션 ID) → { sessionId, known: 요청할 때 이미 있던 진행 보고, until }. */
+	/** 보고를 요청하고 기다리는 일감: 일감 키(준비 중이면 세션 ID) → { sessionId, known: 요청할 때 이미 있던 진행 보고, until, started: 요청을 받은 PC 앙상블이 켜진 때 }. */
 	const reportAsks = new Map();
 	/** 이만큼 지나도 보고가 없으면 다시 요청할 수 있게 한다. */
 	const REPORT_ASK_MS = 10 * 60000;
+	/** 앞에 줄 선 보고 하나마다 더 기다리는 시간. */
+	const REPORT_AHEAD_MS = 3 * 60000;
 	/** 카드와 일감 상세에 보이는 진행 보고는 이 시간 안의 것만. 더 지나면 지금 상황과 다르다. */
 	const PROGRESS_FRESH_MS = 60 * 60000;
 
@@ -5484,13 +5509,14 @@
 			if (!quiet) toast('이미 요청했습니다. 보고가 오면 알립니다.');
 			return true;
 		}
-		const ask = { sessionId: '', known: new Set(progressReports().map(report => report.id)), until: Date.now() + REPORT_ASK_MS };
+		const ask = { sessionId: '', known: new Set(progressReports().map(report => report.id)), until: Date.now() + REPORT_ASK_MS, started: (state.snapshot || {}).started };
 		reportAsks.set(id, ask);
 		drawReportAsks();
 		try {
 			const result = await api('/api/request-report', { id });
 			ask.sessionId = result.sessionId || '';
-			if (!quiet) toast(name + ' 진행 상황 보고를 요청했습니다.');
+			ask.until += (result.ahead || 0) * REPORT_AHEAD_MS;
+			if (!quiet) toast(name + ' 진행 상황 보고를 요청했습니다.' + (result.ahead ? ' 앞의 보고 ' + result.ahead + '개에 이어 차례로 만듭니다.' : ''));
 			settleReportAsks();
 			return true;
 		} catch (error) {
@@ -5510,14 +5536,21 @@
 				reportAsks.set(key, { ...ask, sessionId: id });
 			}
 		}
+		let lost = 0;
 		for (const [id, ask] of reportAsks) {
 			const report = progressReports().find(item => !ask.known.has(item.id) && (item.issueKey === id || item.sessionId === id || (ask.sessionId && item.sessionId === ask.sessionId && !item.issueKey)));
 			if (report) {
 				toast((report.issueKey || report.sessionName || '일감') + ' 진행 보고가 왔습니다.');
 			}
-			if (report || ask.until <= Date.now()) {
+			// PC 앙상블이 다시 켜지면 만들던 보고와 줄 선 보고가 사라진다.
+			const cut = !report && ask.started !== (state.snapshot || {}).started;
+			lost += cut;
+			if (report || cut || ask.until <= Date.now()) {
 				reportAsks.delete(id);
 			}
+		}
+		if (lost) {
+			toast('PC 앙상블이 다시 켜져 보고 요청 ' + lost + '개가 끊겼습니다. 다시 요청하세요.');
 		}
 		drawReportAsks();
 	}
@@ -6060,7 +6093,7 @@
 		}
 		const sent = await Promise.all(cards.map(card => askReport(card.issueKey || card.mainId, card.issueKey || card.title, true)));
 		const failed = sent.filter(ok => !ok).length;
-		toast('일감 ' + (sent.length - failed) + '개에 보고를 요청했습니다.' + (failed ? ' ' + failed + '개는 요청하지 못했습니다.' : ''));
+		toast('일감 ' + (sent.length - failed) + '개에 보고를 요청했습니다.' + (sent.length - failed > 2 ? ' 차례로 만들어 오는 대로 알립니다.' : '') + (failed ? ' ' + failed + '개는 요청하지 못했습니다.' : ''));
 	}
 
 	/** 알아서 맡긴다. 하던 세션이나 남는 세션이 받고, 없으면 새 세션을 만든다. 새 세션은 고른 모델·생각 깊이·권한으로 만든다. */

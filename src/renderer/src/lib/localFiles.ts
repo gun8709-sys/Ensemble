@@ -25,7 +25,8 @@ export function openLocalFile(path: string): void {
 	if (isOpenableFile(path) || !name.includes('.')) {
 		void native.openPath(path).then(error => {
 			if (error) {
-				toast(error, 'error');
+				// 운영체제가 준 영어 글(«Failed to open path» 등)은 그대로 보이지 않는다.
+				toast(/[가-힣]/.test(error) ? error : '파일을 열지 못했습니다. 옮겨졌거나 지워졌거나, 여는 앱이 없을 수 있습니다', 'error');
 			}
 		});
 	} else {

@@ -25,8 +25,8 @@ interface IProblem {
 	readonly bad: boolean;
 	/** 문제가 난 세션. 대화를 열어 볼 곳이다. */
 	readonly sessionId?: string;
-	/** 이어서 하기로 깨울 수 있다. */
-	readonly stalled: boolean;
+	/** 이어서 하기로 깨울 세션. 이 일감에서 멈춘 것만 든다. */
+	readonly stalled: readonly ISessionHubSession[];
 	/** 실패 보고. 확인했다고 표시하면 다시 보이지 않는다. */
 	readonly report?: ISessionReport;
 }
@@ -105,13 +105,13 @@ function findProblems(cards: readonly ITaskBoardCard[], sessions: readonly ISess
 			const reason = failure?.sessionId === first.id ? failure.text : session?.work?.reportOk === false ? session.work.report : undefined;
 			const why = reason && !first.limitResumeAt && first.state !== 'error' ? ` · ${plain(reason)}` : '';
 			problems.push({
-				id: card.id, issueKey: card.issueKey, title: card.title, sessionId: first.id, stalled: stopped.some(item => item.stalled),
+				id: card.id, issueKey: card.issueKey, title: card.title, sessionId: first.id, stalled: stopped.flatMap(item => item.stalled ? byId.get(item.id) ?? [] : []),
 				text: `${stopText(first, session?.errorMessage)}${why}${stopped.length > 1 ? ` (멈춘 세션 ${stopped.length}개)` : ''}`, ...stopLook(first),
 			});
 		} else if (failure && !card.working && !card.questions && card.status !== 'review' && !dismissed.includes(failure.id)) {
 			// 실패한 세션이 지워졌으면 지금 담당의 대화를 연다.
 			const sessionId = [failure.sessionId, card.mainId].find(id => id && byId.has(id));
-			problems.push({ id: card.id, issueKey: card.issueKey, title: card.title, sessionId, stalled: false, text: plain(failure.text), icon: OctagonAlert, bad: true, report: failure });
+			problems.push({ id: card.id, issueKey: card.issueKey, title: card.title, sessionId, stalled: [], text: plain(failure.text), icon: OctagonAlert, bad: true, report: failure });
 		}
 	}
 	// 어느 카드에도 나오지 않는 멈춘 세션 (한도로 멈춘 리뷰어와 그 도우미). 위 띠의 멈춘 일에 들어가는 것은 여기에도 나온다.
@@ -119,7 +119,7 @@ function findProblems(cards: readonly ITaskBoardCard[], sessions: readonly ISess
 	for (const session of sessions) {
 		if (session.stalled && !shown.has(session.id)) {
 			covered.add(session.id);
-			problems.push({ id: session.id, title: session.name, sessionId: session.id, stalled: true, text: stopText({ ...session, role: 'main' }, session.errorMessage), ...stopLook(session) });
+			problems.push({ id: session.id, title: session.name, sessionId: session.id, stalled: [session], text: stopText({ ...session, role: 'main' }, session.errorMessage), ...stopLook(session) });
 		}
 	}
 	// 카드가 없는 세션의 실패 (일감이 생기기 전에 끝나지 못한 지시 등). 끝난 일감의 옛 실패는 뺀다.
@@ -127,26 +127,25 @@ function findProblems(cards: readonly ITaskBoardCard[], sessions: readonly ISess
 		const session = report.sessionId ? byId.get(report.sessionId) : undefined;
 		if (!covered.has(owner) && !known.has(owner) && session && isOpenFailure(report, session) && session.state !== 'busy' && !session.hidden
 			&& report.ts > Date.now() - LOOSE_FAILURE_MS && !dismissed.includes(report.id)) {
-			problems.push({ id: report.id, title: session.name, sessionId: session.id, stalled: false, text: plain(report.text), icon: OctagonAlert, bad: true, report });
+			problems.push({ id: report.id, title: session.name, sessionId: session.id, stalled: [], text: plain(report.text), icon: OctagonAlert, bad: true, report });
 		}
 	}
 	return problems;
 }
 
-/** 이어서 하기. 엔진은 멈춘 일을 모두 깨우므로, 이 줄 말고 다른 일까지 깨우게 되면 먼저 묻는다. */
-async function resume(stalled: readonly ISessionHubSession[]): Promise<void> {
-	const limited = stalled.filter(session => session.limitResumeAt).length;
-	if (stalled.length > 1 && !await confirmAction('멈춘 일 이어서 하기', [
-		`이 일만 따로 깨울 수 없어 멈춘 일 ${stalled.length}개를 모두 깨웁니다: ${stalled.map(session => session.name).join(', ')}`,
-		limited ? `그 가운데 ${limited}개는 사용 한도로 멈춰, 한도가 풀리면 알아서 이어 합니다. 지금 깨우면 다시 멈출 수 있습니다.` : '',
-	].filter(Boolean).join('\n\n'), '모두 깨우기')) {
+/** 이 문제의 멈춘 세션만 이어서 하게 한다. 한도로 멈춘 세션은 알아서 이어 하므로, 지금 깨울지 먼저 묻는다. */
+async function resume({ title, stalled }: IProblem): Promise<void> {
+	const limited = stalled.filter(session => session.limitResumeAt && session.limitResumeAt > Date.now());
+	if (limited.length && !await confirmAction('한도가 풀리기 전에 이어서 하기', [
+		`${title}: 사용 한도로 멈춘 세션이 있습니다 (${limited.map(session => session.name).join(', ')}).`,
+		'한도가 풀리면 알아서 이어 합니다. 지금 깨우면 다시 멈출 수 있습니다.',
+	].join('\n\n'), '이어서 하기')) {
 		return;
 	}
-	await resumeStalled();
+	await resumeStalled(stalled.map(session => session.id));
 }
 
-function ProblemRow({ problem, stalled, onDismiss }: { problem: IProblem; stalled: readonly ISessionHubSession[]; onDismiss: (reportId: string) => void }) {
-	const limited = stalled.some(session => session.limitResumeAt);
+function ProblemRow({ problem, onDismiss }: { problem: IProblem; onDismiss: (reportId: string) => void }) {
 	const open = () => problem.issueKey ? navigate({ name: 'tasks', issueKey: problem.issueKey }) : problem.sessionId && openChat(problem.sessionId);
 	return (
 		<motion.div layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={{ duration: 0.22, ease: EASE }}
@@ -161,7 +160,7 @@ function ProblemRow({ problem, stalled, onDismiss }: { problem: IProblem; stalle
 				<div className="selectable line-clamp-2 text-[12px] [overflow-wrap:anywhere]" title={problem.text}>{problem.text}</div>
 			</div>
 			<div className="flex shrink-0 items-center gap-0.5">
-				{problem.stalled && <IconButton icon={Play} size="sm" tone="accent" label={`이어서 하기${stalled.length > 1 ? ` · 멈춘 일 ${stalled.length}개를 모두 깨웁니다` : ''}${limited ? ' · 한도로 멈춘 일은 한도가 풀리기 전에 깨우면 다시 멈출 수 있습니다' : ''}`} onClick={() => void resume(stalled)} />}
+				{problem.stalled.length > 0 && <IconButton icon={Play} size="sm" tone="accent" label={`이 일만 이어서 하기${problem.stalled.length > 1 ? ` · 멈춘 세션 ${problem.stalled.length}개` : ''}`} onClick={() => void resume(problem)} />}
 				{problem.sessionId && <IconButton icon={ArrowUpRight} size="sm" label="대화 열기" onClick={() => openChat(problem.sessionId!)} />}
 				{problem.report && <IconButton icon={Check} size="sm" label="확인함 · 목록에서 치우기 (보고에는 남음)" onClick={() => onDismiss(problem.report!.id)} />}
 			</div>
@@ -177,7 +176,6 @@ export function Attention({ cards }: { cards: readonly ITaskBoardCard[] }) {
 	const [dismissed, setDismissed] = useState(readDismissed);
 	const problems = useMemo(() => findProblems(cards, sessions, tasks, reports, dismissed), [cards, sessions, tasks, reports, dismissed]);
 	const open = questions.filter(question => question.entry.answer === undefined);
-	const stalled = sessions.filter(session => session.stalled);
 	const dismiss = (reportId: string) => {
 		const next = [...dismissed.filter(id => id !== reportId), reportId].slice(-200);
 		setDismissed(next);
@@ -206,7 +204,7 @@ export function Attention({ cards }: { cards: readonly ITaskBoardCard[] }) {
 			{problems.length > 0 && (
 				<div className={cx('grid items-start gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))]', open.length > 0 && 'mt-2.5')}>
 					<AnimatePresence initial={false}>
-						{problems.map(problem => <ProblemRow key={problem.id} problem={problem} stalled={stalled} onDismiss={dismiss} />)}
+						{problems.map(problem => <ProblemRow key={problem.id} problem={problem} onDismiss={dismiss} />)}
 					</AnimatePresence>
 				</div>
 			)}

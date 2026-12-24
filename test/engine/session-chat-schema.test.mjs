@@ -25,6 +25,28 @@ test('배포용 세션 채팅 서버가 두 도우미 AI를 선택 인자로 제
 	assert.deepEqual(task.required, ['title', 'instruction']);
 });
 
+test('배포용 세션 채팅 서버도 스무 개가 넘는 단계를 버리지 않고 센다', { timeout: 10000 }, async t => {
+	const stateDir = await mkdtemp(join(tmpdir(), 'ensemble-chat-'));
+	const daemon = await startDaemon({ stateDir, idleExitMs: 0 });
+	const child = spawn(process.execPath, [fileURLToPath(new URL('../../scripts/session-chat/server.mjs', import.meta.url))], {
+		env: { ...process.env, SESSION_CHAT_STATE_DIR: stateDir, SESSION_CHAT_SESSION_ID: 'long' },
+	});
+	t.after(async () => {
+		const closed = once(child, 'exit');
+		child.stdin.end();
+		await closed;
+		await daemon.close();
+		await removeDir(stateDir);
+	});
+	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	for (const [count, done, shown] of [[25, 20, '20/25'], [150, 149, '99/100'], [150, 150, '100/100']]) {
+		const steps = Array.from({ length: count }, (_, index) => ({ text: `단계 ${index + 1}`, status: index < done ? 'done' : 'pending' }));
+		child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: count + done, method: 'tools/call', params: { name: 'work_status', arguments: { task: '긴 일', steps } } }) + '\n');
+		const { text } = JSON.parse((await lines.next()).value).result.content[0];
+		assert.ok(text.includes(`(${shown} 단계)`), text);
+	}
+});
+
 test('같은 제목의 다른 AI 응답과 이미 전달한 응답을 건너뛴다', { timeout: 10000 }, async t => {
 	const stateDir = await mkdtemp(join(tmpdir(), 'ensemble-chat-'));
 	const daemon = await startDaemon({ stateDir, idleExitMs: 0 });
