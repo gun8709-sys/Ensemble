@@ -498,7 +498,6 @@ function useTaskTeam(task: ITask, events?: readonly ITaskEvent[]) {
 }
 
 function TaskTeam({ team }: { team: ReturnType<typeof useTaskTeam> }) {
-	const groups = useStore(state => state.snapshot?.groups);
 	return (
 		<section aria-label="일감 참여 세션" className="overflow-hidden rounded-xl border border-line text-[12px]">
 			{!team.owner && <div className="bg-sunken px-3 py-2 text-muted">현재 담당 세션 없음</div>}
@@ -506,7 +505,6 @@ function TaskTeam({ team }: { team: ReturnType<typeof useTaskTeam> }) {
 				const { session, id, name, current, helper } = row;
 				const owner = row === team.owner;
 				const role = owner ? '담당 세션' : helper ? '도우미' : current ? '참여 세션' : '이전 참여';
-				const group = groups?.find(item => item.id === session?.groupId)?.name ?? '그룹 없음';
 				const canOpen = session && !session.hidden;
 				const status = !session ? '기록만 남음' : session.hidden ? '숨김' : !current ? '참여 종료' : session.pendingQuestions ? '답변 대기' : STATE_LABEL[session.state];
 				return (
@@ -516,7 +514,7 @@ function TaskTeam({ team }: { team: ReturnType<typeof useTaskTeam> }) {
 						<span className={cx('w-14 shrink-0 text-[11px] font-semibold', owner ? 'text-accent' : 'text-muted')}>{role}</span>
 						<span className="min-w-0 flex-1">
 							<span className="block break-all font-medium">{name}</span>
-							{session && <span className="block break-all text-[11px] text-muted">{!current && '현재 위치 · '}{group} · {session.name !== name && session.name + ' · '}{session.cwd}</span>}
+							{session && <span className="block break-all text-[11px] text-muted">{!current && '현재 위치 · '}{session.name !== name && session.name + ' · '}{session.cwd}</span>}
 						</span>
 						<span className="shrink-0 text-[11px] text-muted">{status}</span>
 						{canOpen && <ArrowUpRight size={14} className="shrink-0 text-accent" />}
@@ -587,7 +585,7 @@ function TaskDetail({ task }: { task: ITask }) {
 				{task.status === 'done' ? (
 					<div className="flex items-center gap-2 rounded-xl bg-sunken p-2">
 						<IconButton icon={MessageSquareReply} label="새 세션에서 피드백 시작" tone="accent"
-							onClick={() => openNewSession(previous?.groupId, { task, cwd: previous?.cwd })} />
+							onClick={() => openNewSession({ task, cwd: previous?.cwd })} />
 						<span className="text-xs text-muted">새 세션에서 피드백 시작 · 원래 일감은 완료 상태로 유지</span>
 					</div>
 				) : <Feedback key={team.owner?.id} task={task} team={team} />}

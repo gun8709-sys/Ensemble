@@ -7,7 +7,6 @@
 export const HUB_METHODS = [
 	'getSnapshot', 'getHistory', 'searchConversations', 'readModelFile', 'getProviderOptions', 'getRecentFolders',
 	'createSession', 'updateSession', 'deleteSession', 'placeSessions',
-	'createGroup', 'renameGroup', 'deleteGroup', 'reorderGroups',
 	'sendMessage', 'interrupt', 'wake', 'sleep', 'answerQuestion', 'sendBetweenSessions',
 	'setModule', 'startBus', 'stopBus',
 	'getTasks', 'getTaskEvents', 'recordTaskEvent', 'setTaskStatus', 'removeTaskFromBoard', 'deleteTask', 'finishTask', 'hurryTask', 'requestReport', 'startCleanup', 'resumeStalled',

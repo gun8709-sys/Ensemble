@@ -9,7 +9,7 @@ import { randomUUID } from 'crypto';
 import { allowedHelperChoice, IDispatchCandidate, isHelperRequestTool, modelDisplayName, normalizeAlias, titleFromTask, DEFAULT_USAGE_ROUTING } from '../common/sessionDispatch.js';
 import { DelayedTask, Listen, runEach, Signal, Teardown } from '../common/signal.js';
 import { carryClaudeConversation } from './agentFolders.js';
-import { IContextOptimization, ICreateSessionOptions, ISessionDefaults, IDispatchSettings, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionItem, IQuestionPick, ISessionAttachment, ISessionEntryEvent, ISessionHubGroup, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind, SessionSetting, SessionState, TaskEventInit, TaskStatus } from '../common/sessionHub.js';
+import { IContextOptimization, ICreateSessionOptions, ISessionDefaults, IDispatchSettings, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionItem, IQuestionPick, ISessionAttachment, ISessionEntryEvent, ISessionHubService, ISessionHubSession, ISessionHubSnapshot, ISessionPlacement, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IToolEntry, IUpdateSessionOptions, IUpdateSessionResult, IUserEntry, MAX_ENTRIES, MAX_LIVE_PROCESSES, SessionEntry, SessionKind, SessionSetting, SessionState, TaskEventInit, TaskStatus } from '../common/sessionHub.js';
 import { trustedMimeType } from '../common/attachmentTypes.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, IReportFile, looksSecret, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
@@ -66,7 +66,6 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	readonly claudeModels: ModelCatalog<IClaudeCatalog>;
 
 	readonly runtimes = new Map<string, IRuntime>();
-	private groups: ISessionHubGroup[] = [];
 	recentFolders: string[] = [];
 	private readonly slashCommands = new Map<string, readonly string[]>();
 	readonly ready: Promise<void>;
@@ -212,7 +211,6 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		await this.journal.ensureLoaded();
 		await fs.promises.mkdir(this.options.historyDir, { recursive: true });
 		if (stored) {
-			this.groups = Array.isArray(stored.groups) ? stored.groups : [];
 			this.recentFolders = Array.isArray(stored.recentFolders) ? stored.recentFolders : [];
 			if (stored.sessionDefaults?.kind === SessionKind.Claude || stored.sessionDefaults?.kind === SessionKind.Codex) {
 				this.sessionDefaults = stored.sessionDefaults;
@@ -224,6 +222,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			for (const record of sessions) {
 				// 예전 버전에서 리뷰어에 연결된 일감은 기록을 보존하고 담당 연결만 해제한다.
 				if (record.reviewer) { record.issueKey = undefined; }
+				// 세션 그룹은 없앴다. 예전에 저장된 값은 버린다.
+				delete (record as { groupId?: string }).groupId;
 				// 일감마다 대화를 나누기 전에 저장된 세션: 지금 대화는 지금 맡은 일감의 것이다.
 				record.conversationKey ??= record.issueKey;
 				// 없앤 종류(예전 Claude PageCmd)로 저장된 세션은 Claude 세션으로 연다.
@@ -406,7 +406,6 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		const state: IStoredState = {
 			...this.modules.store(),
 			version: 1,
-			groups: this.groups,
 			sessions: [...this.runtimes.values()].map(runtime => ({
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
@@ -533,7 +532,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	private toSession(runtime: IRuntime): ISessionHubSession {
 		const record = runtime.record;
 		return {
-			id: record.id, kind: record.kind, name: record.name, cwd: record.cwd, mainFolder: record.mainFolder, groupId: record.groupId, order: record.order,
+			id: record.id, kind: record.kind, name: record.name, cwd: record.cwd, mainFolder: record.mainFolder, order: record.order,
 			model: record.model, modelInUse: modelDisplayName(record.liveModel), effort: record.effort, permissionMode: record.permissionMode, autoCompact: record.autoCompact, issueKey: record.issueKey,
 			providerSessionId: record.providerSessionId, state: this.sessionState(runtime), keepAwake: record.keepAwake, hidden: record.hidden,
 			createdAt: record.createdAt, lastActivityAt: record.lastActivityAt, lastActivity: record.lastActivity, usage: record.usage,
@@ -602,7 +601,6 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
 		return {
 			sessions,
-			groups: [...this.groups].sort((a, b) => a.order - b.order),
 			liveProcesses: this.liveProcesses(),
 			maxLiveProcesses: MAX_LIVE_PROCESSES,
 			sessionDefaults: this.sessionDefaults,
@@ -1519,7 +1517,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		this.changed(turnChanged, turnChanged);
 	}
 
-	// ---- 세션과 그룹 ----
+	// ---- 세션 ----
 
 	async createSession(options: ICreateSessionOptions): Promise<ISessionHubSession> {
 		await this.ready;
@@ -1563,7 +1561,6 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			id, kind: options.kind,
 			name: options.name?.trim() || (issueKey ? `${issueKey} ${provider.label}` : `${provider.label} ${sameKind + 1}`),
 			cwd,
-			groupId: options.groupId ?? predecessor?.record.groupId,
 			order: now,
 			model,
 			effort: effort && allowed && !allowed.includes(effort) ? undefined : effort,
@@ -1651,9 +1648,6 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			record.name = options.name.trim();
 			record.baseName = undefined;
 			record.nameLocked = true;
-		}
-		if (options.groupId !== undefined) {
-			record.groupId = options.groupId ?? undefined;
 		}
 		// 바뀐 모델·생각 깊이·권한. 하던 일 중이면 되는 것은 바로 적용하고, 나머지는 차례가 끝난 뒤 적용한다.
 		const changedSettings: SessionSetting[] = [];
@@ -1828,44 +1822,9 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		for (const placement of placements) {
 			const runtime = this.runtimes.get(placement.id);
 			if (runtime) {
-				runtime.record.groupId = placement.groupId && this.groups.some(group => group.id === placement.groupId) ? placement.groupId : undefined;
 				runtime.record.order = placement.order;
 			}
 		}
-		this.changed();
-	}
-
-	async createGroup(name: string): Promise<ISessionHubGroup> {
-		await this.ready;
-		const group: ISessionHubGroup = { id: randomUUID(), name: name.trim() || '새 그룹', order: Date.now() };
-		this.groups.push(group);
-		this.changed();
-		return group;
-	}
-
-	async renameGroup(groupId: string, name: string): Promise<void> {
-		await this.ready;
-		this.groups = this.groups.map(group => group.id === groupId && name.trim() ? { ...group, name: name.trim() } : group);
-		this.changed();
-	}
-
-	async deleteGroup(groupId: string): Promise<void> {
-		await this.ready;
-		this.groups = this.groups.filter(group => group.id !== groupId);
-		for (const runtime of this.runtimes.values()) {
-			if (runtime.record.groupId === groupId) {
-				runtime.record.groupId = undefined;
-			}
-		}
-		this.changed();
-	}
-
-	async reorderGroups(groupIds: readonly string[]): Promise<void> {
-		await this.ready;
-		this.groups = this.groups.map(group => {
-			const index = groupIds.indexOf(group.id);
-			return index >= 0 ? { ...group, order: index } : group;
-		});
 		this.changed();
 	}
 

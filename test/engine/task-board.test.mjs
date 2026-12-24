@@ -41,12 +41,13 @@ test('리뷰어는 이 일감을 보는 동안에만 카드에 나온다', () =>
 	assert.deepEqual(board({ workingFor: 'AI-9', state: 'busy' }), [['담당', 'main', 0]]);
 });
 
-test('답을 기다리는 카드가 늘 맨 앞이고, 거르기와 찾기는 세션의 하는 일까지 본다', () => {
+test('답을 기다리는 카드가 맨 앞이고 만든 순서에서는 자리를 지키며, 거르기와 찾기는 세션의 하는 일까지 본다', () => {
 	const cards = taskBoard([task('AI-1', 'doing', ['가'], { updatedAt: 9, progress: 80 }), task('AI-2', 'review', ['나'], { updatedAt: 5, progress: 100 }), task('AI-3', 'doing', ['다'], { updatedAt: 1 })], [
 		session('가', { issueKey: 'AI-1', work: reported('색인 넣는 중') }), session('나', { issueKey: 'AI-2' }), session('다', { issueKey: 'AI-3', pendingQuestions: 1 }),
 	]);
 	assert.deepEqual(cards.map(card => card.id), ['AI-3', 'AI-1', 'AI-2']);
 	assert.deepEqual(sortTaskBoard(cards, 'progress').map(card => card.id), ['AI-3', 'AI-2', 'AI-1']);
+	assert.deepEqual(sortTaskBoard(cards.map((card, index) => ({ ...card, createdAt: [30, 10, 20][index] })), 'created').map(card => card.id), ['AI-1', 'AI-2', 'AI-3']);
 	assert.deepEqual(cards.filter(card => inTaskBoardFilter(card, 'review')).map(card => card.id), ['AI-2']);
 	assert.deepEqual(cards.filter(card => matchesTaskBoard(card, '색인 ai-1')).map(card => card.id), ['AI-1']);
 	assert.match(describeTaskCard(cards[0]), /답을 기다리는 질문 1개[\s\S]*담당 다/);

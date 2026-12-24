@@ -71,7 +71,7 @@ function Editor({ item }: { item: Frame }) {
 		const message = '[' + media + ' 피드백] ' + item.name + '\n' + text.trim();
 		const attachment = await readImage(file);
 		if (fresh || target === createdId) {
-			const id = fresh ? (await hub.createSession({ kind, cwd: source?.cwd, groupId: source?.groupId })).id : target;
+			const id = fresh ? (await hub.createSession({ kind, cwd: source?.cwd })).id : target;
 			// 전송이 실패해도 편집 내용을 유지하고 같은 세션으로 다시 보낸다.
 			setCreatedId(id);
 			select(id);

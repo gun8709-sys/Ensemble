@@ -1,4 +1,4 @@
-// 새 세션 만들기: AI 종류, 이름, 작업 폴더, 그룹, 모델·노력·권한.
+// 새 세션 만들기: AI 종류, 이름, 작업 폴더, 모델·노력·권한.
 
 import { AlertTriangle, FolderOpen, History, Plus } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
@@ -13,7 +13,7 @@ import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
 
 type FollowUp = { cwd?: string } & ({ task: ITask } | { reportId: string; label: string; body: string });
-interface SessionDialogState { groupId?: string; followUp?: FollowUp }
+interface SessionDialogState { followUp?: FollowUp }
 let openState: SessionDialogState | undefined;
 const listeners = new Set<() => void>();
 function setOpen(value: SessionDialogState | undefined): void {
@@ -23,8 +23,8 @@ function setOpen(value: SessionDialogState | undefined): void {
 	}
 }
 
-export function openNewSession(groupId?: string, followUp?: FollowUp): void {
-	setOpen({ groupId, followUp });
+export function openNewSession(followUp?: FollowUp): void {
+	setOpen({ followUp });
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -56,14 +56,12 @@ export function NewSessionDialog() {
 	const task = followUp && 'task' in followUp ? followUp.task : undefined;
 	const report = followUp && 'reportId' in followUp ? followUp : undefined;
 	const [feedback, setFeedback, clearFeedback] = useDraft('follow-up:' + (report ? 'report:' + report.reportId : task?.issueKey));
-	const groups = useStore(app => app.snapshot?.groups);
 	const defaultFolder = useStore(app => app.snapshot?.folderSettings?.defaultFolder);
 	const defaultKind = useStore(app => app.snapshot?.sessionDefaults?.kind);
 	const [selectedKind, setKind] = useState<SessionKind>();
 	const kind = selectedKind ?? defaultKind ?? SessionKind.Claude;
 	const [name, setName] = useState('');
 	const [cwd, setCwd] = useState('');
-	const [groupId, setGroupId] = useState('');
 	const [options, setOptions] = useState<IProviderOptions | undefined>();
 	const [model, setModel] = useState('');
 	const [effort, setEffort] = useState('');
@@ -77,7 +75,6 @@ export function NewSessionDialog() {
 		if (!state) {
 			return;
 		}
-		setGroupId(state.groupId ?? '');
 		// 설정의 기본 폴더가 있으면 그것으로 시작한다 (비우면 세션 전용 폴더).
 		setCwd(state.followUp?.cwd || defaultFolder || '');
 		void hub.getRecentFolders().then(setRecent, () => setRecent([]));
@@ -111,7 +108,6 @@ export function NewSessionDialog() {
 			kind,
 			name: name.trim() || undefined,
 			cwd: cwd.trim() || undefined,
-			groupId: groupId || undefined,
 			model, effort,
 			permissionMode: permission || undefined,
 		}), '세션을 만들지 못했습니다');
@@ -166,11 +162,6 @@ export function NewSessionDialog() {
 								)}
 							</div>
 						</Field>
-						{groups && groups.length > 0 && (
-							<Field label="그룹">
-								<Select value={groupId} onChange={setGroupId} options={groups.map(group => ({ id: group.id, label: group.name }))} placeholder="그룹 없음" />
-							</Field>
-						)}
 						{options && (
 							<div className="grid grid-cols-3 gap-2">
 								{options.models.length > 0 && <Field label="모델"><Select value={model} onChange={value => {

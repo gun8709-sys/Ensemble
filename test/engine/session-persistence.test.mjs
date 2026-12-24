@@ -1,9 +1,9 @@
-// 인수 시나리오: 앱을 다시 켜도 세션·그룹·대화 이력이 그대로이고, 같은 대화를 재개한다.
+// 인수 시나리오: 앱을 다시 켜도 세션·대화 이력이 그대로이고, 같은 대화를 재개한다.
 // 작업 중에 앱이 꺼지거나 전기가 나가도, 다시 켜면 멈춘 작업을 같은 대화로 이어서 한다.
 // 그리고 동시에 띄울 수 있는 에이전트 프로세스는 256개까지다.
 
 import assert from 'node:assert/strict';
-import { cpSync, existsSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { delay, openHub, removeDir, until, untilSettled } from './helpers.mjs';
@@ -16,11 +16,10 @@ describe('세션 저장과 복원', () => {
 		}
 	});
 
-	test('다시 켜면 그룹·세션·설정·대화가 복원되고 같은 대화를 재개한다', async () => {
+	test('다시 켜면 세션·설정·대화가 복원되고 같은 대화를 재개한다', async () => {
 		let hub = await openHub();
 		dirs.push(hub.dir);
-		const group = await hub.core.createGroup('1차 작업');
-		const first = await hub.core.createSession({ kind: 'claude', name: '로그인 화면', groupId: group.id, model: 'opus', effort: 'high', permissionMode: 'acceptEdits', issueKey: 'ENS-7' });
+		const first = await hub.core.createSession({ kind: 'claude', name: '로그인 화면', model: 'opus', effort: 'high', permissionMode: 'acceptEdits', issueKey: 'ENS-7' });
 		const second = await hub.core.createSession({ kind: 'codex', name: '시험 작성' });
 		await hub.core.updateSession(second.id, { keepAwake: true });
 
@@ -39,12 +38,11 @@ describe('세션 저장과 복원', () => {
 		// ---- 앱을 다시 켠다 ----
 		hub = await openHub(hub.dir);
 		const snapshot = await hub.core.getSnapshot();
-		assert.deepEqual(snapshot.groups.map(item => item.name), ['1차 작업']);
 		assert.deepEqual(snapshot.sessions.map(session => session.name), ['로그인 화면', '시험 작성']);
 		const restored = snapshot.sessions.find(session => session.id === first.id);
 		assert.deepEqual(
-			[restored.groupId, restored.model, restored.effort, restored.permissionMode, restored.issueKey, restored.providerSessionId, restored.state],
-			[group.id, 'opus', 'high', 'acceptEdits', 'ENS-7', providerSessionId, 'idle']);
+			[restored.model, restored.effort, restored.permissionMode, restored.issueKey, restored.providerSessionId, restored.state],
+			['opus', 'high', 'acceptEdits', 'ENS-7', providerSessionId, 'idle']);
 		assert.equal(snapshot.sessions.find(session => session.id === second.id).keepAwake, true);
 		assert.equal(snapshot.liveProcesses, 0, '다시 켠 직후에는 프로세스를 띄우지 않는다');
 
@@ -69,6 +67,26 @@ describe('세션 저장과 복원', () => {
 		await resumed.reply('단위 시험을 돌렸습니다.');
 		await untilSettled(hub.core, first.id);
 		await hub.close();
+	});
+
+	test('세션 그룹을 쓰던 때의 자료를 열면 세션은 그대로 두고 그룹만 버린다', async () => {
+		let hub = await openHub();
+		dirs.push(hub.dir);
+		const session = await hub.core.createSession({ kind: 'claude', name: '그룹에 있던 세션' });
+		await hub.close();
+		const path = join(hub.dir, 'sessionHub', 'owned.json');
+		const old = JSON.parse(readFileSync(path, 'utf8'));
+		old.groups = [{ id: 'g', name: '1차 작업', order: 1 }];
+		old.sessions[0].groupId = 'g';
+		writeFileSync(path, JSON.stringify(old));
+
+		hub = await openHub(hub.dir);
+		assert.deepEqual((await hub.core.getSnapshot()).sessions.map(item => [item.id, item.name, 'groupId' in item]), [[session.id, '그룹에 있던 세션', false]]);
+		await hub.core.updateSession(session.id, { keepAwake: true });
+		await hub.close();
+		const saved = JSON.parse(readFileSync(path, 'utf8'));
+		assert.equal('groups' in saved, false);
+		assert.equal('groupId' in saved.sessions[0], false);
 	});
 
 	test('세션을 지울 때 대화 기록은 남기거나 함께 지울 수 있다', async () => {

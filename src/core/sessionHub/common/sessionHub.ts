@@ -85,7 +85,6 @@ export interface ISessionHubSession {
 	readonly kind: SessionKind;
 	readonly name: string;
 	readonly cwd: string;
-	readonly groupId: string | undefined;
 	readonly order: number;
 	readonly model: string | undefined;
 	/** 지금 실제로 쓰는 모델의 보일 이름 (에이전트가 알려 준 것, 예: Opus 5.5). 모델을 고르지 않은 세션도 무엇으로 도는지 보인다. 아직 모르면 없다. */
@@ -171,12 +170,6 @@ export interface IResumeStalledResult {
 	readonly failed: readonly { readonly id: string; readonly name: string; readonly error: string }[];
 }
 
-export interface ISessionHubGroup {
-	readonly id: string;
-	readonly name: string;
-	readonly order: number;
-}
-
 export interface IBusSession {
 	readonly id: string;
 	readonly name: string;
@@ -205,7 +198,6 @@ export interface IWorkFolders {
 
 export interface ISessionHubSnapshot {
 	readonly sessions: readonly ISessionHubSession[];
-	readonly groups: readonly ISessionHubGroup[];
 	readonly liveProcesses: number;
 	readonly maxLiveProcesses: number;
 	readonly bus: ISessionHubBusStatus;
@@ -442,7 +434,6 @@ export interface ICreateSessionOptions {
 	readonly name?: string;
 	/** 비우면 전용 폴더를 만들어 쓴다. */
 	readonly cwd?: string;
-	readonly groupId?: string;
 	readonly model?: string;
 	readonly effort?: string;
 	readonly permissionMode?: string;
@@ -461,7 +452,6 @@ export interface IUpdateSessionResult {
 
 export interface IUpdateSessionOptions {
 	readonly name?: string;
-	readonly groupId?: string | null;
 	readonly model?: string | null;
 	readonly effort?: string | null;
 	readonly permissionMode?: string;
@@ -476,7 +466,6 @@ export interface IUpdateSessionOptions {
 
 export interface ISessionPlacement {
 	readonly id: string;
-	readonly groupId: string | undefined;
 	readonly order: number;
 }
 
@@ -699,12 +688,6 @@ export interface ISessionHubService {
 	/** 세션을 지운다. 대화 기록은 남겨 둘 수 있다. Jira 이슈는 건드리지 않는다. */
 	deleteSession(sessionId: string, deleteHistory: boolean): Promise<void>;
 	placeSessions(placements: readonly ISessionPlacement[]): Promise<void>;
-
-	createGroup(name: string): Promise<ISessionHubGroup>;
-	renameGroup(groupId: string, name: string): Promise<void>;
-	/** 그룹만 지운다. 안의 세션은 그룹 밖으로 나온다. */
-	deleteGroup(groupId: string): Promise<void>;
-	reorderGroups(groupIds: readonly string[]): Promise<void>;
 
 	/** command: 관리 화면에서 고른 세션에 보내는 지시. 대화창에 쓴 말과 달리 열린 질문의 답으로 보지 않고, 글머리에 적힌 일감만 따른다. */
 	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[], command?: boolean): Promise<void>;

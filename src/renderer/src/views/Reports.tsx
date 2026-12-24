@@ -94,7 +94,7 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 		const full = report.long && body === undefined
 			? await attempt(hub.getReport(report.id), '보고 전문을 받지 못했습니다') : undefined;
 		const content = full?.body ?? body ?? report.text;
-		openNewSession(source?.groupId, {
+		openNewSession({
 			cwd: source?.cwd, reportId: file ? report.id + ':' + index : report.id,
 			label: file?.name || (report.sessionName || '완료 보고서') + ' · ' + formatClock(report.ts),
 			body: file ? '피드백 대상 원본\n' + file.path + '\n\n' + content : [content, ...new Set(report.files?.map(file => file.path).filter(path => !content.includes(path)))].join('\n'),

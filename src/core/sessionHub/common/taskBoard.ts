@@ -57,7 +57,6 @@ export interface ITaskBoardCard {
 	readonly mainId?: string;
 	/** 담당 세션의 작업 폴더. */
 	readonly folder?: string;
-	readonly groupId?: string;
 	readonly sessions: readonly ITaskBoardSession[];
 	/** PC 자원을 기다리는 도우미 일의 이름. */
 	readonly queuedHelpers: readonly string[];
@@ -73,15 +72,15 @@ export interface ITaskBoardCard {
 export type TaskBoardFilter = 'all' | 'doing' | 'review';
 
 export const taskBoardSorts = {
-	recent: '최근 활동순',
 	created: '만든 순서',
+	recent: '최근 활동순',
 	name: '이름순',
 	progress: '진행률순',
 } as const;
 export type TaskBoardSort = keyof typeof taskBoardSorts;
 
 type BoardSession = Pick<ISessionHubSession, 'id' | 'kind' | 'name' | 'state' | 'hidden' | 'issueKey' | 'helperOf' | 'helperTask' | 'origin' | 'reviewer' | 'workingFor' | 'queuedHelpers' | 'createdAt' | 'lastActivityAt'
-	| 'turnStartedAt' | 'pendingQuestions' | 'stalled' | 'limitResumeAt' | 'work' | 'cwd' | 'mainFolder' | 'groupId'>;
+	| 'turnStartedAt' | 'pendingQuestions' | 'stalled' | 'limitResumeAt' | 'work' | 'cwd' | 'mainFolder'>;
 
 function isHelper(session: BoardSession): boolean {
 	return !!session.helperOf || session.origin === 'helper';
@@ -157,7 +156,7 @@ export function taskBoard(tasks: readonly ITask[], sessions: readonly BoardSessi
 			id: key, issueKey: key, title: task.title || key, status: task.status, progress: task.progress,
 			createdAt: task.createdAt, updatedAt: Math.max(task.updatedAt, ...items.map(item => item.lastActivityAt)),
 			workMs: task.workMs, changes: task.changes.length,
-			mainId: main?.id, folder: main ? main.mainFolder ?? main.cwd : undefined, groupId: main?.groupId, ...summary(items),
+			mainId: main?.id, folder: main ? main.mainFolder ?? main.cwd : undefined, ...summary(items),
 		});
 	}
 
@@ -175,13 +174,13 @@ export function taskBoard(tasks: readonly ITask[], sessions: readonly BoardSessi
 			id: `session:${session.id}`, title: work.instruction ?? (work.title || session.name), status: 'starting',
 			progress: work.steps.length ? Math.round(work.done / work.steps.length * 100) : undefined,
 			createdAt: session.work?.instructionAt ?? session.lastActivityAt, updatedAt: session.lastActivityAt, changes: 0,
-			mainId: session.id, folder: session.mainFolder ?? session.cwd, groupId: session.groupId, ...summary(items),
+			mainId: session.id, folder: session.mainFolder ?? session.cwd, ...summary(items),
 		});
 	}
 	return sortTaskBoard(cards, 'recent');
 }
 
-/** 답을 기다리는 카드를 늘 맨 앞에 두고, 나머지는 고른 순서로. */
+/** 만든 순서에서는 카드가 자리를 지킨다. 다른 순서에서는 답을 기다리는 카드를 맨 앞에 두고, 나머지는 고른 순서로. */
 export function sortTaskBoard(cards: readonly ITaskBoardCard[], sort: TaskBoardSort): ITaskBoardCard[] {
 	const by: Record<TaskBoardSort, (a: ITaskBoardCard, b: ITaskBoardCard) => number> = {
 		recent: (a, b) => b.updatedAt - a.updatedAt,
@@ -189,7 +188,8 @@ export function sortTaskBoard(cards: readonly ITaskBoardCard[], sort: TaskBoardS
 		name: (a, b) => a.title.localeCompare(b.title, 'ko'),
 		progress: (a, b) => (b.progress ?? -1) - (a.progress ?? -1) || b.updatedAt - a.updatedAt,
 	};
-	return [...cards].sort((a, b) => Number(b.questions > 0) - Number(a.questions > 0) || by[sort](a, b) || a.id.localeCompare(b.id));
+	const waiting = (card: ITaskBoardCard) => Number(sort !== 'created' && card.questions > 0);
+	return [...cards].sort((a, b) => waiting(b) - waiting(a) || by[sort](a, b) || a.id.localeCompare(b.id));
 }
 
 /** 카드가 거르기에 드는지. 예정·보류·준비 중은 진행으로 본다. */

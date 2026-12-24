@@ -4,7 +4,7 @@ import { FolderVote } from './mainFolder.js';
 import * as fs from 'fs';
 import { IHelperTask, unreadSettings, IUsageRouting, IFolderSettings } from '../common/sessionDispatch.js';
 import { StopListening } from '../common/signal.js';
-import { IChoice, IContextOptimization, IEconomySettings, ISessionDefaults, IProviderOptions, ISessionAttachment, ISessionHubGroup, ISessionReport, ISessionReviewer, ISessionUsage, SessionEntry, SessionKind, SessionSetting, SessionState } from '../common/sessionHub.js';
+import { IChoice, IContextOptimization, IEconomySettings, ISessionDefaults, IProviderOptions, ISessionAttachment, ISessionReport, ISessionReviewer, ISessionUsage, SessionEntry, SessionKind, SessionSetting, SessionState } from '../common/sessionHub.js';
 import { isReadOnlyCommand } from '../common/shellCommand.js';
 import { isProgressDots, ISessionWork } from '../common/sessionWork.js';
 import { toolCommandText } from '../common/taskFlow.js';
@@ -26,7 +26,6 @@ export interface IStoredSession {
 	kind: SessionKind;
 	name: string;
 	cwd: string;
-	groupId: string | undefined;
 	order: number;
 	model: string | undefined;
 	effort: string | undefined;
@@ -177,7 +176,6 @@ export interface IDeliverOptions extends Pick<IQueuedMessage, 'noticeKey' | 'fee
 
 export interface IStoredState {
 	version: 1;
-	groups: ISessionHubGroup[];
 	sessions: IStoredSession[];
 	recentFolders: string[];
 	idleCleanupMs?: number;

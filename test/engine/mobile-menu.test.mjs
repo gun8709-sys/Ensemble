@@ -221,19 +221,24 @@ describe('휴대폰 메뉴: PC 전원', () => {
 		assert.equal(response.json.wake.ready, false);
 	});
 
-	test('페어링한 기기에서만 세션 그룹과 폴더를 지정하고 설정과 일감을 관리한다', async () => {
-		const group = await api('/api/session-admin/group-create', { name: '시험 그룹' });
-		assert.equal(group.status, 200);
-		const groupId = group.json.id;
-		assert.ok((await api('/api/session-locations')).json.groups.some(g => g.id === groupId));
+	test('페어링한 기기에서만 세션 폴더와 순서를 지정하고 설정과 일감을 관리한다', async () => {
+		assert.ok(Array.isArray((await api('/api/session-locations')).json.recent));
 		assert.equal((await api('/api/create', { kind: 'claude', cwd: '../' })).status, 400);
-		const created = await api('/api/create', { kind: 'claude', cwd: hub.dir, groupId });
+		const created = await api('/api/create', { kind: 'claude', cwd: hub.dir });
 		assert.equal(created.status, 200);
 		const sessionId = created.json.id;
 		assert.equal((await api('/api/session-admin/rename', { sessionId, name: '작업 확인' })).status, 200);
 		const item = (await api('/api/session-admin/list')).json.sessions.find(s => s.id === sessionId);
 		assert.equal(item.name, '작업 확인');
-		assert.equal(item.groupId, groupId);
+		const second = (await api('/api/create', { kind: 'claude', cwd: hub.dir })).json.id;
+		const order = async () => (await api('/api/session-admin/list')).json.sessions.map(s => s.id).filter(id => id === sessionId || id === second);
+		assert.deepEqual(await order(), [sessionId, second]);
+		assert.equal((await api('/api/session-admin/session-order', { sessionId: second, delta: -1 })).status, 200);
+		assert.deepEqual(await order(), [second, sessionId]);
+		// 휴대폰 화면 94 이하는 목록의 groups 를 펼쳐 쓰고, 순서를 바꿀 때 groupId 를 함께 보낸다.
+		assert.deepEqual((await api('/api/session-admin/list')).json.groups, []);
+		assert.equal((await api('/api/session-admin/session-order', { sessionId, groupId: '', delta: -1 })).status, 200);
+		assert.deepEqual(await order(), [sessionId, second]);
 		assert.equal((await api('/api/pc-settings/state')).status, 200);
 		assert.equal((await api('/api/pc-settings/policy', { kind: 'claude', mode: 'daily', hour: 25 })).status, 400);
 		const issueKey = 'MOB-77';

@@ -31,7 +31,7 @@ import { effortsFor, sessionModelChoices } from '../lib/models';
 import { clearFound, foundIn, navigate, openChat } from '../lib/nav';
 import { withPicks } from '../lib/openPicks';
 import { useListChoice } from '../components/useListChoice';
-import { groupLabels, isHelperSession, keepReason, sessionSections, sortLabels } from '../lib/sessionListSort';
+import { isHelperSession, keepReason, kindLabels, sessionSections, sortLabels } from '../lib/sessionListSort';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, chatHistoryLifetime, getState, loadHistory, toast, useStore } from '../lib/store';
 import { ChatFind } from './ChatFind';
@@ -71,19 +71,18 @@ function SessionRow({ session, active, picked, onPick }: { session: ISessionHubS
 
 function SessionList({ activeId }: { activeId: string | undefined }) {
 	const sessions = useSessions();
-	const groups = useStore(state => state.snapshot?.groups);
 	const [query, setQuery] = useState('');
 	const tasks = useStore(state => state.tasks);
-	const [sort, sortSelect] = useListChoice('chat.sessionSort', sortLabels, 'recent', '세션 정렬');
-	const [grouping, groupSelect] = useListChoice('chat.sessionGrouping', groupLabels, 'kind', '세션 묶기');
+	const [sort, sortSelect] = useListChoice('chat.sessionOrder', sortLabels, 'created', '세션 정렬');
+	const [grouping, kindSelect] = useListChoice('chat.sessionKinds', kindLabels, 'kind', '종류별 보기');
 	const [showHidden, setShowHidden] = useState(false);
 	/** 한꺼번에 지우려고 고른 세션. 고르는 중이 아니면 없다. */
 	const [picking, setPicking] = useState<readonly string[]>();
 	const hidden = useMemo(() => sessions.filter(session => session.hidden).length, [sessions]);
 	// 보고 있는 세션은 숨겼어도 목록에 둔다.
 	const listed = useMemo(() => showHidden ? sessions : sessions.filter(session => !session.hidden || session.id === activeId), [sessions, showHidden, activeId]);
-	const sections = useMemo(() => sessionSections(listed, groups ?? [], tasks, sort, grouping, query),
-		[listed, groups, tasks, sort, grouping, query]);
+	const sections = useMemo(() => sessionSections(listed, tasks, sort, grouping, query),
+		[listed, tasks, sort, grouping, query]);
 	/** 한꺼번에 지울 수 있는 것은 지금 목록에 보이는 세션뿐이다. 고른 뒤 검색하거나 숨긴 세션을 감춰 안 보이게 된 것은 세지도 지우지도 않는다. */
 	const pickable = useMemo(() => sections.flatMap(section => section.items).filter(session => !keepReason(session, sessions)), [sections, sessions]);
 	const picked = useMemo(() => pickable.filter(session => picking?.includes(session.id)), [pickable, picking]);
@@ -124,7 +123,7 @@ function SessionList({ activeId }: { activeId: string | undefined }) {
 			</div>
 			<div className="grid grid-cols-[1.2fr_1fr] gap-1.5 px-2 pb-1">
 				{sortSelect}
-				{groupSelect}
+				{kindSelect}
 			</div>
 			<div ref={list} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
 				{sections.map(section => (

@@ -12,17 +12,15 @@ describe('세션 인계와 세션 사이 대화', () => {
 		await removeDir(hub.dir);
 	});
 
-	test('인계하면 후임이 일감·그룹·최근 대화를 이어받고 양쪽 기록과 작업 흐름에 남는다', async () => {
+	test('인계하면 후임이 일감·최근 대화를 이어받고 양쪽 기록과 작업 흐름에 남는다', async () => {
 		const { core } = hub;
-		const group = await core.createGroup('인계 시험');
-		const from = await core.createSession({ kind: 'claude', name: '전임', groupId: group.id, issueKey: 'ENS-300' });
+		const from = await core.createSession({ kind: 'claude', name: '전임', issueKey: 'ENS-300' });
 		await core.sendMessage(from.id, '결제 화면의 오류를 찾아 주세요', []);
 		await hub.agentFor(from.id).reply('원인은 통화 단위 변환입니다. 수정은 아직입니다.');
 		await untilSettled(core, from.id);
 
 		const to = await core.createSession({ kind: 'codex', name: '후임', handoffFrom: from.id });
 		assert.equal(to.issueKey, 'ENS-300');
-		assert.equal(to.groupId, group.id);
 
 		// 후임은 인계 글을 첫 메시지로 받아 바로 일을 시작한다.
 		const successor = hub.agentFor(to.id);

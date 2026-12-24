@@ -7,8 +7,8 @@ import { hasAnswer, readDraft } from '../../src/renderer/src/lib/questionDraft.t
 import { foldSessions } from '../../src/renderer/src/lib/taskCardRows.ts';
 
 const sessions = [
-	{ id: 'a', name: '세션 10', kind: 'claude', groupId: 'old', createdAt: 3, lastActivityAt: 1, issueKey: 'AI-147' },
-	{ id: 'b', name: '세션 2', kind: 'codex', groupId: 'team', createdAt: 1, lastActivityAt: 2, cwd: 'Project' },
+	{ id: 'a', name: '세션 10', kind: 'claude', createdAt: 3, lastActivityAt: 1, issueKey: 'AI-147' },
+	{ id: 'b', name: '세션 2', kind: 'codex', createdAt: 1, lastActivityAt: 2, cwd: 'Project' },
 	{ id: 'c', name: '가', kind: 'codex', helperOf: 'b', createdAt: 2, lastActivityAt: 3 },
 	{ id: 'd', name: '나', kind: 'claude', origin: 'helper', createdAt: 4, lastActivityAt: 4 },
 ];
@@ -17,33 +17,38 @@ const tasks = [
 	{ sessionIds: ['a', 'b'], closedAt: 5 },
 	{ sessionIds: ['c'], updatedAt: 12 },
 ];
-test('모바일 관리창의 정렬과 묶기 15개 조합은 PC와 같다', () => {
+test('모바일 관리창의 정렬과 묶기 10개 조합은 PC와 같다', () => {
 	const code = readFileSync(new URL('../../resources/ensemble-mobile/app.js', import.meta.url), 'utf8');
 	const logic = code.slice(code.indexOf('const boardNames ='), code.indexOf('function renderManage()'));
 	const mobile = runInNewContext(logic + '\nboardSections', { isHelperSession: s => !!s.helperOf || s.origin === 'helper' });
 	const cards = sessions.map((s, order) => ({ ...s, order, state: ['idle', 'error', 'awake', 'busy'][order],
 		pendingQuestions: order === 0 ? 1 : 0, lastClosedAt: [5, 9, 0, 0][order] }));
-	const groups = [{ id: 'team', name: '개발', order: 1 }];
 	for (const sort of ['priority', 'recent', 'name', 'created', 'closed']) {
-		for (const grouping of ['kind', 'custom', 'all']) {
-			assert.equal(JSON.stringify(mobile(cards, groups, sort, grouping)),
-				JSON.stringify(sessionSections(cards, groups, tasks, sort, grouping, '')), sort + '/' + grouping);
+		for (const grouping of ['kind', 'all']) {
+			assert.equal(JSON.stringify(mobile(cards, sort, grouping)),
+				JSON.stringify(sessionSections(cards, tasks, sort, grouping, '')), sort + '/' + grouping);
 		}
 	}
 });
 
-const list = (sort, grouping = 'all', query = '') => sessionSections(sessions, [{ id: 'team', name: '팀', order: 1 }], tasks, sort, grouping, query)
+const list = (sort, grouping = 'all', query = '') => sessionSections(sessions, tasks, sort, grouping, query)
 	.map(section => [section.name, section.items.map(s => s.id).join('')]);
 
-test('이름은 자연순, 작업과 생성은 최신순, 종료는 세션별 마지막 완료순', () => {
+test('이름은 자연순, 작업은 최신순, 생성은 먼저 만든 순, 종료는 세션별 마지막 완료순', () => {
 	assert.deepEqual(list('name'), [['', 'cdba']]);
 	assert.deepEqual(list('recent'), [['', 'dcba']]);
-	assert.deepEqual(list('created'), [['', 'dacb']]);
+	assert.deepEqual(list('created'), [['', 'bcad']]);
 	assert.deepEqual(list('closed'), [['', 'badc']]);
 });
 
-test('도우미는 종류보다 우선하고 검색 후 빈 그룹은 생략한다', () => {
+test('만든 시각이 같은 세션은 활동이 바뀌어도 자리를 지킨다', () => {
+	const order = active => sessionSections(['x', 'y', 'z'].map(id => ({ ...sessions[0], id, name: id, lastActivityAt: id === active ? 9 : 1 })), tasks, 'created', 'all', '')[0].items.map(s => s.id).join('');
+	assert.deepEqual(['x', 'y', 'z'].map(order), ['xyz', 'xyz', 'xyz']);
+});
+
+test('도우미는 종류보다 우선하고 검색 후 빈 종류는 생략한다', () => {
 	assert.deepEqual(list('recent', 'kind'), [['Claude', 'a'], ['코덱스', 'b'], ['도우미', 'dc']]);
+	assert.deepEqual(list('created', 'kind'), [['Claude', 'a'], ['코덱스', 'b'], ['도우미', 'cd']]);
 	assert.deepEqual(list('name', 'kind', 'ai-147'), [['Claude', 'a']]);
 	assert.deepEqual(list('name', 'kind', 'project'), [['코덱스', 'b']]);
 	assert.deepEqual(list('name', 'kind', '없음'), []);
@@ -51,7 +56,7 @@ test('도우미는 종류보다 우선하고 검색 후 빈 그룹은 생략한�
 
 test('검색은 목록에 보이는 하는 일과 지시도 찾는다', () => {
 	const working = [{ ...sessions[0], work: { task: '도감 카드 배치', instruction: '물고기 도감을 만들어 줘' } }, sessions[1]];
-	const found = query => sessionSections(working, [], tasks, 'recent', 'all', query).flatMap(section => section.items.map(s => s.id)).join('');
+	const found = query => sessionSections(working, tasks, 'recent', 'all', query).flatMap(section => section.items.map(s => s.id)).join('');
 	assert.equal(found('도감 카드'), 'a');
 	assert.equal(found('물고기'), 'a');
 	assert.equal(found('undefined'), '');
@@ -62,13 +67,9 @@ test('여러 세션 지우기는 리뷰어와, 맡긴 세션이 결과를 기다
 	assert.deepEqual(all.filter(session => !keepReason(session, all)).map(session => session.id), ['보통', '남은 도우미']);
 });
 
-test('기존 그룹과 삭제된 그룹의 세션도 보존한다', () => {
-	assert.deepEqual(list('recent', 'custom'), [['팀', 'b'], ['그룹 없음', 'dca']]);
-});
-
 test('상태 우선순은 질문, 상태, 기존 순서를 따르고 다른 정렬 기준과 독립적이다', () => {
 	const cards = sessions.map((s, i) => ({ ...s, state: i === 0 ? 'idle' : 'busy', pendingQuestions: i === 1 ? 1 : 0, order: -i }));
-	const ids = sort => sessionSections(cards, [], tasks, sort, 'all', '')[0].items.map(s => s.id).join('');
+	const ids = sort => sessionSections(cards, tasks, sort, 'all', '')[0].items.map(s => s.id).join('');
 	assert.equal(ids('priority'), 'bdca');
 	assert.equal(ids('name'), 'cdba');
 	assert.equal(ids('closed'), 'badc');

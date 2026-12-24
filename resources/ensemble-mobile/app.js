@@ -213,7 +213,7 @@
 			}
 			const fresh = saved.newSession;
 			if (fresh && typeof fresh === 'object') {
-				state.newDraft = { reportFile: fresh.reportFile, hadScreen: !!fresh.hadScreen, name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), groupId: String(fresh.groupId || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
+				state.newDraft = { reportFile: fresh.reportFile, hadScreen: !!fresh.hadScreen, name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
 			}
 		} catch {
 			// 기기 저장소를 쓸 수 없다. 쓰던 글은 이번에만 남는다.
@@ -1391,11 +1391,11 @@
 	}
 
 	// 정렬과 구분은 휴대폰의 보기 설정이다. PC의 수동 배치는 그대로 둔다.
-	const sessionSorts = { order: 'PC 순서', recent: '최근 활동순', oldest: '오래된 순', name: '이름순', reverse: '이름 역순', priority: '답 필요 우선', created: '세션 생성일자순', closed: '일감 종료순' };
-	const sessionGroups = { auto: '자동 구분', none: '구분 없음', group: '그룹별', phase: '상태별', kind: 'AI별', type: '종류별', role: '역할별', task: '일감별' };
+	const sessionSorts = { created: '세션 생성순', recent: '최근 활동순', oldest: '오래된 순', name: '이름순', reverse: '이름 역순', priority: '답 필요 우선', closed: '일감 종료순', order: 'PC 순서' };
+	const sessionGroups = { type: '종류별', phase: '상태별', kind: 'AI별', role: '역할별', task: '일감별', none: '구분 없음' };
 	const phaseLabels = { waiting: '답 필요', busy: '작업 중', error: '오류', ready: '대기', idle: '쉬는 중' };
-	const sessionViewKey = 'ensemble.sessionView';
-	const sessionView = { sort: 'order', group: 'auto', query: '', folded: new Set() };
+	const sessionViewKey = 'ensemble.sessionOrder';
+	const sessionView = { sort: 'created', group: 'type', query: '', folded: new Set() };
 	try {
 		const saved = JSON.parse(localStorage.getItem(sessionViewKey));
 		if (saved && Object.keys(sessionSorts).includes(saved.sort)) sessionView.sort = saved.sort;
@@ -1406,7 +1406,7 @@
 		const tools = el('div', 'session-tools');
 		const input = el('input', 'report-search-input');
 		input.type = 'search';
-		input.placeholder = '세션 · 작업 · 그룹 검색';
+		input.placeholder = '세션 · 작업 검색';
 		input.setAttribute('aria-label', input.placeholder);
 		input.value = sessionView.query;
 		input.oninput = () => {
@@ -1431,23 +1431,21 @@
 			controls.appendChild(select);
 		}
 		const find = el('div', 'session-find');
-		find.append(input, iconButton('checks', '세션 여러 개 고르기 · 한꺼번에 지시하거나 지웁니다', openSessionPicker), iconButton('folder', '그룹 관리와 세션 순서 변경', openSessionAdmin));
+		find.append(input, iconButton('checks', '세션 여러 개 고르기 · 한꺼번에 지시하거나 지웁니다', openSessionPicker), iconButton('folder', '세션 관리와 순서 변경', openSessionAdmin));
 		tools.append(find, controls);
 		return tools;
 	}
 
 	function sessionSections(snapshot) {
-		const { sort, query } = sessionView;
-		const group = sessionView.group === 'auto' ? (snapshot.groups.length ? 'group' : 'phase') : sessionView.group;
-		const names = new Map(snapshot.groups.map(g => [g.id, g.name]));
+		const { sort, group, query } = sessionView;
 		const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
 		const roleOf = s => s.reviewer ? '리뷰어' : isHelperSession(s) ? '도우미' : '일반';
 		const found = snapshot.sessions.filter(s => {
-			const fields = [s.name, s.work?.title, s.lastActivity, s.issueKey, names.get(s.groupId), KIND_LABEL[s.kind] || s.kind, phaseLabels[phaseOf(s)], roleOf(s)].join(' ').toLowerCase();
+			const fields = [s.name, s.work?.title, s.lastActivity, s.issueKey, KIND_LABEL[s.kind] || s.kind, phaseLabels[phaseOf(s)], roleOf(s)].join(' ').toLowerCase();
 			return words.every(word => fields.includes(word));
 		});
-		// 순서와 그룹별·종류별 구분은 PC 대화 목록과 같은 규칙을 쓰고, 'PC 순서'와 거꾸로 보기만 여기서 더한다.
-		const parts = boardSections(found, snapshot.groups, { oldest: 'recent', reverse: 'name' }[sort] || sort, { group: 'custom', type: 'kind' }[group] || 'all')
+		// 순서와 종류별 구분은 PC 대화 목록과 같은 규칙을 쓰고, 'PC 순서'와 거꾸로 보기만 여기서 더한다.
+		const parts = boardSections(found, { oldest: 'recent', reverse: 'name' }[sort] || sort, group === 'type' ? 'kind' : 'all')
 			.map(part => ({ key: group + ':' + part.id, label: part.name, items: part.items }));
 		for (const part of parts) {
 			if (sort === 'order') part.items.sort((a, b) => a.order - b.order);
@@ -2749,7 +2747,6 @@
 						name: ('피드백 · ' + source).slice(0, 80),
 						message: [item.report?.kind === 'done' && reportContext(item.report), text].filter(Boolean).join('\n\n'),
 						cwd: item.report?.feedbackCwd || session?.cwd || '',
-						groupId: session?.groupId || '',
 					}, attachments, panel.parentElement);
 					if (opened) close(true);
 					else { busy(false); status.textContent = source; }
@@ -4230,9 +4227,7 @@
 		if (!snapshot) {
 			return [];
 		}
-		const groupRank = new Map(snapshot.groups.slice().sort((a, b) => a.order - b.order).map((group, index) => [group.id, index + 1]));
-		const rank = session => groupRank.get(session.groupId) || 0;
-		return snapshot.sessions.slice().sort((a, b) => rank(a) - rank(b) || a.order - b.order);
+		return snapshot.sessions.slice().sort((a, b) => a.order - b.order);
 	}
 
 	/**
@@ -4260,14 +4255,10 @@
 		if (mode === 'free') {
 			return owned(session => session.state !== 'busy' && !session.pendingQuestions);
 		}
-		if (mode === 'selected') {
-			const mains = new Set(pickedCards().map(card => card.mainId));
-			const external = ((state.snapshot && state.snapshot.external) || []).filter(session => state.selected.has(session.id))
-				.map(session => ({ id: session.id, name: session.name, asleep: false }));
-			return owned(session => state.selected.has(session.id) || mains.has(session.id)).concat(external);
-		}
-		const groupId = String(mode).slice('group:'.length);
-		return owned(session => session.groupId === groupId);
+		const mains = new Set(pickedCards().map(card => card.mainId));
+		const external = ((state.snapshot && state.snapshot.external) || []).filter(session => state.selected.has(session.id))
+			.map(session => ({ id: session.id, name: session.name, asleep: false }));
+		return owned(session => state.selected.has(session.id) || mains.has(session.id)).concat(external);
 	}
 
 	function targetLabel(mode, count) {
@@ -4283,16 +4274,12 @@
 		if (mode === 'free') {
 			return '대기·쉬는 중 (' + count + ')';
 		}
-		if (mode === 'selected') {
-			if (!count) {
-				return '고른 일감 없음';
-			}
-			const cards = pickedCards();
-			return cards.length && !state.selected.size ? '고른 일감 (' + cards.length + ')' + (cards.length === 1 ? ' · ' + cardName(cards[0]) : '')
-				: '고른 세션 (' + count + ')' + (count === 1 ? ' · ' + targetsOf(mode)[0].name : '');
+		if (!count) {
+			return '고른 일감 없음';
 		}
-		const group = state.snapshot && state.snapshot.groups.find(candidate => 'group:' + candidate.id === mode);
-		return '그룹 ' + (group ? group.name : '?') + ' (' + count + ')';
+		const cards = pickedCards();
+		return cards.length && !state.selected.size ? '고른 일감 (' + cards.length + ')' + (cards.length === 1 ? ' · ' + cardName(cards[0]) : '')
+			: '고른 세션 (' + count + ')' + (count === 1 ? ' · ' + targetsOf(mode)[0].name : '');
 	}
 
 	/** 관리 화면에서 지시할 수 있는 일감인지. 검토 중인 일감에는 일감 상세에서 피드백을 보낸다 (PC 의 canInstruct). */
@@ -4795,15 +4782,15 @@
 	// ---- 관리 화면: 확인할 것과 일감 카드 ----
 	// 카드의 내용과 카드 안 세션의 순서는 PC(common/taskBoard.ts)가 정해 보낸다. 여기서는 정렬·거르기·검색만 PC 와 같은 규칙으로 한다.
 	const BOARD_FILTERS = [['all', '전체'], ['doing', '진행'], ['review', '검토']];
-	const BOARD_SORTS = { recent: '최근 활동순', created: '만든 순서', name: '이름순', progress: '진행률순' };
+	const BOARD_SORTS = { created: '만든 순서', recent: '최근 활동순', name: '이름순', progress: '진행률순' };
 	const BOARD_ROLES = { main: '담당', helper: '도우미', member: '함께', reviewer: '리뷰어' };
 	/** 카드에 한 번에 보이는 세션 줄 수. 넘으면 접고, 답이나 확인이 필요한 세션은 접어도 보인다. */
 	const BOARD_ROWS = 4;
 	/** 넓은 화면 카드 사이 간격(px). 세로 간격은 카드가 차지할 줄 수에 더한다 (packCards). */
 	const BOARD_GAP = 10;
-	const BOARD_SORT_KEY = 'ensemble.taskBoard.sort';
+	const BOARD_SORT_KEY = 'ensemble.taskBoard.order';
 	const OLD_PC = 'PC 앙상블을 업데이트하면 쓸 수 있습니다.';
-	const boardView = { sort: 'recent', filter: 'all', query: '', open: new Set() };
+	const boardView = { sort: 'created', filter: 'all', query: '', open: new Set() };
 	try {
 		const saved = localStorage.getItem(BOARD_SORT_KEY);
 		if (Object.keys(BOARD_SORTS).includes(saved)) boardView.sort = saved;
@@ -4832,13 +4819,13 @@
 
 	// 세션 탭의 순서와 구분. PC 대화 목록(renderer/src/lib/sessionListSort.ts)과 같은 규칙이다.
 	const boardNames = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
-	function boardSections(sessions, groups, sort, grouping) {
+	function boardSections(sessions, sort, grouping) {
 		const ranks = { busy: 1, awake: 2, error: 3, idle: 4 };
 		const rank = s => s.pendingQuestions > 0 ? 0 : ranks[s.state] ?? 5;
 		const sorted = sessions.slice().sort((a, b) => {
 			if (sort === 'priority') return rank(a) - rank(b) || a.order - b.order;
 			const primary = sort === 'name' ? boardNames.compare(a.name, b.name)
-				: sort === 'created' ? (b.createdAt || 0) - (a.createdAt || 0)
+				: sort === 'created' ? (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id)
 				: sort === 'closed' ? (b.lastClosedAt || 0) - (a.lastClosedAt || 0) : 0;
 			return primary || b.lastActivityAt - a.lastActivityAt || boardNames.compare(a.name, b.name) || a.id.localeCompare(b.id);
 		});
@@ -4848,19 +4835,16 @@
 			add('claude', 'Claude');
 			add('codex', '코덱스');
 			add('helper', '도우미');
-		} else if (grouping === 'custom') {
-			for (const group of groups.slice().sort((a, b) => a.order - b.order)) add(group.id, group.name);
 		}
-		add('', grouping === 'custom' && groups.length ? '그룹 없음' : '');
+		add('', '');
 		for (const session of sorted) {
-			const key = grouping === 'kind' ? (isHelperSession(session) ? 'helper' : session.kind)
-				: grouping === 'custom' ? session.groupId : '';
+			const key = grouping === 'kind' ? (isHelperSession(session) ? 'helper' : session.kind) : '';
 			(sections.get(key) || sections.get('')).items.push(session);
 		}
 		return [...sections.values()].filter(section => section.items.length);
 	}
 
-	/** 답을 기다리는 카드를 늘 맨 앞에 두고, 나머지는 고른 순서로 (PC 의 sortTaskBoard). */
+	/** 만든 순서에서는 카드가 자리를 지킨다. 다른 순서에서는 답을 기다리는 카드를 맨 앞에 두고, 나머지는 고른 순서로 (PC 의 sortTaskBoard). */
 	function sortTaskBoard(cards, sort) {
 		const by = {
 			recent: (a, b) => b.updatedAt - a.updatedAt,
@@ -4868,7 +4852,8 @@
 			name: (a, b) => a.title.localeCompare(b.title, 'ko'),
 			progress: (a, b) => (b.progress ?? -1) - (a.progress ?? -1) || b.updatedAt - a.updatedAt,
 		};
-		return cards.slice().sort((a, b) => Number(b.questions > 0) - Number(a.questions > 0) || by[sort](a, b) || a.id.localeCompare(b.id));
+		const waiting = card => Number(sort !== 'created' && card.questions > 0);
+		return cards.slice().sort((a, b) => waiting(b) - waiting(a) || by[sort](a, b) || a.id.localeCompare(b.id));
 	}
 
 	/** 카드가 거르기에 드는지. 예정·보류·준비 중은 진행으로 본다 (PC 의 inTaskBoardFilter). */
@@ -4981,9 +4966,6 @@
 		});
 		keepPicked();
 		settleTarget();
-		if (String(state.target).startsWith('group:') && !snapshot.groups.some(group => 'group:' + group.id === state.target)) {
-			state.target = restTarget();
-		}
 		if (state.planOverride && !canAssign(sessionOf(state.planOverride))) {
 			state.planOverride = undefined;
 		}
@@ -6072,9 +6054,8 @@
 	}
 
 	function openTargets() {
-		const groups = state.snapshot ? state.snapshot.groups.slice().sort((a, b) => a.order - b.order) : [];
 		// 여러 세션에 지시를 껐으면 고른 곳에만, 알아서 맡기기를 껐으면 대상을 골라 보낸다.
-		const modes = (moduleOn('dispatch') ? ['auto'] : []).concat(moduleOn('broadcast') ? ['all', 'busy', 'free'].concat(groups.map(group => 'group:' + group.id)) : [], ['selected']);
+		const modes = (moduleOn('dispatch') ? ['auto'] : []).concat(moduleOn('broadcast') ? ['all', 'busy', 'free'] : [], ['selected']);
 		sheet('지시 대상', (body, close) => {
 			const list = el('div', 'kinds');
 			for (const mode of modes) {
@@ -7637,8 +7618,8 @@
 		const draft = state.newDraft;
 		const from = location.hash;
 		if (creatingSession) { toast('새 세션을 만드는 중입니다.'); return false; }
-		if ((draft.name || draft.message || draft.cwd || draft.groupId || draft.hadScreen || newAttachments.length) &&
-			!await ask('새 세션 초안 교체', '작성 중인 이름, 첫 메시지, 폴더, 그룹과 첨부를 새 피드백 초안으로 바꿀까요?', '교체', viewer)) {
+		if ((draft.name || draft.message || draft.cwd || draft.hadScreen || newAttachments.length) &&
+			!await ask('새 세션 초안 교체', '작성 중인 이름, 첫 메시지, 폴더와 첨부를 새 피드백 초안으로 바꿀까요?', '교체', viewer)) {
 			return false;
 		}
 		if (creatingSession || location.hash !== from || state.newDraft !== draft || (viewer && !viewer.isConnected)) return false;
@@ -7671,7 +7652,6 @@
 				name: ('피드백 · ' + (ref?.name || report.sessionName || report.issueKey || report.id)).slice(0, 80),
 				message: reportContext(report) + (ref ? '\n대상 파일 · ' + ref.name : '') + '\n\n피드백: ',
 				cwd: report.feedbackCwd || owner?.cwd || '',
-				groupId: owner?.groupId || '',
 			});
 		});
 	}
@@ -7693,7 +7673,6 @@
 					'\n피드백: ',
 				].filter(Boolean).join('\n'),
 				cwd: task.feedbackCwd || task.workSession?.cwd || owner?.cwd || '',
-				groupId: owner?.groupId || '',
 			});
 		});
 	}
@@ -8752,20 +8731,13 @@
 		folder.setAttribute('list', 'recent-folders');
 		const recent = el('datalist');
 		recent.id = 'recent-folders';
-		const group = el('select', 'notify-select');
-		group.appendChild(new Option('그룹 없음', ''));
 		const locationLabel = el('label', 'label', 'PC 작업 폴더');
 		locationLabel.appendChild(folder);
-		const groupLabel = el('label', 'label', '세션 그룹');
-		groupLabel.appendChild(group);
-		form.append(locationLabel, recent, groupLabel);
+		form.append(locationLabel, recent);
 		api('/api/session-locations').then(info => {
 			for (const path of info.recent) recent.appendChild(new Option(path, path));
-			for (const g of info.groups) group.appendChild(new Option(g.name, g.id));
-			group.value = state.newDraft.groupId || '';
-		}).catch(() => { groupLabel.hidden = true; });
+		}).catch(() => { /* 최근 폴더 없이 직접 쓴다 */ });
 		folder.oninput = () => { state.newDraft = { ...state.newDraft, cwd: folder.value }; saveDrafts(); };
-		group.onchange = () => { state.newDraft = { ...state.newDraft, groupId: group.value }; saveDrafts(); };
 		const kinds = el('div', 'kinds');
 		kinds.appendChild(el('p', 'boot', '쓸 수 있는 에이전트를 확인하는 중…'));
 		form.appendChild(el('label', 'label', '에이전트'));
@@ -8866,7 +8838,7 @@
 			try {
 				const selection = picked?.kind === chosen ? picked : state.newDraft.settings;
 				const settings = selection?.kind === chosen ? { model: selection.model, effort: selection.effort, permissionMode: selection.permissionMode } : {};
-				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, reportFile: draft.reportFile, cwd: folder.value.trim(), groupId: group.value, ...settings,
+				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, reportFile: draft.reportFile, cwd: folder.value.trim(), ...settings,
 					...(newAttachments.length ? { attachments: newAttachments } : {}) }, uploadTimeout(newAttachments));
 				if (state.newDraft !== draft) { toast('세션을 만들었습니다.'); return; }
 				newAttachments = [];
@@ -9484,14 +9456,13 @@
 	function sessionAdminPanel() {
 		const panel = el('section', 'panel');
 		panel.appendChild(el('h3', null, '세션 관리'));
-		panel.appendChild(button('secondary', '세션과 그룹 관리', openSessionAdmin));
+		panel.appendChild(button('secondary', '세션 이름·순서 관리', openSessionAdmin));
 		return panel;
 	}
 
 	function openSessionAdmin() {
-		sheet('세션과 그룹 관리', body => {
+		sheet('세션 관리', body => {
 			let current = '';
-			let group = '';
 			let pending = false;
 			const request = (path, data) => api('/api/session-admin/' + path, data);
 			const row = (...nodes) => {
@@ -9533,9 +9504,8 @@
 				let saved = false;
 				try {
 					if (path) {
-						const result = await request(path, payload);
+						await request(path, payload);
 						saved = true;
-						if (path === 'group-create') { group = result.id; }
 						toast(path === 'message' ? '메시지를 보냈습니다.' : '변경했습니다.');
 					}
 					const list = await request('list');
@@ -9553,16 +9523,14 @@
 			}
 			function draw(list) {
 				body.textContent = '';
-				const { groups, sessions } = list;
-				const destinations = [{ id: '', name: '그룹 없음' }, ...groups];
-				const ordered = destinations.flatMap(g => sessions.filter(s => (s.groupId || '') === g.id)
-					.map(s => ({ id: s.id, name: (s.hidden ? '[숨김] ' : '') + g.name + ' / ' + s.name + ' · ' + s.kind + ' · ' + s.id.slice(0, 6) })));
+				const { sessions } = list;
+				const ordered = sessions.map(s => ({ id: s.id, name: (s.hidden ? '[숨김] ' : '') + s.name + ' · ' + s.kind + ' · ' + s.id.slice(0, 6) }));
 				row(action('목록 새로고침', () => refresh()));
 				if (ordered.length) {
 					current = select('관리할 세션', ordered, current, id => { current = id; draw(list); }).value;
 					const s = sessions.find(item => item.id === current);
 					const sessionId = s.id;
-					const groupId = s.groupId || '';
+					// 0.4.0 까지의 PC 는 그룹 안에서만 옮기고 groupId 가 없으면 거절한다. 새 PC 는 groupId 를 보내지 않아 모두 한 줄이다.
 					const peers = sessions.filter(item => item.groupId === s.groupId);
 					const index = peers.indexOf(s);
 					const name = field('input', '세션 이름');
@@ -9574,11 +9542,8 @@
 								refresh('hidden', { sessionId, hidden: !s.hidden });
 							}
 						}));
-					const move = select('이동할 그룹', destinations, groupId);
-					const change = action('그룹 이동', () => refresh('move', { sessionId, groupId: move.value }), true);
-					move.onchange = () => { change.disabled = move.value === groupId; };
-					const order = delta => refresh('session-order', { sessionId, groupId, delta });
-					row(change, action('위로', () => order(-1), index === 0), action('아래로', () => order(1), index === peers.length - 1));
+					const order = delta => refresh('session-order', { sessionId, groupId: s.groupId || '', delta });
+					row(action('위로', () => order(-1), index === 0), action('아래로', () => order(1), index === peers.length - 1));
 					if (!s.hidden) {
 						const live = s.state === 'awake' || s.state === 'busy';
 						body.appendChild(el('p', 'sheet-sub', (STATE_LABEL[s.state] || s.state) +
@@ -9605,27 +9570,6 @@
 					}
 				} else {
 					body.appendChild(el('p', 'sheet-sub', '등록된 세션이 없습니다.'));
-				}
-				body.appendChild(el('h3', null, '그룹 관리'));
-				const create = field('input', '새 그룹 이름');
-				create.maxLength = 200;
-				row(action('그룹 만들기', () => refresh('group-create', { name: create.value })));
-				if (groups.length) {
-					group = select('관리할 그룹', groups, group, id => { group = id; draw(list); }).value;
-					const index = groups.findIndex(g => g.id === group);
-					const g = groups[index];
-					const groupId = g.id;
-					const name = field('input', '그룹 이름');
-					name.value = g.name;
-					name.maxLength = 200;
-					const order = delta => refresh('group-order', { groupId, delta });
-					row(action('이름 변경', () => refresh('group-rename', { groupId, name: name.value })),
-						action('그룹 삭제', async () => {
-							if (await ask('그룹을 삭제할까요?', g.name + ' 안의 세션은 그룹 없음으로 이동합니다.', '삭제')) {
-								refresh('group-delete', { groupId });
-							}
-						}));
-					row(action('그룹 위로', () => order(-1), index === 0), action('그룹 아래로', () => order(1), index === groups.length - 1));
 				}
 			}
 			body.textContent = '목록을 불러오는 중…';

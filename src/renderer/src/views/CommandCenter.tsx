@@ -375,7 +375,7 @@ export function CommandCenter() {
 	const sessions = useSessions();
 	const tasks = useStore(state => state.tasks);
 	const ready = useStore(state => state.ready);
-	const [sort, sortSelect] = useListChoice('board.taskSort', taskBoardSorts, 'recent', '일감 정렬');
+	const [sort, sortSelect] = useListChoice('board.taskOrder', taskBoardSorts, 'created', '일감 정렬');
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<TaskBoardFilter>('all');
 	const [selected, setSelected] = useState(kept.selected);

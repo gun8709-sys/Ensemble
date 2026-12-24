@@ -12,7 +12,7 @@ export interface IModuleDefinition {
 	create(hub: SessionHubCore): HubModule;
 }
 
-/** 본체가 저장하는 항목. 나머지는 모듈의 것으로 보고, 모듈이 꺼져 있어도 그대로 지킨다. */
+/** 본체가 저장하는 항목. 나머지는 모듈의 것으로 보고, 모듈이 꺼져 있어도 그대로 지킨다. groups 는 없앤 세션 그룹의 옛 자료라 다시 저장하지 않는다. */
 const CORE_FIELDS = new Set(['version', 'groups', 'sessions', 'recentFolders', 'sessionDefaults', 'modules']);
 
 export class ModuleHost {

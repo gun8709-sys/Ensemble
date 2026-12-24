@@ -37,7 +37,7 @@ import { deviceKey, IRelaySettings, MobileRelayClient, relayId, relayUsable } fr
 
 /** 모바일 서버가 세션 허브에서 쓰는 부분. */
 interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubService,
-	'createGroup' | 'renameGroup' | 'deleteGroup' | 'reorderGroups' | 'placeSessions' | 'wake' | 'sleep' | 'sendBetweenSessions' |
+	'placeSessions' | 'wake' | 'sleep' | 'sendBetweenSessions' |
 	'startBus' | 'stopBus' | 'setFolderSettings' | 'setCliUpdatePolicy' | 'updateCliNow' | 'setSessionDefaults' |
 	'getRecentFolders' | 'setTaskStatus' | 'removeTaskFromBoard'> {
 	readonly onSnapshot: Listen<ISessionHubSnapshot>;
@@ -1311,7 +1311,7 @@ export class MobileConnectCore implements IMobileConnectService {
 	private mobileSession(session: ISessionHubSession, names: ReadonlyMap<string, string>, lastClosedAt?: number, reviewing?: boolean, reviewLocked?: boolean): object {
 		return {
 			lastClosedAt, reviewing, reviewLocked,
-			id: session.id, kind: session.kind, name: session.name, groupId: session.groupId, order: session.order, state: session.state, createdAt: session.createdAt,
+			id: session.id, kind: session.kind, name: session.name, order: session.order, state: session.state, createdAt: session.createdAt,
 			pendingQuestions: session.pendingQuestions, lastActivity: session.lastActivity, lastActivityAt: session.lastActivityAt,
 			issueKey: session.issueKey, errorMessage: session.errorMessage, turnStartedAt: session.turnStartedAt,
 			model: session.model, modelInUse: session.modelInUse, effort: session.effort, permissionMode: session.permissionMode, autoCompact: session.autoCompact,
@@ -1374,7 +1374,8 @@ export class MobileConnectCore implements IMobileConnectService {
 			providers: await this.mobileProviders(),
 			started: this.started,
 			gen,
-			groups: snapshot.groups,
+			// 세션 그룹은 없앴다. 새 화면을 받기 전의 휴대폰 화면(94 이하)이 이 목록을 읽으므로 빈 채로 보낸다.
+			groups: [],
 			idleCleanupMs: snapshot.idleCleanupMs,
 			// 꺼진 기능. 휴대폰이 그 단추와 구역을 숨긴다.
 			modulesOff: snapshot.modules?.filter(item => !item.on).map(item => item.id),
@@ -1576,12 +1577,7 @@ export class MobileConnectCore implements IMobileConnectService {
 		const text = (key: string) => typeof data[key] === 'string' ? data[key] as string : '';
 		switch (target) {
 			case '/api/session-admin/list':
-			case '/api/session-admin/group-create':
-			case '/api/session-admin/group-rename':
-			case '/api/session-admin/group-delete':
-			case '/api/session-admin/group-order':
 			case '/api/session-admin/session-order':
-			case '/api/session-admin/move':
 			case '/api/session-admin/rename':
 			case '/api/session-admin/hidden':
 			case '/api/session-admin/wake':
@@ -1589,7 +1585,6 @@ export class MobileConnectCore implements IMobileConnectService {
 			case '/api/session-admin/message': {
 				const manager = hub;
 				const snapshot = await hub.getSnapshot();
-				const groups = snapshot.groups.slice().sort((a, b) => a.order - b.order);
 				const sessions = snapshot.sessions.slice().sort((a, b) => a.order - b.order);
 				const name = () => {
 					const value = text('name').trim();
@@ -1606,30 +1601,12 @@ export class MobileConnectCore implements IMobileConnectService {
 					return ids;
 				};
 				const unsupported = () => new RequestError(501, '이 PC에서는 지원하지 않는 기능입니다.');
-				const groupId = text('groupId');
 				if (target === '/api/session-admin/list') {
 					return {
-						groups: groups.map(({ id, name }) => ({ id, name })),
-						sessions: sessions.map(({ id, name, groupId, kind, hidden, state, keepAwake }) => ({ id, name, groupId, kind, hidden, state, keepAwake })),
+						// 휴대폰 화면 94 이하는 이 목록을 펼쳐 쓴다. 없으면 세션 관리 창이 통째로 열리지 않는다.
+						groups: [],
+						sessions: sessions.map(({ id, name, kind, hidden, state, keepAwake }) => ({ id, name, kind, hidden, state, keepAwake })),
 					};
-				}
-				if (target === '/api/session-admin/group-create') {
-					if (!manager.createGroup) { throw unsupported(); }
-					return manager.createGroup(name());
-				}
-				if (target.startsWith('/api/session-admin/group-')) {
-					if (!groups.some(g => g.id === groupId)) { throw new RequestError(404, '그룹을 찾지 못했습니다.'); }
-					if (target === '/api/session-admin/group-rename') {
-						if (!manager.renameGroup) { throw unsupported(); }
-						await manager.renameGroup(groupId, name());
-					} else if (target === '/api/session-admin/group-delete') {
-						if (!manager.deleteGroup) { throw unsupported(); }
-						await manager.deleteGroup(groupId);
-					} else {
-						if (!manager.reorderGroups) { throw unsupported(); }
-						await manager.reorderGroups(shift(groups.map(g => g.id), groupId));
-					}
-					return { ok: true };
 				}
 				const session = sessions.find(s => s.id === text('sessionId'));
 				if (!session) { throw new RequestError(404, '세션을 찾지 못했습니다.'); }
@@ -1642,23 +1619,10 @@ export class MobileConnectCore implements IMobileConnectService {
 						if (typeof data['hidden'] !== 'boolean') { throw new RequestError(400, '숨김 설정을 확인하세요.'); }
 						await hub.updateSession(id, { hidden: data['hidden'] });
 						break;
-					case '/api/session-admin/move':
-					case '/api/session-admin/session-order': {
+					case '/api/session-admin/session-order':
 						if (!manager.placeSessions) { throw unsupported(); }
-						if (typeof data['groupId'] !== 'string' || (groupId && !groups.some(g => g.id === groupId))) {
-							throw new RequestError(400, '이동할 그룹을 확인하세요.');
-						}
-						const destination = groupId || undefined;
-						const ids = sessions.filter(s => s.groupId === destination).map(s => s.id);
-						if (target === '/api/session-admin/move') {
-							if (session.groupId === destination) { throw new RequestError(409, '이미 해당 그룹에 있습니다.'); }
-							ids.push(id);
-						} else {
-							shift(ids, id);
-						}
-						await manager.placeSessions(ids.map((item, order) => ({ id: item, groupId: destination, order })));
+						await manager.placeSessions(shift(sessions.map(s => s.id), id).map((item, order) => ({ id: item, order })));
 						break;
-					}
 					case '/api/session-admin/wake':
 						if (!manager.wake) { throw unsupported(); }
 						if (session.hidden || session.kind === SessionKind.Codex) { throw new RequestError(409, '직접 깨울 수 없는 세션입니다.'); }
@@ -1815,8 +1779,7 @@ export class MobileConnectCore implements IMobileConnectService {
 				return { ok: true };
 			}
 			case '/api/session-locations': {
-				const [recent, snapshot] = await Promise.all([hub.getRecentFolders(), hub.getSnapshot()]);
-				return { recent, groups: snapshot.groups.map(({ id, name }) => ({ id, name })) };
+				return { recent: await hub.getRecentFolders() };
 			}
 			case '/api/pc-update':
 				return this.pcStatus(true);
@@ -2125,13 +2088,9 @@ export class MobileConnectCore implements IMobileConnectService {
 					throw new Error('에이전트 종류가 올바르지 않습니다.');
 				}
 				const cwd = text('cwd').trim() || undefined;
-				const groupId = text('groupId') || undefined;
 				if (cwd && (!isAbsolute(cwd) || cwd.length > 1000 || /[\x00-\x1f]/.test(cwd) ||
 					(process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(cwd)) || !(await fs.promises.stat(cwd).catch(() => undefined))?.isDirectory())) {
 					throw new RequestError(400, 'PC에 있는 로컬 작업 폴더의 절대 경로를 확인하세요.');
-				}
-				if (groupId && !(await hub.getSnapshot()).groups.some(g => g.id === groupId)) {
-					throw new RequestError(400, '그룹이 변경됐습니다. 다시 선택하세요.');
 				}
 				let firstMessage = text('firstMessage');
 				// 휴대폰에는 경로를 노출하지 않고 보고에 기록된 원본만 지정한다.
@@ -2143,7 +2102,7 @@ export class MobileConnectCore implements IMobileConnectService {
 					if (!file || file.name !== ref?.name) throw new RequestError(400, '보고서의 첨부 파일을 다시 선택하세요.');
 					firstMessage = '피드백 대상 원본\n' + file.path + '\n\n' + firstMessage;
 				}
-				const session = await hub.createSession({ kind, cwd, groupId, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
+				const session = await hub.createSession({ kind, cwd, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
 				const files = phoneAttachments(data['attachments']);
 				if (firstMessage.trim() || files.length) {
 					await hub.sendMessage(session.id, firstMessage, files);

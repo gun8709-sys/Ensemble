@@ -1,7 +1,7 @@
 import type { ISessionHubSession, ITask } from '@core/sessionHub';
 
-export const sortLabels = { recent: '최근 작업순', priority: '상태 우선순', name: '이름순', created: '세션 생성일자순', closed: '일감 종료순' };
-export const groupLabels = { kind: '종류별', custom: '기존 그룹별', all: '전체 보기' };
+export const sortLabels = { created: '세션 생성순', recent: '최근 작업순', priority: '상태 우선순', name: '이름순', closed: '일감 종료순' };
+export const kindLabels = { kind: '종류별', all: '전체 보기' };
 
 export function isHelperSession(session: ISessionHubSession): boolean {
 	return !!session.helperOf || session.origin === 'helper';
@@ -25,10 +25,9 @@ const names = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 
 export function sessionSections(
 	sessions: readonly ISessionHubSession[],
-	groups: readonly { id: string; name: string; order: number }[],
 	tasks: readonly ITask[],
 	sort: keyof typeof sortLabels,
-	grouping: keyof typeof groupLabels,
+	grouping: keyof typeof kindLabels,
 	query: string,
 ) {
 	const search = query.trim().toLowerCase();
@@ -46,7 +45,7 @@ export function sessionSections(
 	filtered.sort((a, b) => {
 		if (sort === 'priority') return rank(a) - rank(b) || a.order - b.order;
 		const primary = sort === 'name' ? names.compare(a.name, b.name)
-			: sort === 'created' ? b.createdAt - a.createdAt
+			: sort === 'created' ? (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id)
 			: sort === 'closed' ? (closed.get(b.id) ?? 0) - (closed.get(a.id) ?? 0)
 			: 0;
 		return primary || b.lastActivityAt - a.lastActivityAt || names.compare(a.name, b.name) || a.id.localeCompare(b.id);
@@ -60,13 +59,10 @@ export function sessionSections(
 		add('claude', 'Claude');
 		add('codex', '코덱스');
 		add('helper', '도우미');
-	} else if (grouping === 'custom') {
-		for (const group of groups.toSorted((a, b) => a.order - b.order)) add(group.id, group.name);
 	}
-	add('', grouping === 'custom' && groups.length ? '그룹 없음' : '');
+	add('', '');
 	for (const session of filtered) {
-		const key = grouping === 'kind' ? (isHelperSession(session) ? 'helper' : session.kind)
-			: grouping === 'custom' ? session.groupId ?? '' : '';
+		const key = grouping === 'kind' ? (isHelperSession(session) ? 'helper' : session.kind) : '';
 		(sections.get(key) ?? sections.get('')!).items.push(session);
 	}
 	return [...sections.values()].filter(section => section.items.length);

@@ -359,7 +359,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		// 자원을 기다리는 사이 떠난 일감의 도우미면 그 일감의 것으로 띄운다.
 		const home = this.hub.leftOpen(requester, task.issueKey) ? task.issueKey : undefined;
 		const helper = await this.hub.createOwned(
-			{ kind, cwd: record.cwd, groupId: record.groupId, ...choice, issueKey: home ?? record.issueKey },
+			{ kind, cwd: record.cwd, ...choice, issueKey: home ?? record.issueKey },
 			{ rememberFolder: false, origin: 'helper', helperOf: record.id, helperTask: task.title },
 		);
 		helper.record.forTask = this.hub.workingFor(record);
