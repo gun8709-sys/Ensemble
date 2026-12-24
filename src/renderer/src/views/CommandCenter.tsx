@@ -1,7 +1,7 @@
 // 관리창: 하고 있는 일감을 한눈에 보고, 지시하고, 답하고, 보고를 받는다. 세션은 일감 카드 안에만 나온다.
 
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
-import { BrushCleaning, ChevronDown, CircleDot, ClipboardCheck, Inbox, KanbanSquare, LayoutGrid, Layers, Plus, Search, Send, Sparkles, X } from 'lucide-react';
+import { ChevronDown, CircleDot, ClipboardCheck, Inbox, KanbanSquare, LayoutGrid, Layers, Plus, Search, Send, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IDispatchPlan } from '@core/sessionDispatch';
 import { type IBroadcastResult, type IProviderOptions, type ISessionAttachment, type ISessionHubSession, SessionKind } from '@core/sessionHub';
@@ -9,7 +9,7 @@ import { inTaskBoardFilter, type ITaskBoardCard, matchesTaskBoard, sortTaskBoard
 import { mentionedTaskKeys } from '@core/taskFlow';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Menu, Tip } from '../components/Floating';
-import { confirmAction } from '../components/Prompt';
+import { ModuleSlot } from '../components/ModuleSlot';
 import { TASK_STATUS } from '../components/TaskActions';
 import { Chip, EASE, Empty, IconButton, KindGlyph, Segmented } from '../components/ui';
 import { defaultNewSettings, fitNewSettings, type INewSessionSettings, NewSessionSettings } from '../components/SettingSelect';
@@ -18,7 +18,8 @@ import { useFillGrid } from '../lib/fillGrid';
 import { hub } from '../lib/engine';
 import { cx, oneLine } from '../lib/format';
 import { useSessions, useWide } from '../lib/hooks';
-import { navigate, openChat } from '../lib/nav';
+import { navigate } from '../lib/nav';
+import { moduleOn, useModule } from '../lib/modules';
 import { attempt, getState, toast, useStore } from '../lib/store';
 import { useListChoice } from '../components/useListChoice';
 import { isHelperSession } from '../lib/sessionListSort';
@@ -68,34 +69,6 @@ function usePicks(cards: readonly ITaskBoardCard[], sessions: readonly ISessionH
 /** 쓰던 지시를 받을 곳. 쓰던 글은 다른 화면에 다녀와도 남으므로(useDraft) 함께 남긴다. 남기지 않으면 그 글이 알아서 고른 다른 세션으로 간다. */
 let kept: { readonly selected: readonly ITaskBoardCard[]; readonly chosen: readonly ITaskBoardCard[] } = { selected: [], chosen: [] };
 
-/** 앙상블 세션들이 남긴 시험 자료와 부산물을 정리할 담당에게 맡긴다. 이미 정리 중이면 그 대화를 연다. */
-async function startCleanup(running: ISessionHubSession | undefined): Promise<void> {
-	if (running) {
-		openChat(running.id);
-		toast('이미 정리하는 중입니다. 정리 담당의 대화를 열었습니다');
-		return;
-	}
-	if (!await confirmAction('테스트 데이터 정리', [
-		'앙상블 세션들이 일하며 만든 시험 자료와 부산물을 정리할 담당 에이전트에게 맡길까요?',
-		'',
-		'1. 담당이 남아 있는 시험 자료·빌드 부산물·임시 파일을 조사합니다.',
-		'2. 남길 것과 지울 것을 정리해 이 관리창의 ‘확인할 것’으로 물어봅니다.',
-		'3. 승인한 것만 지웁니다. 묻지 않고 지우는 것은 없습니다.',
-	].join('\n'), '정리 맡기기')) {
-		return;
-	}
-	const result = await attempt(hub.startCleanup(), '정리를 맡기지 못했습니다');
-	if (!result) {
-		return;
-	}
-	if (result.existing) {
-		openChat(result.sessionId);
-		toast('이미 정리하는 중입니다. 정리 담당의 대화를 열었습니다');
-	} else {
-		toast('정리 담당이 조사를 시작했습니다. 지울 것을 정하면 ‘확인할 것’으로 물어봅니다', 'ok');
-	}
-}
-
 interface IHeaderProps {
 	readonly counts: Record<TaskBoardFilter, number>;
 	readonly query: string;
@@ -109,7 +82,6 @@ interface IHeaderProps {
 
 // 일하는 세션·질문·프로세스·세션 버스·멈춘 일·AI 사용량은 모든 화면 위에 고정된 상태 띠(components/StatusBar)에 있다.
 function Header({ counts, query, setQuery, filter, setFilter, sortSelect, reports }: IHeaderProps) {
-	const cleaning = useStore(state => state.snapshot?.sessions.find(session => session.cleanup && (session.state === 'busy' || session.pendingQuestions > 0)));
 	return (
 		<div className="drag @container flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
 			<div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[15px] font-semibold"><LayoutGrid size={17} className="text-accent" />관리창</div>
@@ -134,7 +106,7 @@ function Header({ counts, query, setQuery, filter, setFilter, sortSelect, report
 			]} />
 			<div className="no-drag flex items-center gap-1">
 				{reports && <IconButton icon={Inbox} label={reports.open ? '보고 닫기' : `보고 보기${reports.unread ? ` · 새 보고 ${reports.unread}개` : ''}`} active={reports.open} badge={reports.unread} aria-expanded={reports.open} onClick={reports.toggle} />}
-				<IconButton icon={BrushCleaning} label={cleaning ? '테스트 데이터 정리 중 · 눌러서 정리 담당의 대화 열기' : '테스트 데이터 정리 · 시험 자료와 부산물을 조사해 물어본 뒤 지웁니다'} className={cleaning ? 'text-accent' : undefined} onClick={() => void startCleanup(cleaning)} />
+				<ModuleSlot name="centerAction" />
 				<IconButton icon={Plus} label="새 세션" tone="accent" onClick={() => openNewSession()} />
 			</div>
 		</div>
@@ -167,7 +139,15 @@ async function instruct(cards: readonly ITaskBoardCard[], sessions: readonly ISe
 	// 같은 세션에 두 지시가 한꺼번에 들어가지 않게 차례로 보낸다.
 	const results: IBroadcastResult[] = [];
 	for (const [body, ids] of byText) {
-		results.push(await hub.broadcast(ids, body, attachments));
+		if (moduleOn('broadcast')) {
+			results.push(await hub.broadcast(ids, body, attachments));
+			continue;
+		}
+		// 한꺼번에 보내는 기능이 꺼져 있으면 담당마다 맡긴다.
+		for (const id of ids) {
+			results.push(await hub.dispatch(body, id, undefined, attachments).then(() => ({ sent: 1, failed: [] }),
+				(error: Error) => ({ sent: 0, failed: [{ id, name: sessions.find(session => session.id === id)?.name ?? id, error: error.message }] })));
+		}
 	}
 	return { sent: results.reduce((sum, result) => sum + result.sent, 0), failed: results.flatMap(result => result.failed) };
 }
@@ -175,6 +155,8 @@ async function instruct(cards: readonly ITaskBoardCard[], sessions: readonly ISe
 /** 지시 입력. 고른 일감이 있으면 그 담당들에게, 없으면 알아서 맞는 세션을 찾아 맡긴다. */
 function CommandBar({ selected, setSelected, cards, input }: { selected: readonly IPick[]; setSelected: (cards: readonly ITaskBoardCard[]) => void; cards: readonly ITaskBoardCard[]; input: React.RefObject<HTMLTextAreaElement | null> }) {
 	const sessions = useSessions();
+	/** 받을 세션을 알아서 고르는 기능. 꺼져 있으면 일감을 골라야 보낼 수 있다. */
+	const auto = useModule('dispatch');
 	const [text, setText, clear] = useDraft('command');
 	const defaultsKey = useStore(state => JSON.stringify(state.snapshot?.sessionDefaults));
 	const routingKey = useStore(state => JSON.stringify(state.snapshot?.usageRouting));
@@ -201,7 +183,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 	const kindSettings = newSettings[newKind];
 
 	useEffect(() => {
-		if (selected.length || !text.trim()) {
+		if (!auto || selected.length || !text.trim()) {
 			setPlan(undefined);
 			return;
 		}
@@ -211,7 +193,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 			void hub.planDispatch(text).then(value => { if (active) { setPlan(value); } }, () => undefined);
 		}, 350);
 		return () => { active = false; clearTimeout(timer); };
-	}, [text, selected.length, routingKey, defaultsKey]);
+	}, [auto, text, selected.length, routingKey, defaultsKey]);
 
 	useEffect(() => { setNewOptions({}); setNewSettings({}); }, [defaultsKey]);
 
@@ -251,6 +233,10 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 			input.current?.focus();
 			return;
 		}
+		if (!auto && !selected.length && !chosenCard) {
+			toast('지시를 받을 일감을 고르세요. 알아서 맡기기 기능이 꺼져 있습니다', 'error');
+			return;
+		}
 		const targets = selected.length ? selected : chosenPick ? [chosenPick] : [];
 		const blocked = targets.filter(pick => pick.blocked);
 		if (blocked.length) {
@@ -259,7 +245,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 		}
 		setSending(true);
 		// 글에 다른 일감이 적혀 있으면 hub.dispatch 는 담당을 그 일감으로 옮긴다. 일감을 골라 시킨 말은 고른 일감에 남아야 한다.
-		if (selected.length || (chosenCard && mentionsOther(chosenCard, value))) {
+		if (selected.length || (chosenCard && (!auto || mentionsOther(chosenCard, value)))) {
 			const result = await attempt(instruct(targets.map(pick => pick.card), sessions, value, attachments), '지시하지 못했습니다');
 			if (result) {
 				// 전하지 못한 곳이 있으면 쓴 글을 지우지 않고 그 일감만 고른 채로 둔다. 고쳐서 다시 보낼 수 있다.
@@ -291,8 +277,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 	};
 
 	const pickItems = [
-		{ icon: Sparkles, label: '알아서 고르기', onSelect: () => setChosen([]) },
-		'divider' as const,
+		...(auto ? [{ icon: Sparkles, label: '알아서 고르기', onSelect: () => setChosen([]) }, 'divider' as const] : []),
 		...cards.filter(canInstruct).slice(0, 30).map(card => ({ icon: TASK_STATUS[card.status].icon, label: [card.issueKey, card.title].filter(Boolean).join(' · '), onSelect: () => { setChosen([card]); input.current?.focus(); } })),
 	];
 	/** 알아서 고른 세션이 하는 일감. 세션 이름 대신 일감으로 보인다. 들고 있지 않은 일감이면 보낸 지시가 새 일감이 되므로 세션 이름을 보인다. */
@@ -320,7 +305,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 								<Sparkles size={13} className="shrink-0 text-accent" />
 								{chosenCard ? <><span className="truncate font-medium text-fg">{[chosenCard.issueKey, chosenCard.title].filter(Boolean).join(' · ')}</span>{chosenPick.blocked && <span className="shrink-0 font-medium text-warn">· {chosenPick.blocked}</span>}</>
 									: plan ? <span className="inline-flex min-w-0 items-center gap-1">→ {plan.kind && <KindGlyph kind={plan.kind} size={11} />}<span className="truncate font-medium text-fg">{planCard ? [planCard.issueKey, planCard.title].filter(Boolean).join(' · ') : plan.sessionName}</span> <span className="shrink-0 text-faint @max-[36rem]/bar:hidden">· {oneLine(plan.reason, 60)}</span></span>
-										: <span className="truncate">알아서 맞는 세션에 맡김</span>}
+										: <span className="truncate">{auto ? '알아서 맞는 세션에 맡김' : '지시를 받을 일감 고르기'}</span>}
 								<ChevronDown size={12} className="shrink-0" />
 							</button>
 						</Menu>
@@ -384,6 +369,9 @@ function useReportPanel() {
 export function CommandCenter() {
 	const panel = usePanelWidth('reports');
 	const reports = useReportPanel();
+	const auto = useModule('dispatch');
+	const many = useModule('broadcast');
+	const instructing = auto || many;
 	const sessions = useSessions();
 	const tasks = useStore(state => state.tasks);
 	const ready = useStore(state => state.ready);
@@ -460,7 +448,7 @@ export function CommandCenter() {
 										exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
 										transition={{ duration: 0.26, ease: EASE }}
 									>
-										<TaskCard card={card} width={grid.cardWidth} height={grid.rows[Math.floor(index / grid.columns)]} selected={picks.some(pick => pick.card.id === card.id)} selecting={picks.length > 0} onToggle={toggle} onInstruct={instructCard} />
+										<TaskCard card={card} width={grid.cardWidth} height={grid.rows[Math.floor(index / grid.columns)]} selected={instructing && picks.some(pick => pick.card.id === card.id)} selecting={instructing && picks.length > 0} instructing={instructing} onToggle={toggle} onInstruct={instructCard} />
 									</motion.div>
 								))}
 							</AnimatePresence>
@@ -472,12 +460,12 @@ export function CommandCenter() {
 						</Empty>
 					) : (
 						<Empty icon={KanbanSquare} title="하고 있는 일감이 없습니다">
-							아래에 할 일을 적으면 알아서 세션을 골라 맡기고, 여기에 일감 카드가 생깁니다.
+							{auto ? '아래에 할 일을 적으면 알아서 세션을 골라 맡기고, 여기에 일감 카드가 생깁니다.' : '새 세션을 만들어 일을 시키면 여기에 일감 카드가 생깁니다.'}
 							{resting > 0 && <><br />쉬는 세션 {resting}개는 <button type="button" className="text-accent underline" onClick={() => navigate({ name: 'chat' })}>대화</button>에서, 끝난 일감은 <button type="button" className="text-accent underline" onClick={() => navigate({ name: 'tasks' })}>AI일감</button>에서 봅니다.</>}
 						</Empty>
 					))}
 				</div>
-				<CommandBar selected={picks} setSelected={setSelected} cards={cards} input={input} />
+				{instructing && <CommandBar selected={picks} setSelected={setSelected} cards={cards} input={input} />}
 			</div>
 			{reports.visible && (
 				<motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.3, ease: EASE }} style={{ width: panel.width }} className="relative flex shrink-0 flex-col border-l border-line bg-bg">

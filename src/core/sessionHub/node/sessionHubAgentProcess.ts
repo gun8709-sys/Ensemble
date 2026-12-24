@@ -74,6 +74,10 @@ interface IAgentProcessOptions {
 	readonly busServer: { readonly nodePath: string; readonly script: string; readonly asElectronNode: boolean } | undefined;
 	/** 이 세션 전용 임시 파일 폴더 (MCP 설정, 첨부 이미지). */
 	readonly scratchDir: string;
+	/** 작업 폴더 밖에서 쓸 수 있는 폴더 (시험·리뷰 자료). */
+	readonly folders?: readonly string[];
+	/** Claude 가 읽지 않을 지침 파일 (glob). */
+	readonly ignoredGuides?: readonly string[];
 }
 
 export type AgentProcessFactory = (options: IAgentProcessOptions) => IAgentProcess;
@@ -459,6 +463,12 @@ class ClaudeAgentProcess implements IAgentProcess {
 		if (options.instructions) {
 			args.push('--append-system-prompt', options.instructions);
 		}
+		if (options.folders?.length) {
+			args.push('--add-dir', ...options.folders);
+		}
+		if (options.ignoredGuides?.length) {
+			args.push('--settings', JSON.stringify({ claudeMdExcludes: options.ignoredGuides }));
+		}
 		const env: Record<string, string> = { ...options.env };
 		if (options.busServer) {
 			const serverEnv: Record<string, string> = {
@@ -469,6 +479,8 @@ class ClaudeAgentProcess implements IAgentProcess {
 				SESSION_CHAT_STATE_DIR: options.env['SESSION_CHAT_STATE_DIR'] ?? '',
 				// 앙상블이 이름을 관리하는 세션이다. MCP 서버가 시작할 때 받은 이름으로 버스의 이름을 덮어쓰지 않는다.
 				SESSION_CHAT_OWNED: '1',
+				// 꺼진 기능의 도구는 보이지 않게 한다.
+				...(options.env['SESSION_CHAT_HIDE_TOOLS'] ? { SESSION_CHAT_HIDE_TOOLS: options.env['SESSION_CHAT_HIDE_TOOLS'] } : {}),
 			};
 			if (options.busServer.asElectronNode) {
 				serverEnv['ELECTRON_RUN_AS_NODE'] = '1';
@@ -820,7 +832,7 @@ function tomlString(value: string): string {
  * 그 폴더는 작업 폴더 밖이라 막혀 있었고, 에이전트가 권한을 올려 다시 부르면 자동 검토가 거절해 일감을 완료로 남기지 못했다.
  * resume 에는 --add-dir 가 없어 설정(sandbox_workspace_write.writable_roots)으로 넣는다. 사용자 ~/.codex/config.toml 의 writable_roots 는 이것으로 대체된다.
  */
-export function codexSandboxArgs(permissionMode: string, resumed: boolean, taskDir: string | undefined): string[] {
+export function codexSandboxArgs(permissionMode: string, resumed: boolean, taskDir: string | undefined, folders: readonly string[] = []): string[] {
 	const args: string[] = [];
 	let sandbox: string;
 	if (permissionMode === 'auto-review') {
@@ -834,8 +846,9 @@ export function codexSandboxArgs(permissionMode: string, resumed: boolean, taskD
 		sandbox = mode.sandbox;
 		args.push('-c', `sandbox_mode=${tomlString(mode.sandbox)}`, '-c', `approval_policy=${tomlString(mode.approval)}`);
 	}
-	if (sandbox === 'workspace-write' && taskDir) {
-		args.push('-c', `sandbox_workspace_write.writable_roots=[${tomlString(taskDir)}]`);
+	const writable = [...(taskDir ? [taskDir] : []), ...folders];
+	if (sandbox === 'workspace-write' && writable.length) {
+		args.push('-c', `sandbox_workspace_write.writable_roots=[${writable.map(tomlString).join(', ')}]`);
 	}
 	return args;
 }
@@ -953,7 +966,7 @@ export class CodexAgentProcess implements IAgentProcess {
 		if (options.effort) {
 			args.push('-c', `model_reasoning_effort=${tomlString(options.effort)}`);
 		}
-		args.push(...codexSandboxArgs(options.permissionMode, !!this.threadId, options.env['ENSEMBLE_TASK_DIR']));
+		args.push(...codexSandboxArgs(options.permissionMode, !!this.threadId, options.env['ENSEMBLE_TASK_DIR'], options.folders));
 		if (options.busServer) {
 			const pairs = [
 				`SESSION_CHAT_SESSION_ID=${tomlString(options.env['SESSION_CHAT_SESSION_ID'] ?? options.sessionId)}`,
@@ -962,6 +975,7 @@ export class CodexAgentProcess implements IAgentProcess {
 				`SESSION_CHAT_NOTICE_KEY=${tomlString(noticeKey ?? '')}`,
 				`SESSION_CHAT_STATE_DIR=${tomlString(options.env['SESSION_CHAT_STATE_DIR'] ?? '')}`,
 				`SESSION_CHAT_OWNED='1'`,
+				...(options.env['SESSION_CHAT_HIDE_TOOLS'] ? [`SESSION_CHAT_HIDE_TOOLS=${tomlString(options.env['SESSION_CHAT_HIDE_TOOLS'])}`] : []),
 			];
 			if (options.busServer.asElectronNode) {
 				pairs.push(`ELECTRON_RUN_AS_NODE='1'`);

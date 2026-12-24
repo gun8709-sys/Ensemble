@@ -16,6 +16,7 @@ import { native } from '../lib/engine';
 import { cx, folderLabel, formatAgo, formatClock, formatDuration } from '../lib/format';
 import { useNow, useSession } from '../lib/hooks';
 import { navigate, openChat } from '../lib/nav';
+import { moduleOn } from '../lib/modules';
 import { requestReport } from '../lib/reportRequests';
 import { getState } from '../lib/store';
 import { foldSessions } from '../lib/taskCardRows';
@@ -207,6 +208,8 @@ interface ITaskCardProps {
 	readonly selected: boolean;
 	/** 여러 카드를 고르는 중. 카드의 빈 곳을 눌러도 골라진다. */
 	readonly selecting: boolean;
+	/** 지시를 보내는 기능(알아서 맡기기·여러 세션에 지시)이 하나라도 켜져 있다. */
+	readonly instructing: boolean;
 	readonly onToggle: (card: ITaskBoardCard) => void;
 	/** 이 일감에 지시하려고 고르고 입력 칸으로 간다. */
 	readonly onInstruct: (card: ITaskBoardCard) => void;
@@ -215,15 +218,15 @@ interface ITaskCardProps {
 const INTERACTIVE = 'button, a, textarea, input, [role="button"], [role="menuitem"]';
 
 // 카드는 상태가 바뀔 때마다 새로 만들어지므로, 내용이 같으면 다시 그리지 않는다.
-const same = (a: ITaskCardProps, b: ITaskCardProps) => a.height === b.height && frameHeight(a.card, a.width) === frameHeight(b.card, b.width) && a.selected === b.selected && a.selecting === b.selecting && a.onToggle === b.onToggle && a.onInstruct === b.onInstruct
+const same = (a: ITaskCardProps, b: ITaskCardProps) => a.height === b.height && frameHeight(a.card, a.width) === frameHeight(b.card, b.width) && a.selected === b.selected && a.selecting === b.selecting && a.instructing === b.instructing && a.onToggle === b.onToggle && a.onInstruct === b.onInstruct
 	&& (a.card === b.card || JSON.stringify(a.card) === JSON.stringify(b.card));
 
-export const TaskCard = memo(function TaskCard({ card, width, height, selected, selecting, onToggle, onInstruct }: ITaskCardProps) {
+export const TaskCard = memo(function TaskCard({ card, width, height, selected, selecting, instructing, onToggle, onInstruct }: ITaskCardProps) {
 	const [open, setOpen] = useState(false);
 	const now = useNow(card.working ? 1000 : 30_000);
 	const label = cardLabel(card);
 	const active = isOpenTask(card.status);
-	const instructable = canInstruct(card);
+	const instructable = instructing && canInstruct(card);
 	/** 보고 요청에 쓰는 ID: 일감 키, 준비 중이면 담당 세션. */
 	const reportId = card.issueKey ?? card.mainId;
 
@@ -251,8 +254,8 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 		...(instructable ? [{ icon: Send, label: '이 일감에 지시하기', onSelect: () => onInstruct(card) }] : []),
 		'divider' as const,
 		...(active && reportId ? [
-			{ icon: ClipboardList, label: '진행 상황 보고 요청', onSelect: () => void requestReport(reportId, label) },
-			{ icon: Zap, label: '빨리 진행 (도우미에게 나눠 맡김)', onSelect: () => void hurryTask({ issueKey: card.issueKey, sessionId: card.mainId }, label) },
+			...(moduleOn('progress-report') ? [{ icon: ClipboardList, label: '진행 상황 보고 요청', onSelect: () => void requestReport(reportId, label) }] : []),
+			...(moduleOn('task-push') ? [{ icon: Zap, label: '빨리 진행 (도우미에게 나눠 맡김)', onSelect: () => void hurryTask({ issueKey: card.issueKey, sessionId: card.mainId }, label) }] : []),
 		] : []),
 		...(card.status === 'review' && card.issueKey ? [{ icon: CheckCircle2, label: '검토 완료 · 완료로 보내기', onSelect: () => void approveTask({ issueKey: card.issueKey!, title: card.title }) }] : []),
 		{ icon: FolderOpen, label: '작업 폴더 열기', onSelect: () => void native?.openPath(card.folder!), disabled: !card.folder },
@@ -264,7 +267,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 				data-task-card={card.id}
 				// 제목과 세션 줄이 카드의 절반이라, 그 위에서도 Ctrl+클릭은 고르기다. 카드가 띄운 메뉴에 난 것은 뺀다(포털이어도 React 사건은 카드를 지난다).
 				onClickCapture={event => {
-					if ((event.ctrlKey || event.metaKey) && event.currentTarget.contains(event.target as Node)) {
+					if (instructing && (event.ctrlKey || event.metaKey) && event.currentTarget.contains(event.target as Node)) {
 						event.preventDefault();
 						event.stopPropagation();
 						onToggle(card);
@@ -287,7 +290,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 				)}
 			>
 				<div className="flex items-center gap-1.5">
-					<Tip label={selected ? '고르기 풀기' : instructable ? '여러 일감의 담당에게 한꺼번에 지시하려면 고르기 (Ctrl+클릭)' : card.mainId ? '검토 중인 일감에는 일감 상세에서 피드백을 보냅니다' : '지시를 받을 담당 세션이 없습니다'}>
+					{instructing && <Tip label={selected ? '고르기 풀기' : instructable ? '여러 일감의 담당에게 한꺼번에 지시하려면 고르기 (Ctrl+클릭)' : card.mainId ? '검토 중인 일감에는 일감 상세에서 피드백을 보냅니다' : '지시를 받을 담당 세션이 없습니다'}>
 						<button
 							type="button"
 							aria-label={`${label} 고르기`}
@@ -298,7 +301,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 						>
 							{selected && <Check size={11} strokeWidth={3} />}
 						</button>
-					</Tip>
+					</Tip>}
 					<StatusChip card={card} />
 					<span className="flex-1" />
 					<Tip label={`마지막 활동 ${formatClock(card.updatedAt)}`}><span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-muted">{formatAgo(card.updatedAt, now)}</span></Tip>

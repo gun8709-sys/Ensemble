@@ -82,7 +82,16 @@ export function looksSecret(path: string): boolean {
 		return true;
 	}
 	const ensemble = /(^|\/)appdata\/roaming\/ensemble\//.exec(joined);
-	if (ensemble && !/^sessionhub\/(workspaces|scratch|attachments)\//.test(joined.slice(ensemble.index + ensemble[0].length))) {
+	// 아직 옮기지 못했으면 시험·리뷰 폴더(work-folders)도 여기에 있다.
+	if (ensemble && !/^(?:sessionhub\/(?:workspaces|scratch|attachments)|tests|reviews)\//.test(joined.slice(ensemble.index + ensemble[0].length))) {
+		return true;
+	}
+	// 앙상블 폴더 아래로 옮긴 자료 폴더와 대화 기록, 옮길 때 치워 둔 것 (sessionStorage.ts). 짧은 이름(SESSIO~1)과 폴더 스트림(::$…)으로 적어도 같은 폴더가 열린다.
+	if (joined.slice(2).includes(':')) {
+		return true;
+	}
+	const moved = /(^|\/)data\/(?:sessionhub[^/]*|sessio~\d+)\//.exec(joined);
+	if (moved && !/^(workspaces|scratch|attachments)\//.test(joined.slice(moved.index + moved[0].length))) {
 		return true;
 	}
 	return /^\.env(\..*)?$/.test(name) || /^id_[a-z0-9]+$/.test(name) || /\.(pem|key|p12|pfx|keystore|jks|kdbx)$/.test(name)

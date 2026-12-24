@@ -25,6 +25,18 @@ test('배포용 세션 채팅 서버가 두 도우미 AI를 선택 인자로 제
 	assert.deepEqual(task.required, ['title', 'instruction']);
 });
 
+test('꺼 둔 기능의 도구는 세션에 보이지 않고 불러도 거절한다', () => {
+	const server = fileURLToPath(new URL('../../scripts/session-chat/server.mjs', import.meta.url));
+	const output = execFileSync(process.execPath, [server], {
+		input: [{ method: 'tools/list', id: 1 }, { method: 'tools/call', id: 2, params: { name: 'request_helpers', arguments: { tasks: [] } } }].map(item => JSON.stringify({ jsonrpc: '2.0', ...item }) + '\n').join(''),
+		encoding: 'utf8', timeout: 5000, env: { ...process.env, SESSION_CHAT_HIDE_TOOLS: 'request_helpers' },
+	});
+	const [list, call] = output.trim().split('\n').map(line => JSON.parse(line));
+	assert.ok(!list.result.tools.some(tool => tool.name === 'request_helpers'));
+	assert.ok(list.result.tools.some(tool => tool.name === 'work_status'));
+	assert.match(call.error.message, /알 수 없는 도구/);
+});
+
 test('배포용 세션 채팅 서버도 스무 개가 넘는 단계를 버리지 않고 센다', { timeout: 10000 }, async t => {
 	const stateDir = await mkdtemp(join(tmpdir(), 'ensemble-chat-'));
 	const daemon = await startDaemon({ stateDir, idleExitMs: 0 });

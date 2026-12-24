@@ -4,6 +4,8 @@ node_modules/
 dist/
 *.log
 .build/
+# 앙상블을 이 폴더에서 돌릴 때의 세션 자료·시험·리뷰 폴더
+/data/
 out-tsc/
 # 안드로이드 빌드 산출물·이 PC 의 SDK 경로·서명 키
 mobile/android/.gradle/

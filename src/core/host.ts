@@ -2,18 +2,18 @@
 // 세션 허브와 휴대폰 연결을 띄우고, 창마다 받은 MessagePort 로 요청을 받고 사건을 보낸다.
 // 꺼질 때는 메인 프로세스의 shutdown 지시를 받아 저장을 마치고 끝낸다.
 
-import * as os from 'node:os';
 import type { MessagePortMain } from 'electron';
 import { ENGINE_EVENTS, EngineControl, EngineEventName, EngineRequest, HUB_METHODS, IEngineEvent, IRpcRequest, MOBILE_METHODS, RpcResponse, UPDATE_METHODS } from '../shared/protocol.js';
+import { existsSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 import { runEach } from './sessionHub/common/signal.js';
-import { MobileConnectCore } from './sessionHub/node/mobileConnectService.js';
-import { WindowsPcPower } from './sessionHub/node/pcPower.js';
-import { PcPatchService } from './sessionHub/node/pcPatchService.js';
+import { carryClaudeMemory } from './sessionHub/node/agentFolders.js';
 import { createAgentProcess } from './sessionHub/node/sessionHubAgentProcess.js';
 import { resolveBusStateDir } from './sessionHub/node/sessionHubBusClient.js';
 import { SessionHubCore } from './sessionHub/node/sessionHubService.js';
-import { sessionStorageRoot } from './sessionHub/node/sessionStorage.js';
+import { agentPlace, installFolder, keepFolder, sessionStorageRoot } from './sessionHub/node/sessionStorage.js';
+import type { IAppContext } from '../modules/app.js';
+import { moduleDefinitions } from '../modules/engines.js';
 import { resolveTaskDir } from './sessionHub/node/taskJournal.js';
 
 const userData = process.env['ENSEMBLE_USER_DATA'];
@@ -28,14 +28,44 @@ function log(message: string): void {
 }
 
 const sessionRoot = sessionStorageRoot(userData, process.execPath, process.env, log);
+const hubData = join(sessionRoot, 'sessionHub');
+// 세션 자료를 앙상블 폴더 아래에 두었으면 일감 기록과 세션 버스 기록도 거기에 모은다. AppData 에는 접합점만 남는다.
+const home = installFolder(process.execPath, process.env);
+const gathered = !!home && sessionRoot === join(home, 'data');
+const taskDir = gathered && !process.env['ENSEMBLE_TASK_DIR']?.trim() ? keepFolder(join(sessionRoot, 'tasks'), resolveTaskDir(process.env, log), log) : resolveTaskDir(process.env, log);
+if (gathered && !process.env['SESSION_CHAT_STATE_DIR']?.trim()) {
+	// 버스를 함께 쓰는 다른 앱과 만나는 이름이 이 경로로 정해지므로, 경로는 그대로 쓰고 내용만 옮긴다.
+	// 둘이 따로 있으면 버스는 예전 경로의 것을 계속 쓴다.
+	keepFolder(join(sessionRoot, 'session-bus'), resolveBusStateDir(), log);
+}
+if (gathered) {
+	// 옮기지 못한 동안 예전 자리에 모아 둔 시험·리뷰 폴더도 함께 옮긴다.
+	for (const name of ['tests', 'reviews']) {
+		if (existsSync(join(userData, name))) { keepFolder(join(sessionRoot, name), join(userData, name), log); }
+	}
+	carryClaudeMemory(join(userData, 'sessionHub', 'workspaces'), join(hubData, 'workspaces'), log);
+}
+const place = gathered ? agentPlace(home, sessionRoot, log) : undefined;
+const app: IAppContext = {
+	appRoot, userData, hubData, version,
+	env: process.env,
+	emit: (event, data) => broadcast(event, data),
+	restart: () => requestRestart(),
+	applyPatch: seq => {
+		const request: EngineRequest = { type: 'apply-patch', seq };
+		process.parentPort.postMessage(request);
+	},
+};
+const ports = new Set<MessagePortMain>();
+
 const hub = new SessionHubCore({
-	dataDir: join(sessionRoot, 'sessionHub'),
+	dataDir: hubData,
 	historyDir: join(sessionRoot, 'SessionHubHistory'),
-	taskDir: resolveTaskDir(process.env, log),
+	taskDir,
 	hubRoot: process.env['ENSEMBLE_HUB_ROOT'] || dirname(appRoot),
 	taskEventScript: join(appRoot, 'scripts', 'task-event.mjs'),
 	busStateDir: resolveBusStateDir(),
-	agentFactory: createAgentProcess,
+	agentFactory: place ? options => createAgentProcess(place(options)) : createAgentProcess,
 	idleTimeoutMs: 20 * 60 * 1000,
 	cleanupCheckMs: 10 * 60 * 1000,
 	// 시험 실행에서는 다른 앱과 같이 쓰는 세션 버스에 붙지 않을 수 있다.
@@ -43,67 +73,13 @@ const hub = new SessionHubCore({
 	checkProviders: true,
 	// Claude·Codex CLI 자동 업데이트는 5분마다 조건을 본다. 시험 앙상블(ENSEMBLE_TRY)은 이 PC 의 CLI 를 바꾸지 않게 끈다.
 	cliUpdateCheckMs: process.env['ENSEMBLE_TRY'] === '1' ? 0 : 5 * 60 * 1000,
+	// 세션·대화·일감 말고는 모두 모듈이다 (src/modules). 켜고 끄기는 설정 › 기능.
+	modules: moduleDefinitions(app),
+	// 다른 드라이브면 일감 기록은 늘 예전 자리에 둔다 (keepFolder). 다시 켜도 옮겨지지 않으니 알리지 않는다.
+	dataUnmoved: !!home && (!gathered || !process.env['ENSEMBLE_TASK_DIR']?.trim() && taskDir !== join(sessionRoot, 'tasks')
+		&& statSync(dirname(taskDir), { throwIfNoEntry: false })?.dev === statSync(sessionRoot).dev),
 	log,
 });
-
-const mobile: MobileConnectCore = new MobileConnectCore({
-	dataDir: join(sessionRoot, 'sessionHub', 'mobile'),
-	webRoot: join(appRoot, 'resources', 'ensemble-mobile'),
-	attachmentsDir: join(sessionRoot, 'sessionHub', 'attachments'),
-	// 개발 PC 에서는 pnpm mobile:apk 가 만든 APK 를 휴대폰에 알린다(.build/pc 옆의 .build/mobile).
-	mobileApk: process.env['ENSEMBLE_MOBILE_APK'] || (process.env['ENSEMBLE_LOCAL_PATCH_DIR'] ? join(dirname(process.env['ENSEMBLE_LOCAL_PATCH_DIR']), 'mobile', 'Ensemble.apk') : undefined),
-	hub,
-	computerName: process.env['COMPUTERNAME'] || os.hostname() || 'PC',
-	version,
-	treatLoopbackAsRelayed: true,
-	// 휴대폰 메뉴에서 PC 앙상블 새 버전을 확인·적용하고 다시 시작한다 (updater 는 아래에서 만든다. 부를 때는 이미 있다).
-	pc: {
-		getStatus: () => updater.getStatus(),
-		check: () => updater.check(),
-		apply: () => updater.apply(),
-		restart: () => requestRestart(),
-	},
-	// 휴대폰 메뉴에서 이 PC 를 끄기·절전·다시 켜기.
-	power: new WindowsPcPower(log),
-	log,
-});
-
-/** 지금 일하는 세션 수. 받아 둔 패치는 이것이 0 일 때 끄지 않고 적용한다. */
-let busySessions = 0;
-
-// PC 앱 패치: NAS 중계(와 개발 폴더의 .build/pc)에서 새 코드를 받아 둔다.
-// 앱 바깥 틀이 같으면 일하는 세션이 없을 때 메인 프로세스에 부탁해 끄지 않고 적용하고, 다르면 다음 시작 때 고른다.
-const updater: PcPatchService = new PcPatchService({
-	patchesDir: process.env['ENSEMBLE_PATCHES_DIR'] || join(userData, 'patches'),
-	current: {
-		version,
-		build: Number(process.env['ENSEMBLE_CODE_BUILD']) || 0,
-		patched: process.env['ENSEMBLE_CODE_PATCHED'] === '1',
-	},
-	baseVersion: process.env['ENSEMBLE_BASE_SCHEME'] === '2'
-		? { version: process.env['ENSEMBLE_BASE_VERSION'] || version, versionScheme: 2 }
-		: process.env['ENSEMBLE_BASE_VERSION'] || version,
-	getRelay: () => mobile.getRelaySettings(),
-	relayBlocked: () => {
-		const relay = mobile.getRelayState();
-		return relay.connected ? undefined : `NAS 중계에 연결되면 확인합니다. 지금 중계: ${relay.state}${relay.error ? ` — ${relay.error}` : ''}`;
-	},
-	// 개발 실행·시험 실행(빌드 번호 없음)과 ENSEMBLE_NO_UPDATE=1 에서는 저절로 확인하지 않는다.
-	autoCheck: process.env['ENSEMBLE_NO_UPDATE'] !== '1' && !!Number(process.env['ENSEMBLE_CODE_BUILD']),
-	localDir: process.env['ENSEMBLE_LOCAL_PATCH_DIR'] || undefined,
-	shell: process.env['ENSEMBLE_SHELL'] || undefined,
-	// 메인 프로세스·창이 쓰는 패치 폴더는 새 패치를 받아도 지우지 않는다.
-	keep: (process.env['ENSEMBLE_KEEP_BUILDS'] ?? '').split(',').map(Number).filter(seq => Number.isSafeInteger(seq) && seq > 0),
-	busyCount: () => busySessions,
-	requestApply: seq => {
-		const request: EngineRequest = { type: 'apply-patch', seq };
-		process.parentPort.postMessage(request);
-	},
-	autoApply: true,
-	log,
-});
-
-const ports = new Set<MessagePortMain>();
 
 function broadcast(event: EngineEventName, data: unknown): void {
 	const message: IEngineEvent = { event, data };
@@ -112,28 +88,11 @@ function broadcast(event: EngineEventName, data: unknown): void {
 	}
 }
 
-hub.onSnapshot(snapshot => {
-	busySessions = snapshot.sessions.filter(session => session.state === 'busy').length;
-	broadcast('snapshot', snapshot);
-});
+hub.onSnapshot(snapshot => broadcast('snapshot', snapshot));
 hub.onEntry(entry => broadcast('entry', entry));
 hub.onTasks(() => broadcast('tasks', undefined));
 hub.onReport(report => broadcast('report', report));
 hub.onProviders(providers => broadcast('providers', providers));
-let relayWasConnected = false;
-mobile.onStatus(status => {
-	broadcast('mobile', status);
-	// 중계가 새로 연결되면(= 이 PC 가 등록돼 있음) 못 했던 업데이트 확인을 바로 한다.
-	const connected = status.relay.state === '연결됨';
-	if (connected && !relayWasConnected) {
-		updater.relayConnected();
-	}
-	relayWasConnected = connected;
-});
-updater.onStatus(status => {
-	broadcast('update', status);
-	mobile.pcChanged();
-});
 
 /**
  * 휴대폰이 다시 시작을 눌렀다. 휴대폰이 답을 받은 뒤 메인 프로세스가 저장하고 끈 뒤 새로 띄우게 한다.
@@ -161,24 +120,24 @@ function requestRestart(): void {
 }
 void ENGINE_EVENTS;
 
-const hubMethods = new Set<string>(HUB_METHODS);
-const mobileMethods = new Set<string>(MOBILE_METHODS);
-const updateMethods = new Set<string>(UPDATE_METHODS);
+const METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
+	hub: new Set<string>(HUB_METHODS),
+	mobile: new Set<string>(MOBILE_METHODS),
+	update: new Set<string>(UPDATE_METHODS),
+};
 
 async function invoke(method: string, args: readonly unknown[]): Promise<unknown> {
 	const dot = method.indexOf('.');
 	const scope = method.slice(0, dot);
 	const name = method.slice(dot + 1);
-	if (scope === 'hub' && hubMethods.has(name)) {
-		return (hub as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name](...args);
+	const known = Object.hasOwn(METHODS, scope) && METHODS[scope].has(name);
+	const call = !known ? undefined
+		// 켜고 끈 설정을 읽기 전에는 꺼 둔 기능도 붙어 있다. 읽은 뒤에 찾는다. 읽지 못해도 휴대폰 연결·업데이트는 켜져 있다.
+		: await hub.ready.catch(() => undefined).then(() => scope === 'hub' ? (hub.service as unknown as Record<string, (...a: unknown[]) => unknown>)[name] : hub.modules.method(scope, name));
+	if (!call) {
+		throw new Error(`없는 기능입니다: ${method}`);
 	}
-	if (scope === 'mobile' && mobileMethods.has(name)) {
-		return (mobile as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name](...args);
-	}
-	if (scope === 'update' && updateMethods.has(name)) {
-		return (updater as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name](...args);
-	}
-	throw new Error(`없는 기능입니다: ${method}`);
+	return call(...args);
 }
 
 function attach(port: MessagePortMain): void {
@@ -213,11 +172,7 @@ function shutdown(): void {
 	shuttingDown = true;
 	// 저장은 동기로 디스크에 내린다. 에이전트 프로세스도 여기서 정리된다.
 	// 하나가 실패해도 나머지는 끈다 (세션 저장·에이전트 끄기를 건너뛰지 않게).
-	runEach([
-		() => updater.dispose(),
-		() => mobile.dispose(),
-		() => hub.dispose(),
-	], error => log(`끄는 중 오류: ${error instanceof Error ? error.stack ?? error.message : error}`));
+	runEach([() => hub.dispose()], error => log(`끄는 중 오류: ${error instanceof Error ? error.stack ?? error.message : error}`));
 	process.exit(0);
 }
 

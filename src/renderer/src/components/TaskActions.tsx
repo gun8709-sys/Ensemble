@@ -3,6 +3,7 @@
 import { CheckCircle2, CircleDashed, CircleDot, ClipboardCheck, ClipboardClock, ClipboardList, Hourglass, Loader2, PauseCircle, Zap } from 'lucide-react';
 import type { TaskStatus } from '@core/sessionHub';
 import { hub } from '../lib/engine';
+import { useModule } from '../lib/modules';
 import { requestReport, useReportRequest } from '../lib/reportRequests';
 import { attempt, toast } from '../lib/store';
 import { IconButton } from './ui';
@@ -32,6 +33,9 @@ const inCard = {
 /** 진행 상황 보고 요청 단추. 요청하는 중과 보고를 기다리는 중이 그림으로 보인다. */
 export function ReportButton({ id, label, size }: { id: string; label: string; size?: 'xs' }) {
 	const state = useReportRequest(id);
+	if (!useModule('progress-report')) {
+		return null;
+	}
 	const icon = state === 'sending' ? Loader2 : state === 'waiting' ? ClipboardClock : ClipboardList;
 	const text = state === 'sending' ? '보고를 요청하는 중' : state === 'waiting' ? '보고를 요청함 · 오는 대로 보고 칸에 나옵니다' : '보고 요청 · 지금까지의 진행 상황을 보고받습니다';
 	return <IconButton icon={icon} size={size} {...inCard} label={text} aria-label={`${label} ${text}`} aria-busy={state === 'sending'}
@@ -58,6 +62,6 @@ export async function hurryTask(target: { readonly issueKey?: string; readonly s
 
 /** 빨리 진행 단추. 보내는 동안 disabled 로 두면 누름이 단추를 지나 카드에 닿으므로 hurryTask 가 거듭 보내기를 막는다. */
 export function HurryButton({ issueKey, sessionId, label, size }: { issueKey?: string; sessionId?: string; label: string; size?: 'xs' }) {
-	return <IconButton icon={Zap} size={size} {...inCard} aria-label={`${label} 빨리 진행`} label="빨리 진행 (나눌 수 있는 일은 도우미에게 맡김)"
+	return useModule('task-push') && <IconButton icon={Zap} size={size} {...inCard} aria-label={`${label} 빨리 진행`} label="빨리 진행 (나눌 수 있는 일은 도우미에게 맡김)"
 		onClick={event => { event.stopPropagation(); void hurryTask({ issueKey, sessionId }, label); }} />;
 }

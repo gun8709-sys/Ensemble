@@ -7,6 +7,7 @@
 //   SESSION_CHAT_STATE_DIR     버스 상태 디렉터리. 같은 버스를 쓰려면 모든 세션이 같은 값을 써야 한다.
 //   SESSION_CHAT_SESSION_ID    이 세션의 고정 ID. 앙상블이 만든 세션은 앙상블이 넣어 준다.
 //   SESSION_CHAT_SESSION_NAME  이 세션의 별칭.
+//   SESSION_CHAT_HIDE_TOOLS    보이지 않을 도구 이름 (쉼표로 여럿). 앙상블에서 꺼 둔 기능의 도구를 뺀다.
 //   SESSION_CHAT_KIND          claude | codex | 기타.
 //   SESSION_CHAT_OWNED         1 이면 앙상블이 띄운 세션. 이름은 앙상블이 정하므로 시작할 때 받은 이름으로 덮어쓰지 않는다.
 
@@ -19,15 +20,18 @@ const SERVER_INFO = { name: 'session-chat', title: '세션 채팅 버스', versi
 const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL = '2025-06-18';
 
+/** 앙상블에서 꺼 둔 기능의 도구. */
+const HIDDEN_TOOLS = new Set((process.env.SESSION_CHAT_HIDE_TOOLS ?? '').split(',').map(name => name.trim()).filter(Boolean));
+
 const INSTRUCTIONS = [
 	'같은 PC의 다른 에이전트 세션과 메시지를 주고받는 버스입니다.',
 	'session_find 로 세션 목록을 보고, session_send 로 이름이나 ID를 지정해 보냅니다.',
 	'전체 공지를 명시한 경우에만 session_broadcast를 쓰세요. 발신자를 제외한 모든 접속 세션에 보냅니다.',
 	'받은 메시지는 session_inbox 로 확인합니다. 같은 이름의 세션이 여럿이면 ID로 지정하세요.',
 	'작업을 시작하거나 단계가 바뀌면 work_status 로 지금 하는 일을 알리세요. 사용자는 관리창에서 그것으로 각 세션의 작업을 봅니다.',
-	'일을 나눠 빨리 끝내야 하면 request_helpers 로 도우미 세션을 받아 일을 맡기세요 (앙상블이 띄운 세션에서만 됩니다).',
+	!HIDDEN_TOOLS.has('request_helpers') && '일을 나눠 빨리 끝내야 하면 request_helpers 로 도우미 세션을 받아 일을 맡기세요 (앙상블이 띄운 세션에서만 됩니다).',
 	'버스에 걸린 공지(예: 사용자가 정한 리뷰어)는 사용자가 정한 규칙이니 따르고, 다시 보려면 session_notices 를 쓰세요.',
-].join(' ');
+].filter(Boolean).join(' ');
 
 const STEP_STATUSES = new Set(['pending', 'active', 'done']);
 /** 싣는 단계 수. 넘는 뒤쪽은 버리지 않고 한 단계로 묶는다 (앙상블의 sessionWork.ts 와 같다). */
@@ -577,11 +581,11 @@ async function handleRequest(request) {
 			reply(id, {});
 			return;
 		case 'tools/list':
-			reply(id, { tools: TOOLS });
+			reply(id, { tools: TOOLS.filter(tool => !HIDDEN_TOOLS.has(tool.name)) });
 			return;
 		case 'tools/call': {
 			const name = params?.name;
-			const handler = typeof name === 'string' && Object.hasOwn(toolHandlers, name) ? toolHandlers[name] : undefined;
+			const handler = typeof name === 'string' && !HIDDEN_TOOLS.has(name) && Object.hasOwn(toolHandlers, name) ? toolHandlers[name] : undefined;
 			if (!handler) {
 				replyError(id, -32602, `알 수 없는 도구입니다: ${name}`);
 				return;

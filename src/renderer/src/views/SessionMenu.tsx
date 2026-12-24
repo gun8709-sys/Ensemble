@@ -6,6 +6,7 @@ import type { ISessionHubSession } from '@core/sessionHub';
 import { confirmAction, confirmWithOption, type IConfirmOption, promptText } from '../components/Prompt';
 import { clearReviewer, openReviewerDialog } from '../components/ReviewerDialog';
 import { AwakeSun, MoonZzz } from '../components/SleepIcons';
+import { moduleOn } from '../lib/modules';
 import { hurryTask } from '../components/TaskActions';
 import { hub, native } from '../lib/engine';
 import { openChat } from '../lib/nav';
@@ -74,7 +75,7 @@ export function sessionMenu(session: ISessionHubSession) {
 	return [
 		{ icon: ArrowUpRight, label: '대화 열기', onSelect: () => openChat(session.id) },
 		...(busy ? [
-			{ icon: Zap, label: '서두르기 (나눌 수 있는 일은 도우미에게 맡김)', onSelect: () => void hurryTask({ sessionId: session.id }, session.name) },
+			...(moduleOn('task-push') ? [{ icon: Zap, label: '서두르기 (나눌 수 있는 일은 도우미에게 맡김)', onSelect: () => void hurryTask({ sessionId: session.id }, session.name) }] : []),
 			{ icon: Square, label: '하던 일 멈추기', onSelect: () => void attempt(hub.interrupt(session.id)) },
 		] : []),
 		{ icon: Pencil, label: '이름 바꾸기', onSelect: () => void renameSession(session) },
@@ -87,9 +88,9 @@ export function sessionMenu(session: ISessionHubSession) {
 			? { icon: MoonZzz, label: session.reviewer ? '늘 깨어 있기 끄기 (리뷰어는 늘 깨어 있음)' : '늘 깨어 있기 끄기 (오래 쉬면 유휴로)', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: false })), disabled: !!session.reviewer }
 			: { icon: AwakeSun, label: '늘 깨어 있기 (유휴로 넘어가지 않음)', onSelect: () => void attempt(hub.updateSession(session.id, { keepAwake: true })) },
 		// 리뷰어: 사용자가 정한 역할만 하고 늘 깨어 있으며 정리되지 않는다. 세션 버스 공지로 모든 세션에 알린다
-		session.reviewer
+		...(moduleOn('reviewer') ? [session.reviewer
 			? { icon: ShieldCheck, label: '리뷰어 역할 고치기', onSelect: () => openReviewerDialog(session) }
-			: { icon: ShieldCheck, label: '리뷰어로 지정…', onSelect: () => openReviewerDialog(session), disabled: isHelperSession(session) || session.hidden },
+			: { icon: ShieldCheck, label: '리뷰어로 지정…', onSelect: () => openReviewerDialog(session), disabled: isHelperSession(session) || session.hidden }] : []),
 		...(session.reviewer ? [{ icon: ShieldOff, label: '리뷰어 지정 풀기', onSelect: () => void clearReviewer(session) }] : []),
 		// 숨기면 대화 화면의 세션 목록과 관리창 일감 카드에 나오지 않는다. 목록 머리의 눈 단추로 다시 볼 수 있다.
 		session.hidden

@@ -3,21 +3,19 @@
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Inbox, Info, KanbanSquare, LayoutGrid, MessagesSquare, Settings, TriangleAlert, Unplug } from 'lucide-react';
 import { useEffect } from 'react';
-import type { ISessionReport } from '@core/sessionHub';
 import { Tip } from './components/Floating';
-import { MediaFeedbackHost } from './components/MediaFeedback';
 import { VideoViewerHost } from './components/VideoViewer';
-import { ModelViewerHost } from './components/ModelViewer';
+import { ModuleSlot } from './components/ModuleSlot';
 import { ImageViewerHost } from './components/ImageViewer';
 import { PromptHost } from './components/Prompt';
 import { StatusBar } from './components/StatusBar';
 import { EASE } from './components/ui';
 import { LoginGuideDialog } from './components/Usage';
-import { connected, native } from './lib/engine';
-import { cx, oneLine } from './lib/format';
+import { connected } from './lib/engine';
+import { cx } from './lib/format';
 import { dialogOpen } from './lib/hooks';
 import { goBack, goForward, navigate, Route, useNavTargets, useRoute } from './lib/nav';
-import { onReport, useStore } from './lib/store';
+import { useStore } from './lib/store';
 import { ChatView } from './views/Chat';
 import { CommandCenter } from './views/CommandCenter';
 import { NewSessionDialog } from './views/NewSession';
@@ -185,23 +183,6 @@ function Toasts() {
 	);
 }
 
-/** 운영체제 알림으로 알리는 보고와 그 이름. */
-const NOTIFIED: Partial<Record<ISessionReport['kind'], string>> = { done: '완료 보고', progress: '진행 보고', failed: '멈춤', question: '질문' };
-
-/** 창을 보고 있지 않을 때 끝난 일·요청한 진행 보고·질문을 운영체제 알림으로 알린다. 알리지 않는 기록(quiet)은 store 가 거른다. */
-function useDesktopNotifications(): void {
-	useEffect(() => onReport(report => {
-		if (!native || (document.visibilityState === 'visible' && document.hasFocus())) {
-			return;
-		}
-		const kind = NOTIFIED[report.kind];
-		if (kind) {
-			const title = `${report.sessionName ?? '앙상블'} · ${kind}`;
-			native.notify(title, oneLine(report.text.replace(/[#*`>_]/g, ''), 160));
-		}
-	}), []);
-}
-
 function Screen({ route }: { route: Route }) {
 	switch (route.name) {
 		case 'center': return <CommandCenter />;
@@ -214,7 +195,6 @@ function Screen({ route }: { route: Route }) {
 
 export function App() {
 	const route = useRoute();
-	useDesktopNotifications();
 	useHistoryKeys();
 
 	if (!connected) {
@@ -259,8 +239,7 @@ export function App() {
 			<PromptHost />
 			<ImageViewerHost />
 			<VideoViewerHost />
-			<ModelViewerHost />
-			<MediaFeedbackHost />
+			<ModuleSlot name="Host" />
 		</MotionConfig>
 	);
 }

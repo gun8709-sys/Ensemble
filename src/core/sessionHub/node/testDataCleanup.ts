@@ -21,6 +21,8 @@ interface ICleanupSource {
 	readonly dataDir: string;
 	readonly historyDir: string;
 	readonly taskDir: string;
+	/** 시험·리뷰 자료를 모으는 폴더. 그 아래 폴더가 일감이나 리뷰 하나다. */
+	readonly testDirs?: readonly string[];
 	readonly sessions: readonly ICleanupSession[];
 	/** 다른 앱에서 세션 버스에 붙은 세션이 일하는 폴더. */
 	readonly otherFolders?: readonly { readonly name: string; readonly folder: string }[];
@@ -83,6 +85,20 @@ async function leftovers(dir: string, alive: ReadonlySet<string>, suffix = ''): 
 	return found;
 }
 
+/** 시험·리뷰 폴더 바로 아래의 것. */
+async function gathered(dirs: readonly string[]): Promise<ILeftover[]> {
+	const found: ILeftover[] = [];
+	for (const dir of dirs) {
+		for (const name of await fs.promises.readdir(dir).catch(() => [] as string[])) {
+			const stat = await fs.promises.stat(join(dir, name)).catch(() => undefined);
+			if (stat) {
+				found.push({ path: join(dir, name), modified: stat.mtime.toISOString(), bytes: stat.isFile() ? stat.size : undefined });
+			}
+		}
+	}
+	return found;
+}
+
 function uniquePaths(paths: readonly string[]): string[] {
 	const seen = new Map<string, string>();
 	for (const path of paths) {
@@ -133,12 +149,18 @@ export async function writeCleanupInventory(source: ICleanupSource, now = new Da
 		}
 		return free;
 	};
+	const tests: (ILeftover & { 쓰는세션?: string[] })[] = [];
+	for (const item of await gathered(source.testDirs ?? [])) {
+		const users = await usersOf(item.path);
+		tests.push({ ...item, 쓰는세션: users.length ? users : undefined });
+	}
 	const inventory = {
 		만든때: now.toISOString(),
 		자료폴더: source.dataDir,
 		대화이력폴더: source.historyDir,
 		일감기록폴더: source.taskDir,
 		살아있는세션: source.sessions.map(session => ({ id: session.id, 이름: session.name, 일감: session.issueKey, 일하는중: session.busy, 폴더: session.folders })),
+		시험과리뷰폴더: tests,
 		세션들이일한폴더: existing,
 		지워진세션이남긴것: {
 			작업폴더: await abandoned('workspaces', workspaces),
@@ -147,7 +169,8 @@ export async function writeCleanupInventory(source: ICleanupSource, now = new Da
 			대화이력: histories,
 		},
 		지우면안되는폴더: inUse,
-		보고에링크된파일: uniquePaths(source.linkedFiles),
+		// 옛 경로(AppData 의 접합점)로 적힌 것도 위의 폴더와 같은 경로로 견주게 한다.
+		보고에링크된파일: uniquePaths(await Promise.all(source.linkedFiles.map(path => fs.promises.realpath(path).catch(() => path)))),
 	};
 	const root = join(source.dataDir, 'cleanup');
 	const pad = (value: number) => String(value).padStart(2, '0');
@@ -163,7 +186,7 @@ export function cleanupInstruction(inventoryPath: string): string {
 	return [
 		'[테스트 데이터 정리] 앙상블 세션들이 일하며 만든 테스트 데이터와 부산물을 정리해 주세요. 남길 것과 지울 것은 사용자에게 물어보며 진행하고, 승인받은 것만 지웁니다.',
 		'',
-		'정리 목록에는 세션들이 일한 폴더, 지워진 세션이 남긴 폴더·대화 이력, 보고에 링크된 파일이 적혀 있습니다. `쓰는세션` 이 있는 폴더와 `지우면안되는폴더` 는 살아 있는 세션이 쓰고 있으니 지울 것으로 묻지 않습니다. `대화에적은세션` 이 있는 것은 그 대화에서 파일을 보여 주고 있을 수 있으니 확인하고, 지우면 그 파일이 안 열린다고 질문에 적습니다. 목록은 출발점이고, 무엇이 시험 자료인지는 직접 확인합니다.',
+		'정리 목록의 `시험과리뷰폴더` 는 세션들이 나중에 지우려고 따로 모아 둔 자료이니 먼저 봅니다. 세션이 작업 폴더로 삼지 않고도 쓰고 있을 수 있어 `쓰는세션` 이 비었다고 안 쓰는 것은 아닙니다. 이름의 일감 번호나 리뷰어가 살아 있는 세션의 것이면 그 일이 끝났는지 확인하고, 리뷰어 폴더는 그 안의 리뷰 하나씩 봅니다. 그 밖에 세션들이 일한 폴더, 지워진 세션이 남긴 폴더·대화 이력, 보고에 링크된 파일이 적혀 있습니다. `쓰는세션` 이 있는 폴더와 `지우면안되는폴더` 는 살아 있는 세션이 쓰고 있으니 지울 것으로 묻지 않습니다. `대화에적은세션` 이 있는 것은 그 대화에서 파일을 보여 주고 있을 수 있으니 확인하고, 지우면 그 파일이 안 열린다고 질문에 적습니다. 목록은 출발점이고, 무엇이 시험 자료인지는 직접 확인합니다.',
 		// 앞 160자는 카드의 «하는 일» 과 일감 사건으로 휴대폰에도 나간다. PC 경로는 그 뒤에 둔다.
 		`정리 목록: ${inventoryPath}`,
 		'',
@@ -181,6 +204,7 @@ export function cleanupInstruction(inventoryPath: string): string {
 		'- git 저장소면 커밋하지 않은 변경, 원격에 없는 커밋, 다른 저장소가 객체를 빌려 쓰는지(.git/objects/info/alternates), 등록된 작업 트리인지(git worktree list → git worktree remove). 퍼포스 작업 공간이면 열린 파일과 서밋하지 않은 변경.',
 		'- 교차점(junction)·심볼릭 링크 안쪽은 지우지 않습니다. 링크 자체만 풀고, 가리키는 원본은 그대로 둡니다.',
 		'- 앙상블이 쓰는 파일(owned.json, reports.json, 살아 있는 세션의 대화 이력·첨부·임시 폴더, 일감 기록, 실행 중인 앙상블의 코드)은 건드리지 않습니다.',
+		'- 자료 폴더(sessionHub 의 상위 폴더) 자체와 그 안의 `.git`·`.ensemble-*`, AppData 에서 자료 폴더로 이어지는 링크(Ensemble 의 sessionHub·SessionHubHistory, EnsembleTasks, SessionChat)는 비었거나 쓸모없어 보여도 지우거나 풀지 않습니다.',
 		'4. 지우기',
 		'- 승인받은 경로만, 한 묶음씩 지웁니다. 폴더 이름을 먼저 바꿔 보고(쓰는 중이면 실패합니다) 바뀐 것만 지웁니다. 상위 폴더나 넓은 와일드카드로 지우지 않습니다.',
 		'- 지울 때마다 경로와 크기를 이 폴더의 `지운목록.txt` 에 적습니다.',

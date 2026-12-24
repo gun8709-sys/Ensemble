@@ -16,6 +16,30 @@ export function compiled(path) {
 }
 
 const { SessionHubCore } = await import(compiled('sessionHub/node/sessionHubService.js'));
+const { moduleDefinitions } = await import(pathToFileURL(join(repoRoot, '.test-out', 'modules', 'engines.js')).href);
+export const { MODULE_MANIFESTS } = await import(pathToFileURL(join(repoRoot, '.test-out', 'modules', 'manifests.js')).href);
+export { moduleDefinitions };
+
+/**
+ * 시험이 쓰는 허브. 화면이 부르는 메서드도, 기능 모듈 안쪽도 한 이름으로 만진다.
+ * 본체에 있으면 본체, 없으면 그것을 가진 모듈에서 찾는다. 바꿔 넣은 것도 있던 자리에 넣는다.
+ */
+function wholeHub(core) {
+	const owner = name => name in core ? core : [...core.modules.active.values()].find(module => name in module);
+	return new Proxy(core, {
+		get(target, name) {
+			const from = owner(name);
+			if (!from) { return target.modules.method('hub', name); }
+			const value = from[name];
+			return typeof value === 'function' && from !== target ? value.bind(from) : typeof value === 'function' ? value.bind(target) : value;
+		},
+		set(target, name, value) {
+			(owner(name) ?? target)[name] = value;
+			return true;
+		},
+		has: (target, name) => !!owner(name),
+	});
+}
 export const { parseAgentQuestion, agentQuestionInstructions } = await import(compiled('sessionHub/common/sessionQuestion.js'));
 
 
@@ -138,7 +162,7 @@ export async function openHub(dir, overrides = {}) {
 	dir ??= await mkdtemp(join(tmpdir(), 'ensemble-hub-test-'));
 	const agents = [];
 	const logs = [];
-	const core = new SessionHubCore({
+	const core = wholeHub(new SessionHubCore({
 		dataDir: join(dir, 'sessionHub'),
 		historyDir: join(dir, 'SessionHubHistory'),
 		taskDir: join(dir, 'tasks'),
@@ -156,9 +180,10 @@ export async function openHub(dir, overrides = {}) {
 		helperQueueCheckMs: 0,
 		// 완료 보고에 결과 화면을 더 달라고 하는 것은 그 시험에서만 켠다.
 		askEvidence: false,
+		modules: moduleDefinitions(),
 		log: message => logs.push(message),
 		...overrides,
-	});
+	}));
 	return {
 		core, dir, agents, logs,
 		/** 그 세션에 가장 최근에 붙은 모의 프로세스. */

@@ -260,6 +260,37 @@
 		return node;
 	}
 
+	/**
+	 * PC 앙상블의 기능(설정 › 기능)에 딸린 단추·구역. 그 기능을 끄면 숨긴다 (PC 의 src/modules/<id> 와 같은 이름).
+	 * 이미 그려 둔 것도 바로 사라지고 다시 나타나게 스타일 한 곳에서 숨긴다.
+	 */
+	function ofModule(id, node) {
+		node.dataset.module = id;
+		return node;
+	}
+
+	/** 꺼진 기능을 알리지 않는 옛 PC 는 모두 켜진 것으로 본다. */
+	function moduleOn(id) {
+		return !((state.snapshot && state.snapshot.modulesOff) || []).includes(id);
+	}
+
+	const moduleStyle = document.head.appendChild(document.createElement('style'));
+	function hideOffModules() {
+		const css = ((state.snapshot && state.snapshot.modulesOff) || []).map(id => '[data-module="' + id + '"]{display:none!important}').join('');
+		if (moduleStyle.textContent !== css) {
+			moduleStyle.textContent = css;
+			// 메뉴는 열 때 한 번 받은 값으로 그린다. 꺼진 동안 받은 기본값이 남지 않게 다시 그린다.
+			if (location.hash === '#/menu') {
+				route();
+			}
+		}
+	}
+
+	/** 지시 대상을 고르지 않았을 때. 알아서 맡기기를 껐으면 일감이나 세션을 골라야 보낸다. */
+	function restTarget() {
+		return moduleOn('dispatch') ? 'auto' : 'selected';
+	}
+
 	function button(className, text, onClick) {
 		const node = el('button', className, text);
 		node.type = 'button';
@@ -666,6 +697,7 @@
 		refreshKindOptions(state.snapshot && state.snapshot.modelKeys, snapshot.modelKeys);
 		state.snapshot = snapshot;
 		state.gen = snapshot.gen;
+		hideOffModules();
 		settleReportAsks();
 		renderForSnapshot();
 		if (state.pcWork && state.pcWorkFrom && snapshot.started && snapshot.started !== state.pcWorkFrom) {
@@ -1049,7 +1081,10 @@
 		bar.appendChild(titles);
 		for (const action of (options && options.actions) || []) {
 			// node 를 주면 그대로 둔다 (대화 머리줄의 늘 깨어 있기 토글처럼 상태에 따라 다시 그리는 것).
-			bar.appendChild(action.node || iconButton(action.icon, action.label, action.run));
+			const node = bar.appendChild(action.node || iconButton(action.icon, action.label, action.run));
+			if (action.module) {
+				ofModule(action.module, node);
+			}
 		}
 		return bar;
 	}
@@ -1311,7 +1346,7 @@
 		return header(computer || 'PC에 연결하는 중…', '', {
 			brand: true,
 			actions: [
-				{ icon: 'power', label: 'PC 전원', run: () => {
+				{ icon: 'power', label: 'PC 전원', module: 'pc-power', run: () => {
 					if (state.offline) {
 						if (bridge && bridge.wakePc) bridge.wakePc();
 						else toast('연결 실패 화면의 PC 켜기를 사용하세요.');
@@ -1598,7 +1633,7 @@
 		chatReviewer = el('span', 'bar-slot');
 		const bar = header(session ? session.name : '세션', '', {
 			back: state.home,
-			actions: [{ icon: 'search', label: '대화 내용 검색', run: () => state.chatFind ? closeChatFind() : openChatFind() }, { node: chatReviewer }, { node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
+			actions: [{ icon: 'search', label: '대화 내용 검색', module: 'search', run: () => state.chatFind ? closeChatFind() : openChatFind() }, { node: chatReviewer, module: 'reviewer' }, { node: chatAwake }, { icon: 'trash', label: '세션 지우기', run: () => deleteSessionFromPhone(state.sessionId) }],
 		});
 		bar.classList.add('chat-bar');
 		chatStatus = bar.querySelector('.bar-titles').appendChild(el('div', 'bar-sub'));
@@ -1844,10 +1879,10 @@
 		}
 		waitingBar.appendChild(label);
 		waitingBar.appendChild(el('span', 'waiting-text', last.text || '첨부'));
-		waitingBar.appendChild(iconButton('zap', '바로 답 받기 · 하던 일은 그대로 둡니다', event => {
+		waitingBar.appendChild(ofModule('quick-answer', iconButton('zap', '바로 답 받기 · 하던 일은 그대로 둡니다', event => {
 			event.currentTarget.disabled = true;
 			askWaiting(last.id);
-		}, 'round quick'));
+		}, 'round quick')));
 		waitingBar.appendChild(iconButton('stop', '멈추고 이 메시지부터 읽기', event => {
 			event.currentTarget.disabled = true;
 			stopWork(true, last.id);
@@ -2897,7 +2932,7 @@
 			resetZoom();
 		}, 'viewer-tool');
 		let editor = null;
-		const feedback = button('viewer-close', '피드백', () => {
+		const feedback = ofModule('media-feedback', button('viewer-close', '피드백', () => {
 			clearTimeout(tapTimer);
 			if (video) {
 				video.pause();
@@ -2916,7 +2951,7 @@
 			} catch (error) {
 				caption.textContent = '화면을 불러온 뒤 다시 시도하세요.';
 			}
-		});
+		}));
 		head.appendChild(feedback);
 		head.appendChild(turnButton);
 		if (opts.outside) {
@@ -3349,7 +3384,7 @@
 
 	/** 검색 줄. 글을 멈추거나 자판의 검색을 누르면 run(검색어) 을 부른다. tools: 닫기 앞에 둘 단추들. */
 	function findBar(label, query, run, close, tools) {
-		const node = el('div', 'find-bar');
+		const node = ofModule('search', el('div', 'find-bar'));
 		const input = el('input', 'report-search-input');
 		input.type = 'search';
 		input.enterKeyHint = 'search';
@@ -4072,10 +4107,10 @@
 		container.appendChild(settingChip(open ? 'shieldOpen' : 'shield', '권한', options.permissionModes, session.permissionMode, { warn: open, pending: pending('permissionMode'), change: change('permissionMode') }));
 		if (session.kind !== 'codex') {
 			const busy = session.state === 'busy';
-			container.appendChild(settingChip('fold', '자동 압축', compactChoices(session.contextWindow), session.autoCompact === undefined || session.autoCompact === null ? '' : String(session.autoCompact), {
+			container.appendChild(ofModule('auto-compact', settingChip('fold', '자동 압축', compactChoices(session.contextWindow), session.autoCompact === undefined || session.autoCompact === null ? '' : String(session.autoCompact), {
 				pending: pending('autoCompact'), change: change('autoCompact'),
 				actions: [{ id: COMPACT_NOW, label: busy ? '하던 일 뒤에 지금 압축' : '지금 압축하기', run: () => compactNow(session) }],
-			}));
+			})));
 		}
 	}
 
@@ -4295,8 +4330,13 @@
 
 	/** 고른 것이 하나도 없으면 대상을 알아서 맡기기로 되돌린다. 저절로 빠졌는데 쓰던 지시가 있으면 엉뚱한 세션이 받지 않게 그대로 두고, 사용자가 대상을 다시 고른다. */
 	function settleTarget(byUser) {
-		if (state.target === 'selected' && !targetsOf('selected').length && (byUser || !state.commandDraft.trim() && !state.commandAttachments.length)) {
-			state.target = 'auto';
+		if (state.target === 'auto' && !moduleOn('dispatch')) {
+			state.target = 'selected';
+		} else if (state.target !== 'auto' && state.target !== 'selected' && !moduleOn('broadcast')) {
+			// 쓰던 지시가 있으면 알아서 맡기기로 넘기지 않는다. 고르지 않은 세션이 받게 된다.
+			state.target = state.commandDraft.trim() || state.commandAttachments.length ? 'selected' : restTarget();
+		} else if (state.target === 'selected' && !targetsOf('selected').length && (byUser || !state.commandDraft.trim() && !state.commandAttachments.length)) {
+			state.target = restTarget();
 		}
 	}
 
@@ -4706,17 +4746,17 @@
 		}
 		if (snapshot.bus) {
 			const external = (snapshot.external || []).length;
-			box.appendChild(topStat('bus', 'radio', '', snapshot.bus.running
+			box.appendChild(ofModule('bus', topStat('bus', 'radio', '', snapshot.bus.running
 				? '세션 버스 연결됨 · 다른 앱의 세션 ' + external + '개와 메시지를 주고받을 수 있습니다'
-				: '세션 버스 꺼짐' + (snapshot.bus.error ? ' · 오류가 났습니다. 자세한 내용은 PC 에서 봅니다' : ''), snapshot.bus.running ? 'ok' : 'off'));
+				: '세션 버스 꺼짐' + (snapshot.bus.error ? ' · 오류가 났습니다. 자세한 내용은 PC 에서 봅니다' : ''), snapshot.bus.running ? 'ok' : 'off')));
 		}
 		if (stalled.length) {
 			const waiting = stalled.filter(session => session.limitResumeAt && session.limitResumeAt > Date.now());
 			const next = waiting.length ? Math.min.apply(null, waiting.map(session => session.limitResumeAt)) : 0;
-			box.appendChild(topStat('stalled', 'alarm', stalled.length,
+			box.appendChild(ofModule('resume', topStat('stalled', 'alarm', stalled.length,
 				'멈춘 일 깨우기 · 끝나지 않은 일감을 든 채 멈춘 세션 ' + stalled.length + '개가 하던 일을 이어서 합니다'
 				+ (next ? '. 사용 한도로 멈춘 세션은 ' + clockText(next) + '쯤 한도가 풀리면 알아서 이어서 합니다. 그 전에 깨우면 다시 한도에 걸릴 수 있습니다' : ''),
-				'warn', node => resumeStalled(node)));
+				'warn', node => resumeStalled(node))));
 		}
 		return box;
 	}
@@ -4864,7 +4904,7 @@
 		const boardHead = el('div', 'section-head');
 		const boardTitle = el('h3', 'section-title');
 		const pickAll = button('link-button', '', () => toggleAll());
-		const cleanup = iconButton('broom', '테스트 데이터 정리 · 앙상블 세션들이 만든 시험 자료와 부산물을 조사해 물어보고 지웁니다', () => startCleanup(cleanup));
+		const cleanup = ofModule('data-cleanup', iconButton('broom', '테스트 데이터 정리 · 앙상블 세션들이 만든 시험 자료와 부산물을 조사해 물어보고 지웁니다', () => startCleanup(cleanup)));
 		boardHead.append(boardTitle, pickAll, cleanup);
 		const tools = el('div', 'board-tools');
 		const stats = el('div', 'stats');
@@ -4942,7 +4982,7 @@
 		keepPicked();
 		settleTarget();
 		if (String(state.target).startsWith('group:') && !snapshot.groups.some(group => 'group:' + group.id === state.target)) {
-			state.target = 'auto';
+			state.target = restTarget();
 		}
 		if (state.planOverride && !canAssign(sessionOf(state.planOverride))) {
 			state.planOverride = undefined;
@@ -5093,12 +5133,12 @@
 		node.appendChild(body);
 		const actions = el('div', 'problem-actions');
 		if (item.kind === 'limit' || item.kind === 'stalled') {
-			const wake = iconButton('work', '이어서 하기 · 이 일만 이어서 합니다', () => resumeProblem(item, wake));
+			const wake = ofModule('resume', iconButton('work', '이어서 하기 · 이 일만 이어서 합니다', () => resumeProblem(item, wake)));
 			actions.appendChild(wake);
 		} else if (item.kind === 'failed' && item.issueKey) {
 			const card = (boardCards() || []).find(other => other.issueKey === item.issueKey);
 			if (!card || canHurryTask(card)) {
-				actions.appendChild(iconButton('work', '이어서 하기 · 남은 작업을 마치도록 요청합니다', () => finishTaskFromPhone({ issueKey: item.issueKey, title: item.title, progress: card && card.progress })));
+				actions.appendChild(ofModule('task-push', iconButton('work', '이어서 하기 · 남은 작업을 마치도록 요청합니다', () => finishTaskFromPhone({ issueKey: item.issueKey, title: item.title, progress: card && card.progress }))));
 			}
 		}
 		actions.appendChild(iconButton('message', '담당 대화 열기', () => { location.hash = '#/s/' + item.sessionId; }));
@@ -5480,7 +5520,7 @@
 		}, 'report-ask' + (className ? ' ' + className : ''));
 		node.dataset.ask = id;
 		drawReportAsk(node);
-		return node;
+		return ofModule('progress-report', node);
 	}
 
 	function drawReportAsk(node) {
@@ -5570,7 +5610,7 @@
 			}
 			node.disabled = false;
 		});
-		return node;
+		return ofModule('task-push', node);
 	}
 
 	/** 테스트 데이터 정리: 담당 세션을 만들고 그 대화를 연다. 남길 것과 지울 것은 담당이 질문으로 물어본다. */
@@ -5812,7 +5852,7 @@
 			}
 		});
 		// 대상이 작업 중이면 하던 일을 멈추지 않고 바로 답을 받는다.
-		const quick = iconButton('zap', '바로 답 받기 · 작업 중인 대상이 하던 일을 멈추지 않고 답합니다', () => sendQuick(input.value), 'round quick');
+		const quick = ofModule('quick-answer', iconButton('zap', '바로 답 받기 · 작업 중인 대상이 하던 일을 멈추지 않고 답합니다', () => sendQuick(input.value), 'round quick'));
 		quick.hidden = true;
 		// 지시에 붙이는 사진·파일 (받는 세션에는 세션 대화의 첨부와 같은 길로 들어간다).
 		const previews = el('div', 'previews');
@@ -6033,7 +6073,8 @@
 
 	function openTargets() {
 		const groups = state.snapshot ? state.snapshot.groups.slice().sort((a, b) => a.order - b.order) : [];
-		const modes = ['auto', 'all', 'busy', 'free'].concat(groups.map(group => 'group:' + group.id)).concat(['selected']);
+		// 여러 세션에 지시를 껐으면 고른 곳에만, 알아서 맡기기를 껐으면 대상을 골라 보낸다.
+		const modes = (moduleOn('dispatch') ? ['auto'] : []).concat(moduleOn('broadcast') ? ['all', 'busy', 'free'].concat(groups.map(group => 'group:' + group.id)) : [], ['selected']);
 		sheet('지시 대상', (body, close) => {
 			const list = el('div', 'kinds');
 			for (const mode of modes) {
@@ -6068,10 +6109,10 @@
 			body.appendChild(list);
 			body.appendChild(el('h4', 'sheet-sub', '빠른 지시'));
 			if (boardCards()) {
-				body.appendChild(button('secondary wide', '진행 상황 보고 요청', () => {
+				body.appendChild(ofModule('progress-report', button('secondary wide', '진행 상황 보고 요청', () => {
 					close();
 					askTargetReports();
-				}));
+				})));
 			}
 			body.appendChild(button('stop wide', '대상 가운데 작업 중인 세션 모두 중단', () => {
 				close();
@@ -6155,6 +6196,31 @@
 		return [...byText].map(([body, to]) => ({ text: body, to }));
 	}
 
+	/** 같은 글을 여러 세션에 보낸다. 여러 세션에 지시를 껐으면 하나씩 보낸다. */
+	async function sendToAll(sessionIds, text, attachments) {
+		if (moduleOn('broadcast')) {
+			return api('/api/broadcast', { sessionIds, text, attachments }, uploadTimeout(attachments));
+		}
+		const failed = [];
+		let lost = false; // 연결이 끊겨 가지 못한 곳. 쓴 글을 남기고 그곳만 다시 보내게 한다.
+		for (const id of sessionIds) {
+			if (!lost) {
+				try {
+					await api('/api/send', { sessionId: id, text, attachments, command: true }, uploadTimeout(attachments));
+					continue;
+				} catch (error) {
+					lost = error instanceof NetworkError;
+					if (!lost) {
+						failed.push({ id, error: error.message });
+						continue;
+					}
+				}
+			}
+			failed.push({ id, error: 'PC에 닿지 않음', lost });
+		}
+		return { failed };
+	}
+
 	/** 묶음을 차례로 보내고 받은 곳(received)과 못 받은 곳(failed, 까닭은 error, 묶음째 가지 못했으면 lost)을 돌려준다. 연결이 끊기면 남은 묶음은 보내지 않는다. */
 	async function broadcastAll(instructions, attachments) {
 		const received = [];
@@ -6162,11 +6228,14 @@
 		let offline = false;
 		for (const { text, to } of instructions) {
 			let errors = new Map();
+			let lost = new Set();
 			let error = 'PC에 닿지 않음';
 			if (!offline) {
 				try {
-					const result = await api('/api/broadcast', { sessionIds: [...new Set(to.map(item => item.id))], text, attachments }, uploadTimeout(attachments));
+					const result = await sendToAll([...new Set(to.map(item => item.id))], text, attachments);
 					errors = new Map((result.failed || []).map(item => [item.id, item.error || '받지 못함']));
+					lost = new Set((result.failed || []).filter(item => item.lost).map(item => item.id));
+					offline = lost.size > 0;
 					error = '';
 				} catch (reason) {
 					offline = reason instanceof NetworkError;
@@ -6175,7 +6244,7 @@
 			}
 			for (const item of to) {
 				const why = error || errors.get(item.id);
-				if (why) failed.push({ ...item, error: why, lost: !!error });
+				if (why) failed.push({ ...item, error: why, lost: !!error || lost.has(item.id) });
 				else received.push(item);
 			}
 		}
@@ -6862,7 +6931,7 @@
 				else close();
 			}
 		};
-		const feedback = button('viewer-close', '피드백', () => {
+		const feedback = ofModule('media-feedback', button('viewer-close', '피드백', () => {
 			if (!capture || editor) return;
 			try {
 				const { image, detail } = capture();
@@ -6873,7 +6942,7 @@
 			} catch {
 				toast('현재 3D 화면을 캡처하지 못했습니다.');
 			}
-		});
+		}));
 		feedback.disabled = true;
 		head.appendChild(feedback);
 		head.appendChild(iconButton('external', '다른 앱으로 열기', () => openOutside(file), 'viewer-tool'));
@@ -7647,7 +7716,7 @@
 			}
 			node.disabled = false;
 		}, className);
-		return node;
+		return ofModule('task-push', node);
 	}
 
 	function canHurryTask(task) {
@@ -7781,7 +7850,7 @@
 		hurry.hidden = true;
 		const bar = header(issueKey, '', {
 			back: '#/tasks',
-			actions: [{ node: taskZoomTools() }, { icon: 'search', label: '대화 내용 검색', run: () => taskFind ? closeTaskFind(taskPage) : openTaskFind(taskPage) }, { node: hurry }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
+			actions: [{ node: taskZoomTools() }, { icon: 'search', label: '대화 내용 검색', module: 'search', run: () => taskFind ? closeTaskFind(taskPage) : openTaskFind(taskPage) }, { node: hurry, module: 'task-push' }, { node: iconButton('trash', '일감 지우기', () => deleteTaskFromPhone(issueKey), 'task-delete') }],
 		});
 		root.appendChild(bar);
 		root.appendChild(offlineBanner());
@@ -8389,7 +8458,7 @@
 			actions.appendChild(approve);
 			card.appendChild(actions);
 		} else if (!done && task) {
-			const actions = el('div', 'tf-finish-actions');
+			const actions = ofModule('task-push', el('div', 'tf-finish-actions'));
 			const finish = button('tf-report tf-finish', null, domEvent => {
 				domEvent.stopPropagation();
 				finishTaskFromPhone(task);
@@ -9080,7 +9149,7 @@
 	}
 
 	function contextOptimizationPanel() {
-		const panel = el('section', 'panel');
+		const panel = ofModule('style', el('section', 'panel'));
 		panel.appendChild(el('h3', null, '컨텍스트 최적화'));
 		const body = el('div', null, '불러오는 중…');
 		panel.appendChild(body);
@@ -9139,7 +9208,7 @@
 	 * PC 설정의 «AI 계정 · 남은 사용량» 아래 설정과 같은 것을 휴대폰에서 켜고 끄고 기준을 고른다.
 	 */
 	function aiSettingsPanel() {
-		const panel = el('section', 'panel');
+		const panel = ofModule('economy', el('section', 'panel'));
 		const kinds = ['claude', 'codex'];
 		const options = {};
 		const draft = { claude: {}, codex: {} };
@@ -9233,7 +9302,7 @@
 	}
 
 	function usageRoutingPanel() {
-		const panel = el('section', 'panel');
+		const panel = ofModule('usage-routing', el('section', 'panel'));
 		panel.appendChild(el('h3', null, '사용량 따라 AI 고르기'));
 		const body = el('div');
 		body.appendChild(el('p', 'muted', '불러오는 중…'));
@@ -9605,7 +9674,7 @@
 			node.value = String(value);
 			return node;
 		};
-		entry('CLI 업데이트', (body, info, action) => {
+		ofModule('cli-update', entry('CLI 업데이트', (body, info, action) => {
 			for (const item of info.cli) {
 				const kind = item.kind;
 				const box = el('div', 'panel');
@@ -9626,16 +9695,16 @@
 				box.appendChild(update);
 				body.appendChild(box);
 			}
-		});
-		entry('세션 버스', (body, { bus }, action) => {
+		}));
+		ofModule('bus', entry('세션 버스', (body, { bus }, action) => {
 			body.appendChild(el('p', null, bus.running ? '연결됨 · 다른 세션 ' + bus.count + '개' : '꺼짐'));
 			if (bus.error) { body.appendChild(el('p', 'muted', bus.error)); }
 			body.appendChild(action(bus.running ? '버스 중지' : '버스 시작', async () => {
 				if (bus.running && !await ask('버스 중지', '다른 앱의 세션과 메시지를 주고받을 수 없게 됩니다.', '중지')) { return false; }
 				return api('/api/pc-settings/bus', { running: !bus.running });
 			}));
-		});
-		entry('작업 폴더', (body, { folders }, action) => {
+		}));
+		ofModule('dispatch', entry('작업 폴더', (body, { folders }, action) => {
 			const field = (label, value, max) => {
 				const input = el('input');
 				input.placeholder = label;
@@ -9665,7 +9734,7 @@
 				if (!await ask('폴더 설정 저장', '새 작업에 적용되며, 주제가 맞으면 쉬고 있는 세션의 작업 폴더도 바뀔 수 있습니다.', '저장')) { return false; }
 				return api('/api/pc-settings/folders', { defaultFolder: base.value.trim(), rules });
 			}));
-		});
+		}));
 		entry('새 세션 기본값', (body, info, action) => {
 			const kinds = [['claude', 'Claude'], ['codex', 'Codex']];
 			const tool = select('기본 도구', kinds, info.kind);
@@ -9745,7 +9814,7 @@
 			if (selected.size > 256) { toast('한 번에 최대 256개 선택 가능'); return; }
 			state.selected.clear();
 			for (const id of selected) { state.selected.add(id); }
-			state.target = selected.size || state.picked.size ? 'selected' : 'auto';
+			state.target = selected.size || state.picked.size ? 'selected' : restTarget();
 			close();
 			location.hash = '#/';
 		});
@@ -9947,7 +10016,7 @@
 		drawPc(snapshot && snapshot.pc);
 		refreshPc();
 		if (!state.offline) {
-			info.appendChild(powerPanel());
+			info.appendChild(ofModule('pc-power', powerPanel()));
 		}
 		page.appendChild(info);
 
@@ -10008,7 +10077,7 @@
 		drawLook();
 
 		if (!state.offline) {
-			const tidy = el('section', 'panel');
+			const tidy = ofModule('data-cleanup', el('section', 'panel'));
 			tidy.appendChild(el('h3', null, '테스트 데이터 정리'));
 			tidy.appendChild(el('p', 'muted', '앙상블 세션들이 만든 시험 자료와 부산물을 담당 에이전트가 조사합니다. 남길 것과 지울 것을 물어보고, 승인한 것만 지웁니다.'));
 			const start = button('secondary', '정리 시작', () => startCleanup(start));
@@ -10016,7 +10085,7 @@
 			page.appendChild(tidy);
 		}
 
-		const cleanup = el('section', 'panel');
+		const cleanup = ofModule('idle-cleanup', el('section', 'panel'));
 		cleanup.appendChild(el('h3', null, '쉬는 세션 정리'));
 		cleanup.appendChild(el('p', 'muted', '오래 쉰 세션은 목록에서 정리합니다 (대화 기록은 PC에 남음). 항상 깨어 있게 한 세션은 정리하지 않습니다.'));
 		const currentCleanup = snapshot ? snapshot.idleCleanupMs : undefined;

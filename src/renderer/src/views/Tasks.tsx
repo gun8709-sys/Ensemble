@@ -20,6 +20,7 @@ import { Bar, Chip, EASE, Empty, IconButton, STATE_LABEL } from '../components/u
 import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/format';
+import { useModule } from '../lib/modules';
 import { FIND_KEY, useFindKey } from '../lib/hooks';
 import { navigate, openChat } from '../lib/nav';
 import { withPicks } from '../lib/openPicks';
@@ -537,7 +538,10 @@ function TaskDetail({ task }: { task: ITask }) {
 	const team = useTaskTeam(task, events);
 	const previous = team.rows.find(row => !row.helper && row.session)?.session;
 	const { zoom, setZoom, stepZoom, pageRef, bodyRef } = useDetailZoom();
-	const [searching, setSearching] = useState(() => searchLeft(task.issueKey));
+	const canSearch = useModule('search');
+	const canPush = useModule('task-push');
+	const [wantSearch, setSearching] = useState(() => searchLeft(task.issueKey));
+	const searching = canSearch && wantSearch;
 	useFindKey(() => setSearching(true));
 	return (
 		<>
@@ -549,7 +553,7 @@ function TaskDetail({ task }: { task: ITask }) {
 					<button type="button" title="원래 크기" className="no-drag w-10 text-center text-[11px] tabular-nums text-muted hover:text-fg" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
 					<IconButton icon={ZoomIn} label="확대 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(1)} />
 				</div>
-				<IconButton icon={Search} label={`대화 내용 검색 (${FIND_KEY})`} active={searching} onClick={() => setSearching(!searching)} />
+				{canSearch && <IconButton icon={Search} label={`대화 내용 검색 (${FIND_KEY})`} active={searching} onClick={() => setSearching(!searching)} />}
 				<IconButton icon={X} label="닫기" onClick={() => navigate({ name: 'tasks' })} />
 			</div>
 			<div className="relative flex min-h-0 flex-1 flex-col">
@@ -568,8 +572,8 @@ function TaskDetail({ task }: { task: ITask }) {
 					{isOpenTask(task.status) && <ReportButton id={task.issueKey} label={task.issueKey} />}
 					{isOpenTask(task.status) && <HurryButton issueKey={task.issueKey} label={task.issueKey} />}
 					{task.status === 'review' && <ApproveButton task={task} />}
-					{!showReports && <IconButton icon={CheckCheck} tone="accent" label="이 일감을 하던 세션에 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task)} />}
-					{!showReports && <IconButton icon={ArrowRightLeft} label="클로드에게 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task, true)} />}
+					{canPush && !showReports && <IconButton icon={CheckCheck} tone="accent" label="이 일감을 하던 세션에 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task)} />}
+					{canPush && !showReports && <IconButton icon={ArrowRightLeft} label="클로드에게 남은 작업 요청 · 마치면 검토로 이동" onClick={() => void finishTask(task, true)} />}
 					{(task.status !== 'review' || task.removedFromBoard) && <IconButton
 						icon={task.removedFromBoard ? Undo2 : Archive}
 						label={task.removedFromBoard ? '보드에 되돌리기' : '보드에서 빼기 (일감은 남김)'}

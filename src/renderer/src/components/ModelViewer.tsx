@@ -9,6 +9,7 @@ import { isReadableModelPath } from '../lib/localFiles';
 import { toast } from '../lib/store';
 import { IconButton } from './ui';
 
+import { moduleOn, useModule } from '../lib/modules';
 import { isMediaFeedbackOpen, openModelFeedback } from './MediaFeedback';
 
 interface ModelSource {
@@ -37,11 +38,16 @@ export function openModelViewer(path: string, sessionId?: string, reportText?: s
 		toast('PC 드라이브에 있는 3D 파일만 열 수 있습니다', 'error');
 		return;
 	}
+	if (!moduleOn('model-viewer')) {
+		toast('3D 모델 보기 기능이 꺼져 있습니다. 설정 › 기능에서 켜세요', 'error');
+		return;
+	}
 	setModel({ path, sessionId, reportText });
 }
 
 function Viewer({ path, sessionId, reportText }: ModelSource) {
 	const [capture, setCapture] = useState<ModelCapture>();
+	const canMark = useModule('media-feedback');
 	function feedback() {
 		if (!capture) return;
 		try {
@@ -125,7 +131,7 @@ function Viewer({ path, sessionId, reportText }: ModelSource) {
 			}}>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 pl-4 pr-[154px] [&_button]:text-white/80 [&_button:hover]:bg-white/10">
 				<div className="min-w-0 flex-1 truncate text-[13px]" title={path}>{name}</div>
-				<IconButton icon={PencilLine} label="현재 3D 화면에 피드백" placement="bottom" disabled={!capture || state !== 'ready'} onClick={feedback} />
+				{canMark && <IconButton icon={PencilLine} label="현재 3D 화면에 피드백" placement="bottom" disabled={!capture || state !== 'ready'} onClick={feedback} />}
 				<IconButton icon={FolderOpen} label="폴더에서 보기" placement="bottom" onClick={() => native?.showItemInFolder(path)} />
 				<IconButton icon={X} label="닫기 (Esc)" placement="bottom" onClick={() => setModel()} />
 			</div>

@@ -7,6 +7,7 @@ import type { IProviderStatus, ISessionHubSession, IUsageWindow } from '@core/se
 import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatNumber, formatPercent, formatTokens, formatUntil } from '../lib/format';
 import { useRoute } from '../lib/nav';
+import { useModule } from '../lib/modules';
 import { autoCompactChoices, autoCompactLabel, changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, setState, toast, useStore } from '../lib/store';
 import { Hovercard, Tip } from './Floating';
@@ -379,7 +380,7 @@ function ContextDetail({ session }: { session: ISessionHubSession }) {
 			) : (
 				<div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">아직 기록이 없습니다. 한 번 대화하면 보입니다.</div>
 			)}
-			{!codex && <AutoCompact session={session} />}
+			{useModule('auto-compact') && !codex && <AutoCompact session={session} />}
 		</div>
 	);
 }

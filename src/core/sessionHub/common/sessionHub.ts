@@ -1,3 +1,4 @@
+import { IModuleState } from './modules.js';
 import { Listen } from './signal.js';
 import { ICliUpdatePolicy } from './cliUpdate.js';
 import { IReportFile } from './reportFiles.js';
@@ -196,6 +197,12 @@ export interface ISessionHubBusStatus {
 	readonly externalSessions: readonly IBusSession[];
 }
 
+export interface IWorkFolders {
+	readonly data: string;
+	readonly tests: string;
+	readonly reviews: string;
+}
+
 export interface ISessionHubSnapshot {
 	readonly sessions: readonly ISessionHubSession[];
 	readonly groups: readonly ISessionHubGroup[];
@@ -215,6 +222,12 @@ export interface ISessionHubSnapshot {
 	readonly cliUpdates: readonly ICliUpdateState[];
 	/** AI 마다 모델 목록이 바뀌면 달라지는 값. 화면이 들고 있던 선택지를 새로 받을 때를 안다. */
 	readonly modelKeys?: Readonly<Partial<Record<SessionKind, string>>>;
+	/** 기능 모듈이 켜져 있는지 (설명은 src/modules/manifests.ts). */
+	readonly modules?: readonly IModuleState[];
+	/** 세션 자료가 있는 폴더와, 지우기 쉽게 따로 모으는 시험·리뷰 폴더. */
+	readonly workFolders?: IWorkFolders;
+	/** 세션 자료를 앙상블 폴더 아래로 옮기지 못했다 (다음에 켤 때 다시 한다). */
+	readonly dataUnmoved?: boolean;
 }
 
 /** CLI 하나(Claude 또는 Codex)의 자동 업데이트 조건과 지금 상태. */
@@ -693,7 +706,8 @@ export interface ISessionHubService {
 	deleteGroup(groupId: string): Promise<void>;
 	reorderGroups(groupIds: readonly string[]): Promise<void>;
 
-	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
+	/** command: 관리 화면에서 고른 세션에 보내는 지시. 대화창에 쓴 말과 달리 열린 질문의 답으로 보지 않고, 글머리에 적힌 일감만 따른다. */
+	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[], command?: boolean): Promise<void>;
 	/** 하던 일을 멈춘다. thenRead 면 작업 중에 보낸(아직 읽지 않은) 메시지를 버리지 않고 멈춘 뒤 바로 읽게 한다. */
 	interrupt(sessionId: string, thenRead?: boolean, waitingEntryId?: string): Promise<void>;
 	wake(sessionId: string): Promise<void>;
@@ -702,6 +716,12 @@ export interface ISessionHubService {
 	answerQuestion(sessionId: string, questionId: string, answer: string | readonly IQuestionPick[]): Promise<void>;
 	/** 다른 세션에 메시지를 보낸다 (피드백, 세션 사이 대화). */
 	sendBetweenSessions(fromSessionId: string | undefined, toSessionId: string, text: string, reviewIssueKey?: string, feedbackFiles?: readonly ISessionAttachment[]): Promise<void>;
+
+	/**
+	 * 기능 모듈을 켜거나 끈다. 다른 모듈도 함께 바꿔야 하는데 together 가 아니면 까닭과 함께 거절한다.
+	 * 그 기능으로 하는 중인 일이 있으면 끄지 않고 까닭을 알린다.
+	 */
+	setModule(id: string, on: boolean, together?: boolean): Promise<void>;
 
 	startBus(): Promise<ISessionHubBusStatus>;
 	stopBus(): Promise<ISessionHubBusStatus>;

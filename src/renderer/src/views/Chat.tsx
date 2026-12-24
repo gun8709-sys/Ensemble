@@ -20,6 +20,7 @@ import { attachmentImage, type IViewerImage, ZoomableImage } from '../components
 import { OPEN_PERMISSIONS, SettingSelect } from '../components/SettingSelect';
 import { Chip, EASE, Empty, IconButton, KindGlyph, STATE_LABEL, StateDot } from '../components/ui';
 import { ContextMeter, openLoginGuide, ProviderBadge, useProvider } from '../components/Usage';
+import { useModule } from '../lib/modules';
 import { queueLabel, quickLabel, useQuickReplyDefault } from '../lib/quickReply';
 import { useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
@@ -209,6 +210,7 @@ function Thinking({ text, streaming }: { text: string; streaming?: boolean }) {
 
 function WaitingActions({ sessionId, entryId, canAskNow }: { sessionId: string; entryId: string; canAskNow: boolean }) {
 	const session = useSession(sessionId);
+	const quickAnswer = useModule('quick-answer');
 	const [pending, setPending] = useState(false);
 	if (session?.state !== 'busy') {
 		return null;
@@ -227,7 +229,7 @@ function WaitingActions({ sessionId, entryId, canAskNow }: { sessionId: string; 
 	return (
 		<span className="inline-flex items-center gap-0.5">
 			<Clock size={11} />안 읽음
-			{canAskNow && <IconButton size="xs" icon={Zap} label="이 글에 바로 답 받기 (하던 일은 계속)" className="text-accent" disabled={pending} onClick={() => void read(false)} />}
+			{canAskNow && quickAnswer && <IconButton size="xs" icon={Zap} label="이 글에 바로 답 받기 (하던 일은 계속)" className="text-accent" disabled={pending} onClick={() => void read(false)} />}
 			<IconButton size="xs" icon={Square} tone="danger" label="하던 일을 멈추고 대기 중인 메시지 순서대로 읽기" disabled={pending} onClick={() => void read(true)} />
 		</span>
 	);
@@ -337,7 +339,7 @@ function Composer({ session, options, review, locked, autoFocus }: { review: ITa
 		: [];
 
 	const preferQuick = useQuickReplyDefault();
-	const canAsk = !reviewKey && busy && attachments.length === 0;
+	const canAsk = useModule('quick-answer') && !reviewKey && busy && attachments.length === 0;
 	const quick = canAsk && preferQuick;
 	const send = async (now = quick) => {
 		const value = text.trim();

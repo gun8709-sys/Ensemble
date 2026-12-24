@@ -75,8 +75,8 @@ export function problemFirst(text: string): string {
 	return line ? [line.trim(), text.replace(line, () => '').trim()].filter(Boolean).join('\n\n') : text;
 }
 
-/** 보고 규칙 (모든 세션의 지시문). role: 도우미와 리뷰어는 사용자에게 보고하지 않는다. */
-export function reportRules(role: 'owner' | 'helper' | 'reviewer'): string[] {
+/** 보고 규칙 (모든 세션의 지시문). role: 도우미와 리뷰어는 사용자에게 보고하지 않는다. status: work_status 도구가 있다. */
+export function reportRules(role: 'owner' | 'helper' | 'reviewer', status = true): string[] {
 	if (role === 'reviewer') {
 		return ['', '검토 결과는 요청한 세션에만 답하고 사용자에게 따로 보고하지 않습니다. 사용자가 이 대화에 직접 물은 것에만 사용자에게 답합니다.'];
 	}
@@ -94,7 +94,7 @@ export function reportRules(role: 'owner' | 'helper' | 'reviewer'): string[] {
 	}
 	return [
 		'', '보고 규칙:',
-		'- 사용자는 완료 보고, 스스로 풀 수 없는 문제, 직접 요청한 보고만 받습니다. 사용자의 결정이 필요하면 질문으로 묻습니다. 중간 경과는 보고하지 말고 work_status 로만 알립니다.',
+		`- 사용자는 완료 보고, 스스로 풀 수 없는 문제, 직접 요청한 보고만 받습니다. 사용자의 결정이 필요하면 질문으로 묻습니다. 중간 경과는 보고하지 ${status ? '말고 work_status 로만 알립니다' : '않습니다'}.`,
 		'- 비밀번호나 권한처럼 사용자가 나서야 풀리는 문제로 멈추면 `막힘: <무엇이 막혔고 무엇이 필요한지>` 한 줄을 적고 차례를 마칩니다. 이 줄이 있어야 바로 알려집니다. 고를 것이 있으면 이 줄 대신 질문으로 묻습니다.',
 		'- 도우미나 다른 세션의 답은 차례를 마쳐야 이 대화에 메시지로 들어옵니다. 더 할 일이 없으면 파일이나 받은 메시지를 거듭 확인하며 기다리지 말고, 무엇을 기다리는지 한 줄만 적고 차례를 마치세요. 답이 오면 이어서 일합니다.',
 		'- 완료 보고에는 한 일의 요점과 함께 결과 화면을 붙입니다.',

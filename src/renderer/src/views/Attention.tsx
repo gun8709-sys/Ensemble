@@ -7,7 +7,8 @@ import { useMemo, useState } from 'react';
 import type { ISessionHubSession, ISessionReport, ITask } from '@core/sessionHub';
 import type { ITaskBoardCard, ITaskBoardSession } from '@core/taskBoard';
 import { confirmAction } from '../components/Prompt';
-import { resumeStalled } from '../components/StatusBar';
+import { useModule } from '../lib/modules';
+import { resumeStalled } from '../lib/stalled';
 import { EASE, IconButton } from '../components/ui';
 import { cx, formatAgo, formatClock, oneLine } from '../lib/format';
 import { useSessions } from '../lib/hooks';
@@ -146,6 +147,7 @@ async function resume({ title, stalled }: IProblem): Promise<void> {
 }
 
 function ProblemRow({ problem, onDismiss }: { problem: IProblem; onDismiss: (reportId: string) => void }) {
+	const canResume = useModule('resume');
 	const open = () => problem.issueKey ? navigate({ name: 'tasks', issueKey: problem.issueKey }) : problem.sessionId && openChat(problem.sessionId);
 	return (
 		<motion.div layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={{ duration: 0.22, ease: EASE }}
@@ -160,7 +162,7 @@ function ProblemRow({ problem, onDismiss }: { problem: IProblem; onDismiss: (rep
 				<div className="selectable line-clamp-2 text-[12px] [overflow-wrap:anywhere]" title={problem.text}>{problem.text}</div>
 			</div>
 			<div className="flex shrink-0 items-center gap-0.5">
-				{problem.stalled.length > 0 && <IconButton icon={Play} size="sm" tone="accent" label={`이 일만 이어서 하기${problem.stalled.length > 1 ? ` · 멈춘 세션 ${problem.stalled.length}개` : ''}`} onClick={() => void resume(problem)} />}
+				{canResume && problem.stalled.length > 0 && <IconButton icon={Play} size="sm" tone="accent" label={`이 일만 이어서 하기${problem.stalled.length > 1 ? ` · 멈춘 세션 ${problem.stalled.length}개` : ''}`} onClick={() => void resume(problem)} />}
 				{problem.sessionId && <IconButton icon={ArrowUpRight} size="sm" label="대화 열기" onClick={() => openChat(problem.sessionId!)} />}
 				{problem.report && <IconButton icon={Check} size="sm" label="확인함 · 목록에서 치우기 (보고에는 남음)" onClick={() => onDismiss(problem.report!.id)} />}
 			</div>

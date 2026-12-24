@@ -6,7 +6,9 @@ import { access, cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { delay, openHub, removeDir, until, untilSettled } from './helpers.mjs';
+import { compiled, delay, openHub, removeDir, until, untilSettled } from './helpers.mjs';
+
+const { sessionStorageRoot } = await import(compiled('sessionHub/node/sessionStorage.js'));
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const picture = [{ name: '화면.png', mimeType: 'image/png', data: PNG }];
@@ -60,6 +62,27 @@ describe('끝난 도우미의 자료 지우기', () => {
 			await again?.close();
 			await gone(hub, child);
 			await removeDir(copy);
+		}
+	}));
+
+	test('자료 폴더를 옮기기 전에 도우미가 받은 그림은, 옮긴 뒤 도우미가 끝나도 남는다', () => withHelper(async (hub, main, child) => {
+		await hub.core.sendMessage(child, '이 그림도 봐 주세요', picture);
+		await delay(100);
+		await hub.close();
+		const home = await mkdtemp(join(tmpdir(), 'ensemble-moved-'));
+		const root = sessionStorageRoot(hub.dir, join(home, 'Ensemble.exe'), {}, () => { });
+		assert.equal(root, join(home, 'data'));
+		const again = await openHub(root);
+		try {
+			await until(() => again.agentFor(child)?.sent.length, '도우미가 이어서 함');
+			await again.agentFor(child).reply('다 봤습니다.');
+			await gone(again, child);
+			await delay(300);
+			assert.equal(await exists((await again.core.getHistory(main)).find(entry => entry.attachments?.length).attachments[0].path), true);
+		} finally {
+			await again.close();
+			for (const name of ['sessionHub', 'SessionHubHistory']) { fs.rmdirSync(join(hub.dir, name)); }
+			await removeDir(home);
 		}
 	}));
 

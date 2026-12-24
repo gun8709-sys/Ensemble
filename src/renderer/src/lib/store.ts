@@ -294,10 +294,11 @@ export function startStore(): void {
 				setState({ mobile: data as IMobileConnectStatus });
 				return;
 			case 'update': {
-				const next = data as IPcUpdateStatus;
+				// 업데이트 기능을 끄면 빈 상태가 온다.
+				const next = data as IPcUpdateStatus | undefined;
 				const before = state.update?.ready?.build;
 				setState({ update: next });
-				if (next.ready && next.ready.build !== before) {
+				if (next?.ready && next.ready.build !== before) {
 					toast(next.apply?.mode === 'hot'
 						? '새 버전을 받았습니다. 일하는 세션이 없을 때 앙상블을 끄지 않고 적용합니다.'
 						: '새 버전을 받아 두었습니다. 앱 바깥 틀이 바뀌어 설정에서 다시 시작하면 적용됩니다.', 'ok');

@@ -7,7 +7,8 @@
 | 폴더 | 하는 일 |
 | --- | --- |
 | `src/main` | Electron 주 프로세스. 창, 엔진 프로세스 실행·재시작, 폴더 고르기·파일 열기·알림 |
-| `src/core` | 세션 엔진 (앙상블이 직접 만든 코드, VS Code 코드는 쓰지 않음). `host.ts` 가 별도 프로세스(utilityProcess)로 띄운다 |
+| `src/core` | 세션 엔진 본체: 세션·대화·일감 기록·AI 계정 확인. `host.ts` 가 별도 프로세스(utilityProcess)로 띄운다 |
+| `src/modules` | 본체에 붙는 기능. 폴더 하나가 기능 하나이고, 설정 › 기능에서 켜고 끈다 |
 | `src/preload` | 창과 엔진을 MessagePort 로 잇는 다리 (`window.ensemble`) |
 | `src/shared` | 창과 엔진 사이 약속 (부를 수 있는 메서드, 사건 이름) |
 | `src/renderer` | React 화면: 관리창, 대화, AI일감, 보고, 설정 |
@@ -18,6 +19,40 @@
 엔진은 창과 따로 돌아서, 창을 새로 고쳐도 에이전트 프로세스는 그대로입니다.
 엔진이 죽으면 메인 프로세스가 다시 띄우고 창이 다시 붙습니다.
 끌 때는 엔진이 저장을 마친 뒤 끝납니다 (정전에 대비해 저장은 바로 디스크에 내립니다).
+
+## 기능 모듈
+
+세션·대화·일감 기록 말고는 모두 `src/modules/<이름>` 의 모듈입니다. 본체는 모듈을 불러오지 않으며, 모듈이 하나도 없어도 돕니다.
+설정 › 기능에서 끄면 엔진에서 멈추고 PC·휴대폰 화면에서 사라집니다. 설정값은 남아 다시 켜면 돌아옵니다.
+
+| 파일 | 하는 일 |
+| --- | --- |
+| `manifest.ts` | 이름·설명·묶음, 필요한 모듈(`requires`), 맡은 메서드(`methods`), 끄기 전에 알릴 것(`offNote`) |
+| `engine.ts` | 엔진에서 하는 일. `HubModule` 을 이어받아 필요한 자리만 채운다 (`core/sessionHub/node/hubModule.ts`) |
+| `view.tsx` | 화면에 끼우는 것 (설정 구역, 상태 띠, 관리창 단추 등. `modules/view.ts`) |
+
+- 더하기: 폴더를 만들고 `manifests.ts` 에 한 줄, 엔진이 있으면 `engines.ts`, 화면이 있으면 `views.ts` 에 한 줄을 더합니다. 빼기는 폴더와 그 줄들을 지웁니다.
+- 모듈끼리는 서로의 파일을 불러오지 않고 `hub.use('<이름>')` 으로 부릅니다. 꺼져 있으면 `undefined` 입니다. 부를 수 있는 것은 `IHubServices` 에 적습니다.
+- 본 화면에 있는 단추는 `useModule('<이름>')` 으로, 휴대폰 화면은 `ofModule('<이름>', 요소)` 로 숨깁니다.
+- 폴더 이름은 켜고 끈 설정에 남으니 바꾸지 않습니다.
+
+## 자료가 있는 곳
+
+앙상블이 만드는 세션 자료는 앙상블이 있는 폴더의 `data` 아래에 모읍니다 (설치판은 `Ensemble.exe` 옆, 개발 폴더에서 돌면 이 폴더).
+
+| 폴더 | 내용 |
+| --- | --- |
+| `data/sessionHub` | 세션 목록, 세션 작업 폴더, 첨부, 휴대폰 짝 정보 |
+| `data/SessionHubHistory` | 대화 기록 |
+| `data/tasks` | AI일감 기록 |
+| `data/session-bus` | 세션 버스 기록 |
+| `data/tests/<일감>` | 시험 자료. 필요 없으면 폴더째 지운다 |
+| `data/reviews/<리뷰어>/<리뷰>` | 리뷰용 사본. 필요 없으면 폴더째 지운다 |
+
+- AppData 에 있던 자료는 켤 때 한 번 옮깁니다. 같은 드라이브면 이름만 바꾸므로 곧바로 끝나고, 옛 경로로 적힌 기록이 열리게 접합점(크기 없는 연결)만 남깁니다. 파일이 쓰이는 중이면 옛 자리를 그대로 쓰고 다음에 켤 때 다시 합니다 (`node/sessionStorage.ts`).
+- 화면 설정, 받은 패치, 창의 캐시는 `%APPDATA%\Ensemble` 에 남습니다. Claude·Codex 가 스스로 남기는 기록(`~/.claude`, `~/.codex`)은 그 도구의 것이라 옮기지 않습니다.
+- 개발 폴더에서는 `data` 를 빈 git 저장소로 나눠 두어, 안에서 도는 세션이 이 저장소의 규칙을 읽거나 커밋하지 않고 `git clean` 도 자료를 지우지 않습니다. 이 `.git` 을 지우지 마세요.
+- **앙상블 폴더를 지우면 세션 자료도 함께 사라집니다.** 폴더를 옮기거나 다시 설치할 때는 `data` 를 먼저 챙기세요.
 
 ## 실행
 
@@ -52,8 +87,8 @@ pnpm test       # 엔진 시험 (src/core 를 .test-out 으로 옮긴 뒤 node -
 
 | 환경 변수 | 뜻 |
 | --- | --- |
-| `ENSEMBLE_PROFILE` | 자료 폴더 (기본 `%APPDATA%\Ensemble`) |
-| `ENSEMBLE_TASK_DIR` | AI일감 기록 폴더 (기본 `%LOCALAPPDATA%\EnsembleTasks`, 예전 `CodeOssTaskHistory` 는 처음 켤 때 옮김) |
+| `ENSEMBLE_PROFILE` | 앱 설정·세션 자료를 모두 이 폴더에 둠 |
+| `ENSEMBLE_TASK_DIR` | AI일감 기록 폴더 (기본 `data/tasks`) |
 | `ENSEMBLE_NO_BUS=1` | 세션 버스에 스스로 붙지 않음 |
 | `ENSEMBLE_NO_THROTTLE=1` | 창이 가려져도 움직임을 멈추지 않음 (화면 찍기) |
 | `ENSEMBLE_HUB_ROOT` | `session-chat-mcp`, `build-env` 가 있는 폴더 (기본: 이 폴더의 상위) |
@@ -120,7 +155,7 @@ pnpm mobile:apk              # 앱 자체를 빌드한다 (.build/mobile/Ensembl
 - 패치 서명 키는 `~/.ensemble/keys/mobile-patch.pem`, NAS 접속 정보는 `~/.ensemble/nas.json` 에 있습니다. 둘 다 이 폴더에 두지 않습니다.
 - 앱 서명 키는 옛 앱과 같은 키(`~/.aicompany/android`)여야 덮어 설치됩니다. Android 도구는 `ENSEMBLE_ANDROID_TOOLS` 또는 `C:\AICompany\.cache\android` 를 읽기만 합니다.
 - 옛 앙상블(AICompany)의 `publish-nas.mjs` 를 다시 돌리면 새 중계가 덮여 화면 패치 통로(PPAT)가 사라집니다.
-- 휴대폰 짝 맺기 정보는 앱 자료 폴더(`%APPDATA%\Ensemble\sessionHub\mobile`)에 있습니다.
+- 휴대폰 짝 맺기 정보는 자료 폴더(`data/sessionHub/mobile`)에 있습니다.
 
 ## PC 앱 패치
 
@@ -135,6 +170,6 @@ pnpm pc:patch publish                 # 만들어 둔 로컬 패치를 같은 �
 ```
 
 - 패치에는 `out/`, `resources/ensemble-mobile`, `scripts/task-event.mjs` 가 들고, `~/.ensemble/keys/pc-patch.pem` 로 서명합니다. 공개키는 `src/core/sessionHub/node/pcPatch.ts` 에 있습니다.
-- 엔진이 NAS 중계가 켜져 있을 때 1분 뒤, 그 뒤로 1분마다 확인합니다(설정 → 앙상블 업데이트에서 바로 확인도 됩니다). 받은 패치는 `<자료 폴더>/patches/<빌드 번호>/` 에 풀어 둡니다.
+- 엔진이 NAS 중계가 켜져 있을 때 1분 뒤, 그 뒤로 1분마다 확인합니다(설정 → 앙상블 업데이트에서 바로 확인도 됩니다). 받은 패치는 `%APPDATA%\Ensemble\patches\<빌드 번호>\` 에 풀어 둡니다.
 - 다시 시작하면 메인 프로세스가 설치된 코드보다 새, 서명·지문이 맞는 패치를 골라 그 코드로 뜹니다. 새 패치로 창이 뜨지 못하면 다음 시작 때 그 패치를 빼고 이전 코드로 뜹니다.
 - 빌드 번호는 빌드한 시각입니다(`electron.vite.config.ts` 의 `__ENSEMBLE_BUILD__`). 개발 실행(`pnpm dev`)과 `ENSEMBLE_NO_PATCH=1` 은 패치를 쓰지 않고, `ENSEMBLE_NO_UPDATE=1` 은 저절로 확인하지 않습니다.

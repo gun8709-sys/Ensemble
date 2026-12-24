@@ -8,6 +8,7 @@ import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEff
 import { createPortal } from 'react-dom';
 import type { ISessionAttachment } from '@core/sessionHub';
 import { Pencil } from 'lucide-react';
+import { useModule } from '../lib/modules';
 import { isMediaFeedbackOpen, openMediaFeedback } from './MediaFeedback';
 import { toast } from '../lib/store';
 import { native } from '../lib/engine';
@@ -72,6 +73,7 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 	const stage = useRef<HTMLDivElement>(null);
 	// 읽은 크기·실패는 어느 그림 것인지 함께 둔다. 넘길 때 지우는 effect 를 두면, 캐시된 그림의 load 가
 	// 먼저 와서 새 크기를 넣은 뒤 effect 가 지워 버려 그림이 숨은 채 남을 수 있다.
+	const canMark = useModule('media-feedback');
 	const [loaded, setLoaded] = useState<{ src: string; w: number; h: number } | undefined>();
 	const [plainSrc, setPlainSrc] = useState<string>();
 	const [failedSrc, setFailedSrc] = useState<string | undefined>();
@@ -237,7 +239,7 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 					{images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} / {images.length}</span>}
 					{natural && <span className="ml-2 tabular-nums text-white/50">{natural.w}×{natural.h}</span>}
 				</div>
-				{natural && <IconButton icon={Pencil} label="이미지 피드백" placement="bottom" onClick={() => {
+				{canMark && natural && <IconButton icon={Pencil} label="이미지 피드백" placement="bottom" onClick={() => {
 					const img = stage.current?.querySelector('img');
 					if (!img?.naturalWidth) return;
 					try {

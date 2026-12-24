@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sessionStorageRoot } from '../../.test-out/core/sessionHub/node/sessionStorage.js';
+import { agentPlace, installFolder, keepFolder, sessionStorageRoot } from '../../.test-out/core/sessionHub/node/sessionStorage.js';
 
+import { execFileSync } from 'node:child_process';
 import nativeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 
@@ -71,6 +72,8 @@ test('패치 부팅은 세션·이력·모바일을 이전하고 관리 경로�
 test('개발판·시험판·별도 프로필은 설치 폴더를 건드리지 않는다', t => {
 	const { profile, root, start } = fixture(t);
 	assert.equal(start({}, 'electron.exe'), profile);
+	const patches = join(profile, '..', '..', '.build', 'pc');
+	assert.equal(start({ ENSEMBLE_TRY: '1', ENSEMBLE_LOCAL_PATCH_DIR: patches }, 'electron.exe'), profile);
 	assert.equal(start({ ENSEMBLE_TRY: '1' }), profile);
 	assert.equal(start({ ENSEMBLE_PROFILE: profile }), profile);
 	assert.equal(fs.existsSync(root), false);
@@ -282,3 +285,285 @@ for (const crossVolume of [false, true]) {
 		assert.equal(start(), root);
 	});
 }
+
+test('개발 폴더에서 돌면 node_modules 가 아니라 그 폴더 아래로 옮긴다', t => {
+	const { profile, root } = fixture(t);
+	const home = join(root, '..');
+	const env = { ENSEMBLE_LOCAL_PATCH_DIR: join(home, '.build', 'pc') };
+	const exe = join(home, 'node_modules', 'electron', 'dist', 'electron.exe');
+	fs.mkdirSync(join(profile, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(profile, 'sessionHub', 'owned.json'), '{}');
+	assert.equal(installFolder(exe, env), home);
+	assert.equal(installFolder(exe, { ENSEMBLE_LOCAL_PATCH_DIR: join(home, 'elsewhere') }), undefined);
+	assert.equal(sessionStorageRoot(profile, exe, env, () => {}), root);
+	assert.equal(fs.readFileSync(join(root, 'sessionHub', 'owned.json'), 'utf8'), '{}');
+	assert.equal(fs.lstatSync(join(profile, 'sessionHub')).isSymbolicLink(), true);
+});
+
+test('일감·버스 기록은 옮기고 접합점을 남기며, 두 번째부터는 그대로 쓴다', t => {
+	const { profile, root } = fixture(t);
+	const legacy = join(profile, 'EnsembleTasks');
+	const target = join(root, 'tasks');
+	fs.mkdirSync(legacy, { recursive: true });
+	fs.mkdirSync(root);
+	fs.writeFileSync(join(legacy, 'events.jsonl'), 'a');
+	const logs = [];
+	assert.equal(keepFolder(target, legacy, line => logs.push(line)), target);
+	fs.appendFileSync(join(legacy, 'events.jsonl'), 'b');
+	assert.equal(fs.readFileSync(join(target, 'events.jsonl'), 'utf8'), 'ab');
+	assert.equal(keepFolder(target, legacy, line => logs.push(line)), target);
+	// 이름을 바꾼 직후 꺼졌으면 접합점만 마저 남긴다.
+	fs.unlinkSync(legacy);
+	assert.equal(keepFolder(target, legacy, line => logs.push(line)), target);
+	assert.equal(fs.lstatSync(legacy).isSymbolicLink(), true);
+	assert.deepEqual(logs, []);
+	// 처음 켠 PC 에서는 새로 만든다.
+	assert.equal(keepFolder(join(root, 'session-bus'), join(profile, 'SessionChat'), () => {}), join(root, 'session-bus'));
+	assert.equal(fs.lstatSync(join(profile, 'SessionChat')).isSymbolicLink(), true);
+	// 어느 쪽이 새것인지 모르는 폴더(버스)는 지우지도 덮어쓰지도 않는다.
+	const bus = join(profile, 'SessionChat');
+	fs.unlinkSync(bus);
+	fs.mkdirSync(bus);
+	fs.writeFileSync(join(bus, 'state.json'), '따로');
+	assert.equal(keepFolder(join(root, 'session-bus'), bus, line => logs.push(line)), join(root, 'session-bus'));
+	assert.equal(fs.readFileSync(join(bus, 'state.json'), 'utf8'), '따로');
+	assert.equal(logs.length, 1);
+});
+
+test('예전 자리에 따로 생긴 일감 기록은 빠진 줄만 합치고, 치워 둔 뒤 잇는다', t => {
+	const { profile, root } = fixture(t);
+	const legacy = join(profile, 'EnsembleTasks');
+	const target = join(root, 'tasks');
+	fs.mkdirSync(legacy, { recursive: true });
+	fs.mkdirSync(target, { recursive: true });
+	fs.writeFileSync(join(target, 'events.jsonl'), '{"a":1}\n{"b":2}');
+	fs.writeFileSync(join(target, 'tasks.json'), '새것');
+	fs.writeFileSync(join(legacy, 'events.jsonl'), '{"a":1}\r\n{"c":3}\n');
+	fs.writeFileSync(join(legacy, 'tasks.json'), '옛것');
+	// 폴더가 쓰이는 중이라 치우지 못하면 합치기만 하고, 다음에 켤 때 겹쳐 쓰지 않는다.
+	const mock = t.mock.method(nativeFs, 'renameSync', () => { throw new Error('잠김'); });
+	syncBuiltinESMExports();
+	try {
+		assert.equal(keepFolder(target, legacy, () => {}), target);
+	} finally {
+		mock.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.equal(fs.lstatSync(legacy).isSymbolicLink(), false);
+	assert.equal(keepFolder(target, legacy, () => {}), target);
+	assert.equal(fs.readFileSync(join(legacy, 'events.jsonl'), 'utf8'), '{"a":1}\n{"b":2}\n{"c":3}\n');
+	assert.equal(fs.readFileSync(join(target, 'tasks.json'), 'utf8'), '새것');
+	assert.equal(fs.lstatSync(legacy).isSymbolicLink(), true);
+	const aside = fs.readdirSync(root).filter(name => name.startsWith('tasks-'));
+	assert.equal(aside.length, 1);
+	assert.equal(fs.readFileSync(join(root, aside[0], 'tasks.json'), 'utf8'), '옛것', '치운 것은 지우지 않는다');
+});
+
+test('일감 기록을 옮기지 못하면 예전 폴더를 그대로 쓰고 다음에 다시 한다', t => {
+	const { profile, root } = fixture(t);
+	const legacy = join(profile, 'EnsembleTasks');
+	const target = join(root, 'tasks');
+	fs.mkdirSync(legacy, { recursive: true });
+	fs.mkdirSync(root);
+	fs.writeFileSync(join(legacy, 'events.jsonl'), 'a');
+	const mock = t.mock.method(nativeFs, 'symlinkSync', () => { throw new Error('잠김'); });
+	syncBuiltinESMExports();
+	try {
+		assert.equal(keepFolder(target, legacy, () => {}), legacy);
+		assert.equal(fs.readFileSync(join(legacy, 'events.jsonl'), 'utf8'), 'a');
+		assert.equal(fs.existsSync(target), false);
+	} finally {
+		mock.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.equal(keepFolder(target, legacy, () => {}), target);
+});
+
+test('자료 폴더가 저장소 안에 있으면 세션을 그 저장소와 나눈다', t => {
+	const { root } = fixture(t);
+	const home = join(root, '..');
+	const cwd = join(root, 'sessionHub', 'workspaces', 'a', 'sub');
+	fs.mkdirSync(cwd, { recursive: true });
+	assert.equal(agentPlace(home, root, () => {}), undefined, '저장소가 아니면 손대지 않는다');
+	const git = (dir, args, env = {}) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...env } }).trim();
+	git(home, ['init', '-q']);
+	fs.writeFileSync(join(root, 'sessionHub', 'owned.json'), '{}');
+	const place = agentPlace(home, root, () => {});
+	const placed = place({ cwd, env: { A: '1' } });
+	assert.equal(placed.env.A, '1');
+	assert.equal(fs.existsSync(join(root, 'sessionHub', 'workspaces', 'a', '.git')), true);
+	assert.ok(placed.ignoredGuides.every(path => path.startsWith(home.replaceAll('\\', '/'))));
+	assert.throws(() => git(cwd, ['rev-parse', '--show-toplevel'], placed.env), '바깥 저장소를 제 것으로 여기지 않는다');
+	git(home, ['clean', '-fdxq']);
+	assert.equal(fs.existsSync(join(root, 'sessionHub', 'owned.json')), true, '바깥 저장소를 비워도 자료는 남는다');
+	assert.throws(() => git(root, ['clean', '-fdxq']), '자료 폴더 안에서 부른 git 은 자료를 지우지 않고 거절된다');
+	// 만들다 꺼졌거나 빈 폴더가 지워진 울타리는 다시 켤 때 채운다.
+	for (const lost of ['HEAD', 'objects', 'refs']) {
+		fs.rmSync(join(root, '.git', lost), { recursive: true });
+		agentPlace(home, root, () => {});
+		git(home, ['clean', '-fdxq']);
+		assert.equal(fs.existsSync(join(root, 'sessionHub', 'owned.json')), true, lost);
+	}
+	// 자료 폴더 밖에서 일하는 세션이 시험 폴더에서 git add 를 해도 자료 전체를 울타리 저장소에 담지 않는다.
+	const shared = join(root, 'tests', 'x');
+	fs.mkdirSync(shared, { recursive: true });
+	assert.throws(() => git(shared, ['add', '-A']));
+	assert.deepEqual(fs.readdirSync(join(root, '.git', 'objects')), []);
+	assert.ok(agentPlace(home.toUpperCase(), root, () => {})({ cwd, env: {} }).ignoredGuides.includes(fs.realpathSync.native(home).replaceAll('\\', '/') + '/*.md'), '폴더 이름의 대소문자가 달라도 진짜 경로로 알려 준다');
+	const outside = { cwd: home, env: {} };
+	assert.equal(place(outside), outside, '다른 폴더에서 일하는 세션은 그대로 둔다');
+});
+
+/** 이름을 바꾼 바로 뒤, 다른 프로세스가 옛 경로에 폴더를 새로 만든다. */
+function strayWriter(t, path, times = 1) {
+	const rename = nativeFs.renameSync;
+	const mock = t.mock.method(nativeFs, 'renameSync', (from, to) => {
+		rename(from, to);
+		if (from === path && times-- > 0) {
+			fs.mkdirSync(join(path, 'late'), { recursive: true });
+		}
+	});
+	syncBuiltinESMExports();
+	return () => { mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+for (const [name, times] of [['한 번', 1], ['자꾸', 99]]) {
+	test('옮긴 뒤 잇기 전에 옛 경로에 폴더가 ' + name + ' 새로 생겨도 옮긴 자료로 켠다', t => {
+		const { profile, root, start } = fixture(t);
+		const old = join(profile, 'sessionHub');
+		fs.mkdirSync(old, { recursive: true });
+		fs.mkdirSync(join(profile, 'SessionHubHistory'));
+		fs.writeFileSync(join(old, 'owned.json'), 'mine');
+		fs.writeFileSync(join(profile, 'SessionHubHistory', 'a.jsonl'), 'history');
+		const stop = strayWriter(t, old, times);
+		try {
+			assert.equal(start(), root);
+			assert.equal(fs.readFileSync(join(root, 'sessionHub', 'owned.json'), 'utf8'), 'mine');
+			assert.equal(fs.readFileSync(join(root, 'SessionHubHistory', 'a.jsonl'), 'utf8'), 'history');
+		} finally {
+			stop();
+		}
+		assert.equal(start(), root);
+		assert.equal(fs.readFileSync(join(old, 'owned.json'), 'utf8'), 'mine', '다음에는 옛 경로도 이어진다');
+		const aside = fs.readdirSync(root).filter(entry => entry.startsWith('sessionHub-'));
+		assert.ok(aside.length && aside.every(entry => fs.existsSync(join(root, entry, 'late'))), '새로 생긴 것은 지우지 않고 치워 둔다');
+	});
+}
+
+test('옮기다 꺼진 사이 옛 판이 옛 경로에 새 목록을 만들었어도 옮긴 자료로 켠다', t => {
+	const { profile, root, start } = fixture(t);
+	const old = join(profile, 'sessionHub');
+	fs.mkdirSync(join(root, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(root, '.ensemble-sessions-moving'), profile);
+	fs.writeFileSync(join(root, 'sessionHub', 'owned.json'), 'mine');
+	fs.mkdirSync(old, { recursive: true });
+	fs.writeFileSync(join(old, 'owned.json'), 'empty');
+	assert.equal(start(), root);
+	assert.equal(fs.readFileSync(join(old, 'owned.json'), 'utf8'), 'mine');
+	const aside = fs.readdirSync(root).find(entry => entry.startsWith('sessionHub-'));
+	assert.equal(fs.readFileSync(join(root, aside, 'owned.json'), 'utf8'), 'empty');
+});
+
+test('대상에 빈 폴더만 만들다 꺼졌으면 옛 자리의 자료를 옮긴다', t => {
+	const { profile, root, start } = fixture(t);
+	fs.mkdirSync(join(root, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(root, '.ensemble-sessions-moving'), profile);
+	fs.mkdirSync(join(profile, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(profile, 'sessionHub', 'owned.json'), 'mine');
+	assert.equal(start(), root);
+	assert.equal(fs.readFileSync(join(root, 'sessionHub', 'owned.json'), 'utf8'), 'mine');
+});
+
+test('앙상블 폴더를 옮기면 끊긴 접합점을 새 자리로 다시 잇는다', t => {
+	const { profile, root } = fixture(t);
+	const before = join(root, '..', 'before');
+	const after = join(root, '..', 'after');
+	const tasks = join(profile, 'EnsembleTasks');
+	const start = home => sessionStorageRoot(profile, join(home, 'Ensemble.exe'), {}, () => {});
+	fs.mkdirSync(before);
+	fs.mkdirSync(join(profile, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(profile, 'sessionHub', 'owned.json'), 'mine');
+	fs.mkdirSync(tasks);
+	fs.writeFileSync(join(tasks, 'events.jsonl'), 'a');
+	assert.equal(keepFolder(join(start(before), 'tasks'), tasks, () => {}), join(before, 'data', 'tasks'));
+	fs.renameSync(before, after);
+	assert.equal(fs.existsSync(join(profile, 'sessionHub')), false);
+	assert.equal(keepFolder(join(start(after), 'tasks'), tasks, () => {}), join(after, 'data', 'tasks'));
+	assert.equal(fs.readFileSync(join(profile, 'sessionHub', 'owned.json'), 'utf8'), 'mine');
+	assert.equal(fs.readFileSync(join(tasks, 'events.jsonl'), 'utf8'), 'a');
+	// 다른 곳을 가리키는 끊긴 링크는 그 드라이브가 잠깐 없는 것일 수 있다.
+	const other = join(profile, 'Other');
+	fs.symlinkSync(join(root, '..', 'gone'), other, 'junction');
+	assert.equal(keepFolder(join(after, 'data', 'other'), other, () => {}), other);
+	assert.equal(fs.lstatSync(other).isSymbolicLink(), true);
+});
+
+test('시험·리뷰 폴더가 먼저 생겨 있어도 옮긴다', t => {
+	const { profile, root, start } = fixture(t);
+	fs.mkdirSync(join(root, 'tests', 'AI-1'), { recursive: true });
+	fs.mkdirSync(join(profile, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(profile, 'sessionHub', 'owned.json'), 'mine');
+	assert.equal(start(), root);
+	assert.equal(fs.readFileSync(join(root, 'sessionHub', 'owned.json'), 'utf8'), 'mine');
+	assert.equal(fs.existsSync(join(root, 'tests', 'AI-1')), true);
+});
+
+test('일부만 옮긴 채 켜져도 바깥 저장소를 비울 때 옮긴 자료가 남는다', t => {
+	const { profile, root, start } = fixture(t);
+	const home = join(root, '..');
+	execFileSync('git', ['init', '-q'], { cwd: home });
+	fs.mkdirSync(join(profile, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(profile, 'sessionHub', 'owned.json'), 'mine');
+	fs.writeFileSync(join(profile, 'SessionHubHistory'), '옮기지 못하게 막는 파일');
+	fs.mkdirSync(root);
+	fs.writeFileSync(join(root, '.ensemble-sessions-moving'), profile);
+	assert.equal(start(), profile);
+	execFileSync('git', ['clean', '-fdxq', '-e', 'Roaming'], { cwd: home });
+	assert.equal(fs.readFileSync(join(profile, 'sessionHub', 'owned.json'), 'utf8'), 'mine');
+});
+
+test('곁가지 작업 트리에서 돌면 자료를 옮기지 않는다', t => {
+	const { profile, root } = fixture(t);
+	const home = join(root, '..');
+	const env = { ENSEMBLE_LOCAL_PATCH_DIR: join(home, '.build', 'pc') };
+	const exe = join(home, 'node_modules', 'electron', 'dist', 'electron.exe');
+	fs.mkdirSync(join(profile, 'sessionHub'), { recursive: true });
+	fs.writeFileSync(join(home, '.git'), 'gitdir: C:/x/.git/worktrees/a');
+	assert.equal(installFolder(exe, env), undefined);
+	assert.equal(sessionStorageRoot(profile, exe, env, () => {}), profile);
+	assert.equal(fs.existsSync(root), false);
+});
+
+test('자료 폴더를 옮긴 뒤 Claude 의 메모리와 대화는 진짜 경로 이름의 폴더에서 찾는다', async t => {
+	const { carryClaudeConversation, carryClaudeMemory, claudeProjectName } = await import('../../.test-out/core/sessionHub/node/agentFolders.js');
+	const { profile, root } = fixture(t);
+	const from = join(profile, 'sessionHub', 'workspaces');
+	const to = join(root, 'sessionHub', 'workspaces');
+	const projects = join(profile, 'claude', 'projects');
+	const folder = path => join(projects, claudeProjectName(path));
+	const put = (path, text) => { fs.mkdirSync(join(path, '..'), { recursive: true }); fs.writeFileSync(path, text); };
+	fs.mkdirSync(join(to, 'a'), { recursive: true });
+	fs.mkdirSync(profile, { recursive: true });
+	fs.symlinkSync(join(root, 'sessionHub'), join(profile, 'sessionHub'), 'junction');
+	// CLI 는 접합점을 풀어 새 이름으로 찾는다. 예전 이름의 메모리를 복사해 둔다.
+	put(join(folder(join(from, 'a')), 'memory', 'MEMORY.md'), '기억');
+	put(join(folder(join(from, 'b')), 'memory', 'MEMORY.md'), '예전');
+	put(join(folder(join(to, 'b')), 'memory', 'MEMORY.md'), '새로 쓴 것');
+	fs.mkdirSync(join(folder(join(to, 'a')), 'memory'), { recursive: true });
+	const logs = [];
+	for (let i = 0; i < 2; i++) { carryClaudeMemory(from, to, line => logs.push(line), join(profile, 'claude')); }
+	assert.equal(fs.readFileSync(join(folder(join(to, 'a')), 'memory', 'MEMORY.md'), 'utf8'), '기억');
+	assert.equal(fs.readFileSync(join(folder(join(to, 'b')), 'memory', 'MEMORY.md'), 'utf8'), '새로 쓴 것');
+	assert.equal(fs.readFileSync(join(folder(join(from, 'a')), 'memory', 'MEMORY.md'), 'utf8'), '기억', '원본은 그대로');
+	assert.deepEqual(logs, []);
+	// 옛 경로로 물어도 사본을 따로 만들지 않고, 폴더를 옮길 때는 이어 쓰던 대화를 가져간다.
+	const live = join(folder(join(to, 'a')), 'abc.jsonl');
+	put(live, '1');
+	assert.equal(await carryClaudeConversation('abc', join(from, 'a'), join(profile, 'claude')), true);
+	assert.equal(fs.existsSync(join(folder(join(from, 'a')), 'abc.jsonl')), false);
+	put(join(folder(join(from, 'a')), 'abc.jsonl'), '옛 사본');
+	fs.utimesSync(join(folder(join(from, 'a')), 'abc.jsonl'), 1, 1);
+	const topic = join(profile, 'topic');
+	assert.equal(await carryClaudeConversation('abc', topic, join(profile, 'claude')), true);
+	assert.equal(fs.readFileSync(join(folder(topic), 'abc.jsonl'), 'utf8'), '1');
+});

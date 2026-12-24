@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { native } from '../lib/engine';
 import { localVideoUrl, openLocalFile } from '../lib/localFiles';
 import { toast } from '../lib/store';
+import { useModule } from '../lib/modules';
 import { isMediaFeedbackOpen, openMediaFeedback } from './MediaFeedback';
 import { IconButton } from './ui';
 
@@ -100,7 +101,7 @@ function Viewer({ src, path, sessionId, reportText }: VideoSource) {
 			}}>
 			<div className="drag flex h-12 shrink-0 items-center gap-2 pl-4 pr-[154px] [&_button]:text-white/80 [&_button:hover]:bg-white/10">
 				<div className="min-w-0 flex-1 truncate text-[13px]" title={path}>{path.split(/[\\/]/).pop()}</div>
-				<IconButton icon={PencilLine} label="현재 프레임에 피드백" placement="bottom" disabled={!ready || failed} onClick={capture} />
+				{useModule('media-feedback') && <IconButton icon={PencilLine} label="현재 프레임에 피드백" placement="bottom" disabled={!ready || failed} onClick={capture} />}
 				<IconButton icon={ExternalLink} label="기본 앱으로 열기" placement="bottom" onClick={() => { player.current?.pause(); openLocalFile(path); }} />
 				<IconButton icon={FolderOpen} label="폴더에서 보기" placement="bottom" onClick={() => native?.showItemInFolder(path)} />
 				<IconButton icon={X} label="닫기 (Esc)" placement="bottom" onClick={() => setVideo()} />

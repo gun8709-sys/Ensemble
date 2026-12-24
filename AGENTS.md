@@ -12,8 +12,13 @@
   돌고 있는 Electron 파일이 잠겨 있어서 반쯤 깨진 채로 남습니다. `scripts/guard.mjs` 가 막습니다. 의존성을 바꿔야 하면 사용자에게 알립니다.
 - **`pnpm dev`·`pnpm start` 로 띄우지 않는다.** 실제 앙상블과 같은 자료 폴더를 씁니다. 시험은 `pnpm try` 로 합니다.
 - **`out/` 을 지우거나 손으로 고치지 않는다.** 앙상블을 켤 때 가장 먼저 읽는 코드입니다. 빌드가 필요하면 `pnpm build` 를 씁니다(다 빌드한 뒤 한 번에 바꿔 끼웁니다).
-- 실제 자료 폴더(`%APPDATA%\Ensemble`)와 AI일감 기록(`%LOCALAPPDATA%\EnsembleTasks`)을 손으로 고치지 않는다.
+- 실제 자료 폴더(`data/`, 옛 경로 `%APPDATA%\Ensemble`·`%LOCALAPPDATA%\EnsembleTasks`)를 손으로 고치거나 지우지 않는다. `git clean -ff` 도 쓰지 않는다. `data/tests`·`data/reviews` 아래의 자기가 만든 폴더는 지워도 된다.
+- 파일을 찾을 때는 `src`·`test` 처럼 폴더를 정한다. 저장소 전체를 훑으면 `data/` 속 사본이 섞인다.
 - `C:\AICompany` 는 읽기만 한다(옛 앙상블). `C:\WorkHub\code-oss` 도 참고용이다.
+
+## 기능을 더하거나 고칠 때
+
+세션·대화·일감 기록 말고는 모두 `src/modules/<이름>` 의 모듈로 만든다. 본체(`src/core`, `src/renderer/src/views`)에 새 기능을 바로 넣지 않는다. 만드는 법은 README 의 "기능 모듈" 에 있다.
 
 ## 바꾼 것을 앱에 넣는 법 (끄지 않고)
 

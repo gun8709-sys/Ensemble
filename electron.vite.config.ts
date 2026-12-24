@@ -31,6 +31,8 @@ export default defineConfig({
 			alias: {
 				'@shared': resolve('src/shared'),
 				'@core': resolve('src/core/sessionHub/common'),
+				'@ui': resolve('src/renderer/src'),
+				'@modules': resolve('src/modules'),
 			},
 		},
 	},

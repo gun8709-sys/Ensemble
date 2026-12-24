@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { compiled, freePort, openHub, removeDir, repoRoot, until } from './helpers.mjs';
+import { compiled, freePort, MODULE_MANIFESTS, openHub, removeDir, repoRoot, until } from './helpers.mjs';
 
 const { MobileConnectCore } = await import(compiled('sessionHub/node/mobileConnectService.js'));
 const taskBoard = await import(compiled('sessionHub/common/taskBoard.js'));
@@ -127,6 +127,27 @@ describe('휴대폰 메뉴: 사용량 따라 AI 고르기', () => {
 		assert.equal(sessions.find(s => s.id === a.id).permissionMode, 'plan');
 		assert.equal(sessions.find(s => s.id === b.id).permissionMode, 'manual');
 		assert.equal((await api('/api/economy/set', { enabled: false })).json.enabled, false);
+	});
+
+	test('PC 에서 끈 기능을 휴대폰에 알린다', async () => {
+		assert.deepEqual((await api('/api/overview')).json.modulesOff, []);
+		await hub.core.setModule('economy', false);
+		assert.deepEqual((await api('/api/overview')).json.modulesOff, ['economy']);
+		const refused = await api('/api/economy/set', { kind: 'claude', model: 'haiku' });
+		assert.notEqual(refused.status, 200);
+		assert.match(refused.json.error, /기능이 꺼져 있습니다/);
+		// 바로 답 받기는 답을 기다리지 않지만, 꺼져 있으면 받았다고 하지 않는다.
+		await hub.core.setModule('quick-answer', false, true);
+		const { id } = await hub.core.createSession({ kind: 'claude', name: '바로 답' });
+		const ask = await api('/api/ask-now', { sessionId: id, text: '어디까지 했어?' });
+		assert.deepEqual([ask.status, /기능이 꺼져 있습니다/.test(ask.json.error)], [400, true]);
+		await hub.core.setModule('progress-report', true, true);
+		await hub.core.setModule('economy', true);
+		// 화면의 이름표가 있는 기능인지 (이름이 바뀌면 숨기지 못한다)
+		const known = new Set(MODULE_MANIFESTS.map(item => item.id));
+		const used = [...app.matchAll(/(?:ofModule\(|moduleOn\(|module: )'([a-z-]+)'/g)].map(match => match[1]);
+		assert.ok(used.length > 15);
+		assert.deepEqual(used.filter(id => !known.has(id)), []);
 	});
 
 	test('지금 설정과 판단을 받는다', async () => {
@@ -278,15 +299,22 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 	test('고른 일감에 보내는 지시는 담당이 다른 일감을 들고 있으면 일감 키로 시작하고, 일감마다 따로 간다', async () => {
 		const sessions = { a: { id: 'a', name: '가', issueKey: 'AI-1' }, b: { id: 'b', name: '나', issueKey: 'AI-2' }, c: { id: 'c', name: '다' } };
 		const sent = [];
+		let many = true;
+		let cut;
 		const refused = new Map();
 		class NetworkError extends Error { }
 		const api = async (path, body) => {
+			if (path === '/api/send') {
+				if (body.sessionId === 'd') throw new Error('리뷰어입니다');
+				if (body.sessionId === cut) throw new NetworkError();
+				return void sent.push([body.text, body.sessionId]);
+			}
 			assert.equal(path, '/api/broadcast');
 			if (refused.has(body.text)) throw refused.get(body.text);
 			sent.push([body.text, body.sessionIds]);
 			return { sent: 1, failed: body.sessionIds.filter(id => id === 'd').map(id => ({ id, name: '라', error: '리뷰어입니다' })) };
 		};
-		const phone = phoneCode('	function addressed(', '	async function sendInstruction(', ['instructionsOf', 'broadcastAll'], { sessionOf: id => sessions[id], api, uploadTimeout: () => 1, NetworkError });
+		const phone = phoneCode('	function addressed(', '	async function sendInstruction(', ['instructionsOf', 'broadcastAll'], { moduleOn: () => many, sessionOf: id => sessions[id], api, uploadTimeout: () => 1, NetworkError });
 		const to = (issueKey, id) => ({ id, name: issueKey || id, card: { id: issueKey || 'session:' + id, issueKey, mainId: id } });
 		// 가: 들고 있는 AI-1 과 예전에 하던 AI-5, 나: 들고 있는 AI-2, 다: 아직 일감이 없는 준비 중 카드. 가는 세션으로도 골랐다.
 		const picked = [to('AI-1', 'a'), to('AI-5', 'a'), to('AI-2', 'b'), to(undefined, 'c'), { id: 'a', name: '가' }];
@@ -303,6 +331,17 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 		assert.deepEqual(names(await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])), [['AI-1'], ['라: 리뷰어입니다', 'AI-8: PC에 닿지 않음', 'AI-9: PC에 닿지 않음']]);
 		assert.deepEqual((await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])).failed.map(item => item.lost), [false, true, true], '거절한 곳과 가지 못한 곳을 가른다');
 		assert.equal(sent.length, 2, '한 번에 첫 묶음 하나씩만 갔다');
+		// 여러 세션에 지시를 껐으면 세션마다 따로 보낸다.
+		many = false;
+		refused.clear();
+		sent.length = 0;
+		assert.deepEqual(names(await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])), [['AI-1', 'AI-8', 'AI-9'], ['라: 리뷰어입니다']]);
+		assert.deepEqual(sent, [['확인', 'a'], ['[AI-8] 확인', 'b'], ['[AI-9] 확인', 'b']]);
+		// 하나씩 보내다 끊기면 받은 곳만 받은 것으로 보고, 나머지는 쓴 글을 남겨 다시 보내게 한다.
+		sent.length = 0;
+		cut = 'b';
+		const half = await phone.broadcastAll(phone.instructionsOf([{ id: 'a', name: '가' }, { id: 'b', name: '나' }, { id: 'c', name: '다' }], '확인'), []);
+		assert.deepEqual([names(half), half.failed.map(item => item.lost), sent], [[['가'], ['나: PC에 닿지 않음', '다: PC에 닿지 않음']], [true, true], [['확인', 'a']]]);
 	});
 
 	test('확인할 것의 실패는 일감마다 마지막 것만, 다시 일하거나 그 뒤에 끝냈으면 뺀다', () => {

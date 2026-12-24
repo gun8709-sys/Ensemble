@@ -14,9 +14,11 @@
 		"isolatedModules": true,
 		"paths": {
 			"@shared/*": ["./src/shared/*"],
-			"@core/*": ["./src/core/sessionHub/common/*"]
+			"@core/*": ["./src/core/sessionHub/common/*"],
+			"@ui/*": ["./src/renderer/src/*"],
+			"@modules/*": ["./src/modules/*"]
 		},
 		"outDir": "out-tsc/web"
 	},
-	"include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*", "src/core/sessionHub/common/**/*"]
+	"include": ["src/renderer/src/**/*", "src/modules/**/view.tsx", "src/modules/**/manifest.ts", "src/modules/manifests.ts", "src/modules/view.ts", "src/modules/views.ts", "src/preload/*.d.ts", "src/shared/**/*", "src/core/sessionHub/common/**/*"]
 }

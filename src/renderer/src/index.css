@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* 기능 모듈의 화면(src/modules)에서 쓰는 유틸리티도 만든다. */
+@source "../../modules";
 
 @custom-variant dark (&:where(.dark, .dark *));
 

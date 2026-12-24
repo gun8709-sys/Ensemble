@@ -53,6 +53,14 @@ describe('보고 글에서 파일 찾기', () => {
 		assert.deepEqual(files.findFileMentions(`[앱](<${work}>) ![과자](<C:/w/cookie.png>) [보고](docs/token-usage.md)`), [work, 'C:/w/cookie.png', 'docs/token-usage.md']);
 		// '..' 로 작업 폴더 예외를 빠져나가도 실제 자리로 보고 뺀다. 셰이더 링크는 코드라 붙이지 않는다.
 		assert.equal(files.looksSecret('C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/../../mobile/state.dat'), true);
+		// 앙상블 폴더 아래로 옮긴 자료
+		assert.equal(files.looksSecret('C:/앙상블/data/sessionHub/mobile/remote.json'), true);
+		assert.equal(files.looksSecret('C:/앙상블/data/sessionHub/workspaces/abc/보고.md'), false);
+		assert.equal(files.looksSecret('C:/앙상블/data/tests/AI-1/화면.png'), false);
+		assert.equal(files.looksSecret('C:/Users/me/AppData/Roaming/Ensemble/tests/AI-1/화면.png'), false, '아직 옮기지 못했을 때');
+		for (const path of ['SessionHubHistory/abc.jsonl', 'SESSIO~1/mobile/remote.json', 'SESSIO~2/ABC~1.JSO', 'sessionHub::$INDEX_ALLOCATION/owned.json', 'sessionHub-따로-1/mobile/remote.json']) {
+			assert.equal(files.looksSecret('C:/앙상블/data/' + path), true, path);
+		}
 		assert.deepEqual(files.findFileMentions('[x](<C:/Users/me/AppData/Roaming/Ensemble/sessionHub/workspaces/abc/../../mobile/state.dat>) [M_Snow.usf](M_Snow.usf) [키](<C:/Users/me/AppData/Roaming/Mozilla/Firefox/Profiles/a.default/key4.db>)'), []);
 	});
 

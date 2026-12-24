@@ -16,5 +16,6 @@
 		"isolatedModules": true,
 		"outDir": "out-tsc/node"
 	},
-	"include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/core/**/*", "src/shared/**/*"]
+	"include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/core/**/*", "src/modules/**/*.ts", "src/shared/**/*"],
+	"exclude": ["src/modules/view.ts", "src/modules/views.ts"]
 }

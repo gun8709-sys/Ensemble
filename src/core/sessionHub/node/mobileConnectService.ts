@@ -51,7 +51,7 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	searchConversations(query: string, scope: IConversationScope): Promise<IConversationSearch>;
 	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
 	createSession(options: ICreateSessionOptions): Promise<ISessionHubSession>;
-	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[]): Promise<void>;
+	sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[], command?: boolean): Promise<void>;
 	answerQuestion(sessionId: string, questionId: string, answer: string | readonly IQuestionPick[]): Promise<void>;
 	interrupt(sessionId: string, thenRead?: boolean, waitingEntryId?: string): Promise<void>;
 	getReports(limit?: number, withQuiet?: boolean): Promise<ISessionReport[]>;
@@ -1376,6 +1376,8 @@ export class MobileConnectCore implements IMobileConnectService {
 			gen,
 			groups: snapshot.groups,
 			idleCleanupMs: snapshot.idleCleanupMs,
+			// 꺼진 기능. 휴대폰이 그 단추와 구역을 숨긴다.
+			modulesOff: snapshot.modules?.filter(item => !item.on).map(item => item.id),
 			// 모델 목록이 바뀌면 휴대폰이 받아 둔 선택지를 새로 받는다.
 			modelKeys: snapshot.modelKeys,
 			// 위 상태 줄(PC 의 맨 위 상태 띠와 같다): 띄워 둔 에이전트 프로세스 수, 세션 버스. 버스 오류 글에는 PC 경로가 들 수 있어 있고 없음만 보낸다.
@@ -1990,17 +1992,23 @@ export class MobileConnectCore implements IMobileConnectService {
 					throw new RequestError(400, '완료까지 할 일감을 고르세요.');
 				}
 				return hub.finishTask(text('issueKey'), target === '/api/finish-task-with-claude');
-			case '/api/ask-now':
+			case '/api/ask-now': {
 				if (!text('entryId') && !text('text').trim()) {
 					throw new RequestError(400, '보낼 메시지가 비어 있습니다.');
 				}
-				if (!(await hub.getSnapshot()).sessions.some(session => session.id === text('sessionId'))) {
+				const { sessions, modules } = await hub.getSnapshot();
+				if (!sessions.some(session => session.id === text('sessionId'))) {
 					throw new RequestError(404, '세션을 찾지 못했습니다.');
+				}
+				// 꺼져 있으면 까닭을 알린다. 받았다고 답하면 휴대폰이 쓴 글을 지운다.
+				if (modules?.some(item => item.id === 'quick-answer' && !item.on)) {
+					throw new RequestError(400, "'바로 답 받기' 기능이 꺼져 있습니다. PC 앙상블의 설정 › 기능에서 켜세요.");
 				}
 				// 답은 대화에 바로 이어서 오므로 기다리지 않는다.
 				// entryId 가 있으면 작업 중에 이미 보낸(아직 읽지 않은) 그 메시지에 바로 답한다.
 				hub.askNow(text('sessionId'), text('text').slice(0, 20000), text('entryId') || undefined).catch(() => { /* 대화에 실패가 남는다 */ });
 				return { ok: true };
+			}
 			case '/api/keep-awake':
 				await hub.updateSession(text('sessionId'), { keepAwake: data['on'] === true });
 				return { ok: true };
@@ -2051,7 +2059,8 @@ export class MobileConnectCore implements IMobileConnectService {
 				return { total: result.total, hits: result.hits.map(hit => ({ ...hit, text: hit.text && withoutImageMarkdown(hit.text) })) };
 			}
 			case '/api/send': {
-				await hub.sendMessage(text('sessionId'), text('text'), phoneAttachments(data['attachments']));
+				// command: 여러 세션에 지시를 껐을 때 관리 화면이 하나씩 보내는 지시.
+				await hub.sendMessage(text('sessionId'), text('text'), phoneAttachments(data['attachments']), data['command'] === true);
 				return { ok: true };
 			}
 			case '/api/answer':

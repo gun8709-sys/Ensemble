@@ -20,6 +20,8 @@ export interface ISessionWork {
 	/** 에이전트가 알린 작업 단계. */
 	readonly steps?: readonly IWorkStep[];
 	readonly taskAt?: number;
+	/** 단계를 work_status 로 알렸다 (할 일 목록이 아니다). 버스를 끄면 그 도구가 없어 끝낸 단계를 바꾸지 못한다. */
+	readonly byStatus?: boolean;
 	/** 작업 중 에이전트가 마지막으로 한 말 (한 줄). */
 	readonly note?: string;
 	readonly noteAt?: number;
