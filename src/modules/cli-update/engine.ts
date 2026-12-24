@@ -19,8 +19,8 @@ export class CliUpdateModule extends HubModule implements CliUpdateService {
 		super(hub);
 		this.cliUpdater = new CliUpdater({
 			log: hub.options.log,
-			// 그 AI 로 일하는 세션(줄 선 메시지가 있는 세션 포함)이 있으면 올리지 않는다.
-			busy: kind => [...hub.runtimes.values()].some(runtime => runtime.record.kind === kind && (runtime.state === 'busy' || runtime.queued.length > 0)),
+			// 그 AI 로 일하는 세션(줄 선 메시지가 있는 세션 포함)이 있으면 올리지 않는다. 질문의 답을 기다리느라 선 줄은 언제 풀릴지 모르니 세지 않는다.
+			busy: kind => [...hub.runtimes.values()].some(runtime => runtime.record.kind === kind && (runtime.state === 'busy' || (runtime.queued.length > 0 && !runtime.pendingQuestions.size))),
 			changed: () => hub.changed(),
 			auto: !!hub.options.cliUpdateCheckMs,
 			// 새 CLI 의 모델 목록과 버전 안내를 바로 새로 받는다.

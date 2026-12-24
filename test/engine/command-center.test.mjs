@@ -223,9 +223,8 @@ describe('관리창: 질문함과 일괄 지시', () => {
 		const result = await core.broadcast([asking.id, permission.id, quiet.id, quiet.id, 'missing-session'], '  하던 일을 3줄로 보고해 주세요 ');
 		assert.equal(result.sent, 3);
 		assert.deepEqual(result.failed.map(failure => failure.id), ['missing-session']);
-		for (const session of [asking, quiet]) {
-			assert.equal(hub.agentFor(session.id).sent.at(-1).text, '하던 일을 3줄로 보고해 주세요');
-		}
+		assert.equal(hub.agentFor(quiet.id).sent.at(-1).text, '하던 일을 3줄로 보고해 주세요');
+		assert.equal(hub.agentFor(asking.id).sent.length, 1, '질문에 답하기 전에는 다른 지시로 새 차례를 열지 않는다');
 		const userEntry = (await core.getHistory(quiet.id)).findLast(entry => entry.type === 'user');
 		assert.deepEqual([userEntry.text, userEntry.broadcast], ['하던 일을 3줄로 보고해 주세요', true]);
 		assert.equal(work.describeWork((await sessionOf(core, quiet.id)).work).title, '하던 일을 3줄로 보고해 주세요');
@@ -245,10 +244,15 @@ describe('관리창: 질문함과 일괄 지시', () => {
 		assert.deepEqual(hub.agentFor(permission.id).permissionAnswers.map(answer => [answer.id, answer.allow]), [['perm-1', true]]);
 		assert.deepEqual(await core.getPendingQuestions(), []);
 
-		for (const session of [asking, permission, quiet]) {
+		for (const session of [permission, quiet]) {
 			await hub.agentFor(session.id).reply('보고합니다.');
 			await untilSettled(core, session.id);
 		}
+		// 줄 세운 지시는 답의 차례가 끝난 뒤 넘어간다.
+		await hub.agentFor(asking.id).reply('좌우 배치로 했습니다.');
+		await until(() => hub.agentFor(asking.id).sent.at(-1).text === '하던 일을 3줄로 보고해 주세요', '줄 선 지시');
+		await hub.agentFor(asking.id).reply('보고합니다.');
+		await untilSettled(core, asking.id);
 	});
 
 	test('빈 지시나 대상 없는 지시는 보내지 않는다', async () => {

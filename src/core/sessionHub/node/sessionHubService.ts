@@ -13,7 +13,7 @@ import { IContextOptimization, ICreateSessionOptions, ISessionDefaults, IDispatc
 import { trustedMimeType } from '../common/attachmentTypes.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, IReportFile, looksSecret, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
-import { agentQuestionInstructions, answerText, askedQuestions, looksLikeQuestion, parseAgentQuestion, pickText, questionItems, questionTitle, readPicks } from '../common/sessionQuestion.js';
+import { agentQuestionInstructions, answerText, askedQuestions, joinedAnswers, looksLikeQuestion, parseAgentQuestion, pickText, questionItems, questionTitle, readPicks } from '../common/sessionQuestion.js';
 import { asksReview, blockedBy, DUTY_RULES, freshStartText, isResultFile, MAX_BORROWED_FILES, problemFirst, reportRules } from '../common/taskDuty.js';
 import { instructionSummary, isProgressDots, isWorkStatusTool, ISessionWork, IWorkStep, parseTodoWrite, parseWorkStatus } from '../common/sessionWork.js';
 import { addressedTaskKey, findDeliveries, isConversationCommand, isLocalTaskKey, measureTaskWork, taskWorkSession, mentionedTaskKeys, newlyDoneSteps, nextLocalTaskKey, stepProgress, toolCommandText } from '../common/taskFlow.js';
@@ -281,7 +281,13 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 					this.wakeQuietly(runtime);
 				}
 			}
-			this.resumeInterruptedTurns().then(() => this.modules.each(module => module.settled())).catch(error => this.options.log(`멈춘 작업 이어 하기 실패: ${error}`));
+			this.resumeInterruptedTurns().then(async () => {
+				this.modules.each(module => module.settled());
+				// 답을 모두 받고 넘기기 전에 꺼졌다.
+				for (const runtime of this.runtimes.values()) {
+					if (runtime.record.answered?.length && runtime.state !== 'busy') { await this.deliverNextQueued(runtime); }
+				}
+			}).catch(error => this.options.log(`멈춘 작업 이어 하기 실패: ${error}`));
 		}, 0);
 	}
 
@@ -318,13 +324,25 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			// 줄 서 있던 메시지는 이어 간 차례가 끝난 뒤 따로 전하므로 여기서는 뺀다.
 			const queued = new Set([...runtime.queued, ...runtime.held].map(item => item.entryId ?? item.text));
 			const unread = waiting.filter(entry => !queued.has(entry.id) && !queued.has(entry.text) && !lost?.includes(entry.text));
-			const resume = !record.hidden && open.resumes < MAX_TURN_RESUMES;
+			// 답을 기다리던 질문이 있으면 그 답으로 이어서 한다. 에이전트가 모르는 말이 있으면 답 뒤에 넘긴다.
+			const asks = this.awaitsAnswers(runtime);
+			const askedNow = entries.some(entry => entry.type === 'question' && entry.ts >= open.startedAt && runtime.pendingQuestions.has(entry.id));
+			const untold = record.unheard ? undefined : lost; // unheard 는 답을 넘길 때 함께 간다 (deliver)
+			if (asks && (!askedNow || untold || unread.length)) {
+				runtime.queued.push({ text: [
+					'[앙상블 다시 시작] 앙상블이 꺼지면서 질문과 별개로 하던 작업이 중간에 멈췄습니다. 대화 기록을 보고 끝내지 못한 것이 있으면 이어서 끝내세요.',
+					...(untold || unread.length ? ['', '꺼지기 전에 받았지만 읽지 못했을 수 있는 메시지:', ...(untold ? [untold] : []), ...unread.map(entry => `- ${entry.text}`)] : []),
+				].join('\n'), attachments: [], afterAnswers: true });
+			}
+			const resume = !record.hidden && !asks && open.resumes < MAX_TURN_RESUMES;
 			void this.recordTask(runtime, '', issueKey => [
 				{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: '앙상블이 꺼져 작업이 멈춤', actor: 'system' as const, durationMs: workedMs || undefined },
 				...(resume ? [{ ...this.taskEventBase(runtime, issueKey), kind: 'message', summary: '앙상블이 다시 켜져 멈춘 작업을 이어서 함', actor: 'system' as const }] : []),
 			], false);
 			if (!resume) {
-				await this.notice(runtime, 'warning', record.hidden
+				await this.notice(runtime, asks ? 'info' : 'warning', asks
+					? '앙상블이 다시 켜졌습니다. 질문에 답하면 멈춘 작업을 이어서 합니다.'
+					: record.hidden
 					? '앙상블이 꺼지며 작업이 멈췄습니다. 숨긴 세션이라 이어서 하지 않았습니다. 메시지를 보내면 이어서 합니다.'
 					: `앙상블이 꺼지며 멈춘 작업을 ${open.resumes}번 이어서 했지만 끝나지 않아 더는 이어 가지 않습니다. 메시지를 보내면 이어서 합니다.`);
 				this.changed(true, true);
@@ -409,6 +427,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			sessions: [...this.runtimes.values()].map(runtime => ({
 				...runtime.record,
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
+				answered: runtime.record.answered?.length ? runtime.record.answered : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
 				queued: storedMessages(runtime.queued), held: storedMessages(runtime.held),
 			})),
@@ -520,6 +539,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 					runtime.pendingQuestions.delete(id);
 				}
 			}
+			// 답이 이력에 적히기 전에 꺼졌으면 다시 물은 것이다. 두 번 넘기지 않는다.
+			if (runtime.record.answered) { runtime.record.answered = runtime.record.answered.filter(id => !open.has(id)); }
 			runtime.entries = entries;
 			runtime.loading = undefined;
 			return entries;
@@ -1330,6 +1351,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			this.updateEntry(runtime, entryId, entry => ({ ...(entry as IQuestionEntry), answer: '(다른 일을 시작해 답하지 않았습니다)', answeredAt: Date.now() }), 'update');
 		}
 		runtime.pendingQuestions.clear();
+		record.answered = undefined;
 		if (runtime.process) {
 			this.replaceProcess(runtime);
 		}
@@ -2240,7 +2262,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		if (questions.length) {
 			// 에이전트의 질문 도구는 물은 것을 모두 담은 질문 카드로 보여 주고, 답을 도구 입력에 채워 돌려준다.
 			runtime.pendingPermissions.set(id, { processPermissionId: event.id, askInput: input });
-			entry = await this.questionEntry(runtime, id, questions, runtime.lastAssistantText.trim() || undefined, []);
+			entry = { ...await this.questionEntry(runtime, id, questions, runtime.lastAssistantText.trim() || undefined, []), byTool: true };
 		} else if (permissionAllows(runtime.record.kind, runtime.record.permissionMode, event.toolName)) {
 			// 권한을 바꾼 뒤에도 옛 설정으로 물어 온 요청: 새 설정대로 묻지 않고 허용한다.
 			runtime.process?.answerPermission(event.id, true);
@@ -2304,6 +2326,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		runtime.askedMidTurn = runtime.askedMidTurn?.this ? { next: true } : undefined;
 		const interrupted = runtime.interrupted;
 		runtime.interrupted = false;
+		const readsReply = this.keepAskedQuestions(runtime, interrupted);
 		// 사용 한도에 걸려 끝나지 못했으면 한도가 풀린 뒤 알아서 이어서 하도록 적어 둔다.
 		const blocked = runtime.limitBlocked;
 		runtime.limitBlocked = undefined;
@@ -2356,9 +2379,10 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			const question = parseAgentQuestion(finalText);
 			if (question) {
 				const id = this.newEntryId();
+				const items = this.dropRepeatedQuestions(runtime, question.items);
 				runtime.pendingQuestions.add(id);
 				this.touch(runtime, '답변 대기');
-				await this.addEntry(runtime, await this.questionEntry(runtime, id, question.items, question.context, question.images));
+				await this.addEntry(runtime, await this.questionEntry(runtime, id, items, question.context, question.images));
 				this.addReport({ ...reporter, kind: 'question', ...this.textReport(question.title, files) });
 				this.setWork(runtime, { reportQuiet: undefined });
 				const issueKey = question.issueKey ?? record.issueKey;
@@ -2419,9 +2443,15 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		}
 		// 자식의 결과와 진행 중 표시 해제를 같은 저장에 담는다.
 		if (record.helperOf) { await runtime.helperGrants; }
-		if (record.helperOf && !compactTurn && !(limited && this.use('resume')) && !runtime.pendingQuestions.size && !runtime.pendingPermissions.size
-			&& !runtime.queued.length && !this.helpersWorking(record.id)) {
-			record.helperResult = ok ? finalText.trim() || '(보고 글 없이 끝냈습니다)' : '끝내지 못했습니다: ' + (interrupted ? '중단됨' : error || '알 수 없는 오류');
+		if (record.helperOf && !compactTurn && !readsReply && !(limited && this.use('resume')) && !this.awaitsAnswers(runtime) && !runtime.pendingPermissions.size && !this.helpersWorking(record.id)) {
+			if (!runtime.queued.length) {
+				const last = ok ? finalText.trim() || '(보고 글 없이 끝냈습니다)' : '끝내지 못했습니다: ' + (interrupted ? '중단됨' : error || '알 수 없는 오류');
+				record.helperResult = record.helperReport ? `${record.helperReport}\n\n${last}` : last;
+				record.helperReport = undefined;
+			} else if (ok && finalText.trim()) {
+				// 줄 선 글(공지·맡긴 세션의 말)을 마저 받는다. 그 답이 이 보고를 덮지 않게 둔다.
+				record.helperReport = [record.helperReport, finalText.trim()].filter(Boolean).join('\n\n');
+			}
 		}
 		const unconfirmed = record.sendingHelperId;
 		record.sendingHelperId = undefined;
@@ -2534,11 +2564,154 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			|| (!!answer.helperId && (this.runtimes.has(answer.helperId) || this.cliReplacing(runtime.record.kind)));
 	}
 
+	/** 사용자의 답을 기다리는 글 질문이 있다. 모두 답할 때까지 새 차례를 열지 않는다. */
+	private awaitsAnswers(runtime: IRuntime): boolean {
+		return runtime.pendingQuestions.size > 0 || !!runtime.record.answered?.length;
+	}
+
+	/** 물은 일감이 끝났고, 이 지시는 그 대화를 떠나 다른 대화에서 한다. 옛 카드가 새 일을 막지 않는다. */
+	private leavesQuestions(runtime: IRuntime, text: string, turn: IUserTurn | undefined): boolean {
+		const key = runtime.record.issueKey ?? runtime.record.conversationKey; // 다른 세션의 글이 먼저 와서 일감은 이미 떠났을 수 있다
+		return !!turn && !!key && this.journal.statusOf(key) === 'done' && !!this.turnTarget(runtime, text, turn).conversation;
+	}
+
+	/** 답을 기다리느라 줄 선 글은 이제 여는 차례에 하는 말이 아니다. 그 차례를 멈춰도 버리지 않게 표시한다 (interrupt). */
+	private keepWaited(runtime: IRuntime): void {
+		if (runtime.state === 'busy') { return; }
+		for (const item of runtime.queued) { item.afterAnswers = true; }
+	}
+
+	/** 줄 세웠다고 알린다. 같은 질문을 기다리는 동안에는 글이 여럿 와도 한 번만 알린다. */
+	private noticeAwaitsAnswers(runtime: IRuntime): void {
+		const waits = [...runtime.record.answered ?? [], ...runtime.pendingQuestions].sort().join();
+		if (runtime.noticedWait === waits) { return; }
+		runtime.noticedWait = waits;
+		void this.notice(runtime, 'info', '답을 기다리는 질문이 있어 받은 글을 줄 세웠습니다. 질문에 모두 답하면 이어서 넘깁니다.').catch(error => this.options.log(String(error)));
+	}
+
+	/**
+	 * 새 카드에서 모두 다시 물은 앞 카드는 닫는다. 같은 질문에 두 번 답하지 않게 한다. «진행할까요?» 처럼 제목만 같고 고를 것이 다르면 딴 질문이다.
+	 * 앞 카드에서 고르다 만 답은 새 카드가 이어받는다 (before).
+	 */
+	private dropRepeatedQuestions(runtime: IRuntime, items: readonly IQuestionItem[]): readonly IQuestionItem[] {
+		const before = new Map<IQuestionItem, readonly [string, string]>();
+		const choices = (item: IQuestionItem) => JSON.stringify(item.options.map(option => [option.value, option.label]));
+		const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
+		const same = (item: IQuestionItem) => JSON.stringify([plain(item.title), plain(item.detail ?? ''), ...item.options.map(option => plain(option.label)).sort()]);
+		const asked = new Set(items.map(same));
+		for (const id of [...runtime.pendingQuestions]) {
+			const entry = runtime.entries?.find(candidate => candidate.id === id);
+			if (entry?.type === 'question' && questionItems(entry).every(item => asked.has(same(item)))) {
+				runtime.pendingQuestions.delete(id);
+				for (const old of questionItems(entry)) {
+					const item = items.find(candidate => same(candidate) === same(old) && choices(candidate) === choices(old));
+					if (item) { before.set(item, [id, old.id]); }
+				}
+				this.updateEntry(runtime, id, current => ({ ...(current as IQuestionEntry), answer: '(아래에서 다시 물었습니다)', answeredAt: Date.now() }), 'update');
+			}
+		}
+		return items.map(item => before.has(item) ? { ...item, before: before.get(item) } : item);
+	}
+
+	/**
+	 * 질문 도구로 물은 채 차례가 끊겼다. 도구는 답을 못 받으니 글 질문으로 바꿔, 고른 답이 다음 메시지로 가게 한다.
+	 * reads: 에이전트가 하는 중에 받은 말을 이어서 읽는다 (중단). 물은 뒤에 대화에 쓴 말이 있으면 그것이 답이고, 곧 그 말을 읽는 차례가 열린다 (true).
+	 */
+	private keepAskedQuestions(runtime: IRuntime, reads = false): boolean {
+		let replied = false;
+		for (const [id, permission] of [...runtime.pendingPermissions]) {
+			if (!permission.askInput) { continue; }
+			runtime.pendingPermissions.delete(id);
+			const entries = runtime.entries ?? [];
+			const said = !reads ? '' : entries.slice(entries.findIndex(entry => entry.id === id) + 1)
+				.flatMap(entry => entry.type === 'user' && runtime.waiting.has(entry.id) && !entry.broadcast && !isConversationCommand(entry.text) ? entry.text : []).join('\n');
+			if (said) {
+				replied = true;
+				this.updateEntry(runtime, id, current => ({ ...(current as IQuestionEntry), answer: said, answeredAt: Date.now() }), 'update');
+			} else {
+				runtime.pendingQuestions.add(id);
+			}
+		}
+		return replied;
+	}
+
+	/** 답해 두고 아직 넘기지 않은 질문들. 물은 차례대로 돌려준다. 이력을 읽은 뒤 부르고, 부른 쪽은 기다리지 않고 바로 비운다 (답이 두 번 가지 않게). */
+	private answeredCards(runtime: IRuntime): IQuestionEntry[] {
+		const ids = new Set(runtime.record.answered);
+		return (runtime.entries ?? []).filter((entry): entry is IQuestionEntry => ids.has(entry.id) && entry.type === 'question' && entry.answer !== undefined);
+	}
+
+	/** 한도로 끝나지 못한 차례 뒤에 남은 답은 한도가 풀린 뒤 넘긴다 (resume). 바로 넘기면 답까지 한도에 걸려 사라진다. */
+	private answersWaitLimit({ record }: IRuntime): boolean {
+		return !!record.answered?.length && !!record.limitStop && !!this.use('resume') && Date.now() < this.limitResumeAt(record.limitStop);
+	}
+
+	/**
+	 * 질문에 모두 답했으면 모아 둔 답을 한 글로 넘긴다. Codex 나 검토 중인 일감의 차례가 아직 돌고 있으면 두었다가 그 차례가 끝난 뒤 넘긴다 (deliverNextQueued).
+	 * 넘기지 못하면 마지막에 답한 카드를 다시 열어 답이 사라지지 않게 한다.
+	 */
+	private async sendAnswers(runtime: IRuntime): Promise<boolean> {
+		const record = runtime.record;
+		if (!record.answered?.length || runtime.pendingQuestions.size) { return false; }
+		await this.cliReady(record.kind);
+		await this.loadEntries(runtime);
+		const review = this.inReview(runtime);
+		if (!record.answered?.length || runtime.pendingQuestions.size || this.runtimes.get(record.id) !== runtime
+			|| (runtime.state === 'busy' && record.kind === SessionKind.Codex)
+			|| (review && (runtime.state === 'busy' || runtime.joiningHelper || record.helperResult))) {
+			return false;
+		}
+		const ids = record.answered;
+		const cards = this.answeredCards(runtime);
+		record.answered = undefined;
+		this.keepWaited(runtime);
+		// 도구로 물은 채 끊긴 질문은 이어 받은 대화에 남지 않을 수 있다. 물은 글과 짝지어 넘긴다.
+		const text = joinedAnswers(cards, cards.some(card => card.byTool));
+		if (!text) { return false; }
+		try {
+			if (!review) {
+				// 답은 물어본 대화에 간다. 답 글에 든 질문·선택지에 다른 일감의 번호가 있어도 그 일감으로 옮기지 않는다.
+				await this.submit(runtime, text, [], { answer: true, adopt: false });
+				return true;
+			}
+			// 검토 중에는 일반 지시 대기열을 열지 않고 해당 세션의 열린 질문에만 답한다.
+			this.ensureProcess(runtime).send(this.turnText(runtime, text), []);
+		} catch (error) {
+			const last = ids[ids.length - 1];
+			record.answered = ids.slice(0, -1);
+			this.updateEntry(runtime, last, current => ({ ...(current as IQuestionEntry), answer: undefined, picks: undefined, answeredAt: undefined }), 'update');
+			runtime.pendingQuestions.add(last);
+			this.changed(true, true);
+			throw error;
+		}
+		this.setState(runtime, 'busy');
+		this.touch(runtime, '검토 질문 답변 전달');
+		record.limitStop = undefined;
+		record.pausedByUser = undefined;
+		record.limitResumes = undefined;
+		record.turnFailed = undefined;
+		await this.addEntry(runtime, { id: this.newEntryId(), ts: Date.now(), type: 'user', text });
+		this.changed();
+		return true;
+	}
+
 	/** 줄 서 있던 다음 메시지를 넘긴다. 없으면 쉬게 한다. */
 	async deliverNextQueued(runtime: IRuntime): Promise<void> {
 		// 지금 대화로 받을 도우미 결과만 기다리지 않는다. 다른 일감으로 옮기기 전에는 하던 일의 보고가 그 일감에 남아야 한다.
 		if (!runtime.queued[0]?.helperId || this.leftOpen(runtime, runtime.queued[0].homeKey)) { await runtime.taskQueue; }
 		this.journal.syncFromDisk();
+		// 질문의 답이 먼저다. 모두 답하기 전에는 줄 선 글로 새 차례를 열지 않는다.
+		if (this.answersWaitLimit(runtime)) { return; }
+		if (runtime.record.answered?.length && await this.sendAnswers(runtime).catch(async error => { await this.notice(runtime, 'error', (error as Error).message); return true; })) { return; }
+		if (runtime.pendingQuestions.size && runtime.state !== 'busy') {
+			const index = runtime.queued.findIndex(item => this.leavesQuestions(runtime, item.text, item.turn));
+			if (index < 0) {
+				this.keepWaited(runtime);
+				if (!runtime.idleTimer) { this.scheduleIdle(runtime); } // 1분마다 다시 봐도 잠들 때를 미루지 않는다
+				return;
+			}
+			if (index > 0) { runtime.queued.unshift(...runtime.queued.splice(index, 1)); }
+		}
 		this.dropStaleHurries(runtime);
 		this.answersLast(runtime);
 		if (this.inReview(runtime)) {
@@ -2666,6 +2839,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		runtime.pendingSettings.clear(); // 다음 프로세스는 새 설정으로 뜬다.
 		setTimeout(() => process?.dispose(), 0);
 		this.clearIdleTimer(runtime);
+		this.keepAskedQuestions(runtime);
 		for (const entryId of runtime.pendingPermissions.keys()) {
 			this.updateEntry(runtime, entryId, entry => ({ ...(entry as IQuestionEntry), answer: '(세션이 종료되어 응답하지 못했습니다)', answeredAt: Date.now() }), 'update');
 		}
@@ -2683,6 +2857,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			const waiting = runtime.queued.length ? `\n줄 서 있던 메시지 ${runtime.queued.length}개는 남겨 두었다가 다음 차례가 끝나면 이어서 넘깁니다.` : '';
 			await this.notice(runtime, 'error', `${error}\n메시지를 다시 보내면 같은 대화에서 다시 시도합니다.${waiting}`);
 			this.setState(runtime, 'error', error);
+			// 하는 중에 받아 둔 답은 이미 카드를 닫았다. 여기서 넘기지 않으면 다시 답할 길이 없다 (넘기지 못하면 카드가 다시 열린다).
+			if (!this.answersWaitLimit(runtime)) { await this.sendAnswers(runtime).catch(failure => this.notice(runtime, 'error', (failure as Error).message)); }
 			return;
 		}
 		this.setState(runtime, 'idle');
@@ -2690,7 +2866,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		if (this.stayAwake(runtime) && !record.hidden && (!runtime.queued.length || this.inReview(runtime))) {
 			setTimeout(() => this.wakeQuietly(runtime), 1000);
 		}
-		if (runtime.queued.length) {
+		if (runtime.queued.length || record.answered?.length) {
 			await this.deliverNextQueued(runtime);
 		}
 	}
@@ -2749,9 +2925,11 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		} else if (!helperParent || runtime.record.helperOf !== helperParent.record.id || runtime.record.issueKey !== helperParent.record.issueKey) {
 			this.assertAvailable(runtime.record.issueKey);
 		}
-		if (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy') {
-			runtime.queued.push({ text, attachments, ...options });
+		const waitsAnswers = runtime.state !== 'busy' && this.awaitsAnswers(runtime) && !isConversationCommand(text);
+		if (waitsAnswers || (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy')) {
+			runtime.queued.push({ text, attachments, ...options, afterAnswers: waitsAnswers || options.afterAnswers });
 			this.changed(true, true); // 꺼져도 줄 선 메시지를 잃지 않게 바로 저장한다.
+			if (waitsAnswers) { this.noticeAwaitsAnswers(runtime); }
 			return;
 		}
 		// 앞서 넘기지 못한 지시가 남아 있으면 이 차례의 것이 아니다.
@@ -2832,8 +3010,13 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		await this.loadEntries(runtime);
 		const prepared = await this.prepareAttachments(runtime, attachments);
 		// 답을 기다리던 질문은 이 메시지로 답한 것으로 본다. 답은 세션에 한 번만 전달된다. 압축 같은 대화 명령은 답이 아니다.
-		const closesQuestions = !options.broadcast && !isConversationCommand(text);
-		const answering = options.answer || (closesQuestions && runtime.pendingQuestions.size > 0);
+		const closesQuestions = !options.broadcast && !options.answer && !isConversationCommand(text);
+		const answering = options.answer || (closesQuestions && this.awaitsAnswers(runtime));
+		// 먼저 답해 둔 카드가 있으면 그 답도 이 메시지와 함께 넘긴다.
+		const answers = closesQuestions && record.answered?.length ? joinedAnswers(this.answeredCards(runtime), true) : '';
+		const sent = answers ? `${answers}\n\n${text}` : text;
+		const before = { answered: record.answered ?? [], open: closesQuestions ? [...runtime.pendingQuestions] : [] };
+		if (closesQuestions) { record.answered = undefined; }
 		// 작업 중에 보낸 메시지는 에이전트가 읽고 답할 때까지 "읽기 전"으로 둔다. 화면은 이것으로 즉시 답·멈추고 읽기를 보여 준다.
 		const waiting = runtime.state === 'busy' && !runtime.endingTurn && !answering;
 		const entryId = this.newEntryId();
@@ -2854,16 +3037,30 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			answering: answering || undefined, nudge: options.nudge,
 		};
 		await this.checkConversation(runtime, text, turn);
-		if ((!feedbackKey && this.followsQueued(runtime, text, turn)) || !this.enterTurn(runtime, text, prepared, turn)) {
+		// 관리창에서 맡긴 지시는 질문의 답이 아니다. 질문에 모두 답할 때까지 줄 세운다. 물은 일감이 이미 끝났으면 새 일을 막지 않는다.
+		const waitsAnswers = runtime.state !== 'busy' && this.awaitsAnswers(runtime) && !this.leavesQuestions(runtime, text, turn) && !isConversationCommand(text);
+		if (waitsAnswers || (!feedbackKey && this.followsQueued(runtime, text, turn)) || !this.enterTurn(runtime, text, prepared, turn)) {
 			// 하던 차례와 다른 일이다. 그 대화에 끼워 넣지 않고, 차례가 끝나면 일감과 대화를 바꿔 넘긴다.
-			runtime.queued.push({ text, attachments: prepared, hurryKey: options.hurryKey, turn, entryId });
+			runtime.queued.push({ text: sent, attachments: prepared, hurryKey: options.hurryKey, turn, entryId, afterAnswers: waitsAnswers || answering || undefined });
 			this.changed(true, true);
-			if (runtime.state !== 'busy') { await this.deliverNextQueued(runtime); }
+			if (waitsAnswers) { this.noticeAwaitsAnswers(runtime); }
+			else if (runtime.state !== 'busy') { await this.deliverNextQueued(runtime); }
 			return;
 		}
+		if (answers && runtime.turnInput?.text === text) { runtime.turnInput.text = sent; }
+		if (answering) { this.keepWaited(runtime); }
 		try {
-			await this.deliver(runtime, text, prepared, { feedbackKey, hurryKey: options.hurryKey, entryId });
+			await this.deliver(runtime, sent, prepared, { feedbackKey, hurryKey: options.hurryKey, entryId, afterAnswers: answering || undefined });
 		} catch (error) {
+			if (closesQuestions && this.runtimes.get(sessionId) === runtime) {
+				// 넘기지 못했다. 먼저 해 둔 답과 이 말로 닫은 카드를 되돌려, 다시 보낼 때 함께 가게 한다.
+				record.answered = [...before.answered, ...record.answered ?? []];
+				for (const id of before.open) {
+					this.updateEntry(runtime, id, current => ({ ...(current as IQuestionEntry), answer: undefined, answeredAt: undefined }), 'update');
+					runtime.pendingQuestions.add(id);
+				}
+				this.changed(true, true);
+			}
 			await this.notice(runtime, 'error', (error as Error).message);
 			throw error;
 		}
@@ -2944,42 +3141,20 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		await runtime.taskQueue;
 		this.journal.syncFromDisk();
 		if (!runtime.pendingQuestions.has(questionId) || !text.trim()) { return; }
-		// 검토 중에는 일반 지시 대기열을 열지 않고 해당 세션의 열린 질문에만 답한다.
-		if (this.inReview(runtime)) {
-			if (runtime.state === 'busy' || runtime.joiningHelper || runtime.record.helperResult || this.cliReplacing(runtime.record.kind)) {
-				throw new Error('현재 작업이 끝난 뒤 질문에 답해 주세요.');
-			}
-			const issueKey = runtime.record.issueKey!;
-			// 전송이 실패하면 질문을 열어 두어 다시 답할 수 있게 한다.
-			this.ensureProcess(runtime).send(this.turnText(runtime, text), []);
-			runtime.pendingQuestions.delete(questionId);
-			this.updateEntry(runtime, questionId, current => ({ ...(current as IQuestionEntry), answer: text, picks: chosen, answeredAt: Date.now() }), 'update');
-			this.setState(runtime, 'busy');
-			this.touch(runtime, '검토 질문 답변 전달');
-			runtime.record.limitStop = undefined;
-			runtime.record.pausedByUser = undefined;
-			runtime.record.limitResumes = undefined;
-			runtime.record.turnFailed = undefined;
-			this.appendTaskEvent({ issueKey, kind: 'answer', summary: oneLine(text), sessionId, sessionName: runtime.record.name });
-			await this.addEntry(runtime, { id: this.newEntryId(), ts: Date.now(), type: 'user', text });
-			this.changed();
-			return;
-		}
+		// 답은 언제나 받아 둔다. 이 세션의 질문에 모두 답하면 한 번에 넘긴다.
 		// 보내기 전에 먼저 답한 것으로 표시한다. 버튼을 연달아 눌러도 답은 한 번만 전달된다.
 		runtime.pendingQuestions.delete(questionId);
+		runtime.record.answered = [...runtime.record.answered ?? [], questionId];
 		this.updateEntry(runtime, questionId, current => ({ ...(current as IQuestionEntry), answer: text, picks: chosen, answeredAt: Date.now() }), 'update');
 		if (runtime.record.issueKey) {
 			this.appendTaskEvent({ issueKey: runtime.record.issueKey, kind: 'answer', summary: oneLine(text), sessionId, sessionName: runtime.record.name });
 		}
-		try {
-			// 답은 물어본 대화에 간다. 답 글에 든 질문·선택지에 다른 일감의 번호가 있어도 그 일감으로 옮기지 않는다.
-			await this.submit(runtime, text, [], { answer: true, adopt: false });
-		} catch (error) {
-			// 넘기지 못했다. 카드를 다시 열어 답이 사라지지 않게 한다.
-			this.updateEntry(runtime, questionId, current => ({ ...(current as IQuestionEntry), answer: undefined, picks: undefined, answeredAt: undefined }), 'update');
-			runtime.pendingQuestions.add(questionId);
-			this.changed();
-			throw error;
+		if (runtime.pendingQuestions.size) { this.touch(runtime, `답변 대기 · 남은 질문 ${runtime.pendingQuestions.size}개`); }
+		this.changed(true, true); // 넘기기 전에 꺼져도 답을 잃지 않는다.
+		await this.sendAnswers(runtime);
+		if (runtime.record.answered?.length && !runtime.pendingQuestions.size) {
+			// 카드는 닫혔는데 답은 아직 안 갔다. 받아 두었다고 대화에 남긴다.
+			await this.notice(runtime, 'info', '답을 받아 두었습니다. 하는 일이 끝나면 넘깁니다.');
 		}
 	}
 
@@ -2996,8 +3171,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		runtime.interrupted = true;
 		if (!thenRead) { runtime.record.pausedByUser = true; }
 		if (!thenRead && runtime.queued.length) {
-			// Claude 는 멈춘 뒤에도 작업 중에 받은 메시지를 이어서 읽는다. 다른 일이라 따로 줄 세운 지시도 똑같이 남긴다. 떠난 일감의 답은 멈춘 일과 상관없다.
-			const kept = runtime.queued.filter(item => item.from || this.leftOpen(runtime, item.homeKey) || (item.turn && runtime.record.kind !== SessionKind.Codex));
+			// Claude 는 멈춘 뒤에도 작업 중에 받은 메시지를 이어서 읽는다. 다른 일이라 따로 줄 세운 지시도 똑같이 남긴다. 떠난 일감의 답과 질문 때문에 줄 선 글은 멈춘 일과 상관없다.
+			const kept = runtime.queued.filter(item => item.from || item.afterAnswers || this.leftOpen(runtime, item.homeKey) || (item.turn && runtime.record.kind !== SessionKind.Codex));
 			runtime.queued.splice(0, runtime.queued.length, ...kept);
 			this.changed(true, true);
 		}
@@ -3058,6 +3233,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			if (to.record.kind === SessionKind.Codex) { await this.codexModels.ensure(); }
 			await this.loadEntries(to);
 			const prepared = await this.prepareAttachments(to, feedbackFiles);
+			// 먼저 답해 둔 카드가 있으면 그 답도 이 피드백과 함께 넘긴다.
+			const answers = joinedAnswers(this.answeredCards(to), true);
 			// 일반 지시 대기열을 열지 않고, 전달 직전에 현재 담당 세션과 검토 상태를 다시 확인한다.
 			this.journal.syncFromDisk();
 			const sessions = new Map(this.snapshot().sessions.map(session => [session.id, session]));
@@ -3070,7 +3247,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			}
 			const message = '[' + reviewIssueKey + '] 검토 피드백: ' + text.trim();
 			const agent = this.ensureProcess(to);
-			agent.send(this.turnText(to, message), prepared);
+			agent.send(this.turnText(to, answers ? `${answers}\n\n${message}` : message), prepared);
+			to.record.answered = undefined;
 			this.setState(to, 'busy');
 			this.touch(to, '검토 피드백 전달');
 			to.record.limitStop = undefined;
@@ -3360,7 +3538,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			const entries = await this.loadEntries(runtime);
 			for (const entry of entries) {
 				if (entry.type === 'question' && entry.answer === undefined && (runtime.pendingPermissions.has(entry.id) || runtime.pendingQuestions.has(entry.id))) {
-					result.push({ sessionId: runtime.record.id, sessionName: runtime.record.name, kind: runtime.record.kind, entry });
+					result.push({ sessionId: runtime.record.id, sessionName: runtime.record.name, kind: runtime.record.kind, entry, ...(runtime.pendingQuestions.has(entry.id) && { cards: runtime.pendingQuestions.size, answered: runtime.record.answered?.length || undefined }) });
 				}
 			}
 		}

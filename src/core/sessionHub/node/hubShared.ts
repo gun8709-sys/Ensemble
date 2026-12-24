@@ -44,6 +44,8 @@ export interface IStoredSession {
 	work?: ISessionWork;
 	/** 답을 기다리는 글 질문의 항목 ID. 다시 켜도 질문함에 남게 한다. */
 	openQuestions?: string[];
+	/** 답했지만 아직 넘기지 않은 글 질문의 항목 ID. 같은 세션의 질문에 모두 답하면 한 번에 넘긴다. */
+	answered?: string[];
 	/** 맡은 일감에 맞춰 이름이 바뀌기 전의 이름. */
 	baseName?: string;
 	/** 사용자가 직접 이름을 바꾸면 맡은 일감에 맞춰 바꾸지 않는다. */
@@ -60,6 +62,8 @@ export interface IStoredSession {
 	/** 도우미 결과를 부모에게 넘겼는지 표시한다. */
 	helperDone?: boolean;
 	helperResult?: string;
+	/** 줄 선 글이 남아 아직 넘기지 않은 도우미의 보고. 줄이 비면 마지막 글과 함께 결과로 넘긴다. */
+	helperReport?: string;
 	sendingHelperId?: string;
 	/** Codex 재개 시 바뀐 대화 지침만 한 번 전달한다. */
 	appliedContext?: IStoredConversation['appliedContext'];
@@ -166,10 +170,12 @@ export interface IQueuedMessage {
 	readonly homeKey?: string;
 	/** 이 일감의 검토가 끝나면 넘긴다. */
 	readonly heldKey?: string;
+	/** 질문의 답을 기다리느라 줄 선 글이거나 그 답. 하던 차례에 하는 말이 아니라, 그 차례를 중단해도 남긴다. */
+	afterAnswers?: boolean;
 	readonly attachments: readonly ISessionAttachment[];
 }
 
-export interface IDeliverOptions extends Pick<IQueuedMessage, 'noticeKey' | 'feedbackKey' | 'hurryKey' | 'keepTask' | 'entryId' | 'homeKey'> {
+export interface IDeliverOptions extends Pick<IQueuedMessage, 'noticeKey' | 'feedbackKey' | 'hurryKey' | 'keepTask' | 'entryId' | 'homeKey' | 'afterAnswers'> {
 	/** 도우미의 첫 지시면 맡긴 세션. */
 	readonly helperParent?: IRuntime;
 }
@@ -203,7 +209,7 @@ export interface IPendingPermission {
 }
 
 /** 질문 형식과 보고 규칙의 판. 그 글을 고치면 올린다. 이어 가는 Codex 대화에 새 규칙을 한 번 알리는 데 쓴다. */
-export const RULES_VERSION = 1;
+export const RULES_VERSION = 2;
 
 /** 자원이 나기를 기다리는 도우미 일. at: 줄 선 때. */
 export interface IQueuedHelperTask extends IHelperTask {
@@ -264,6 +270,8 @@ export interface IRuntime {
 	 * 그 차례는 사용자가 시킨 것이라 멈춘 표시(pausedByUser)를 푼다.
 	 */
 	askedMidTurn?: { this?: boolean; next?: boolean };
+	/** 줄 세웠다고 알린 때 기다리던 질문들. 같은 질문을 기다리는 동안 다시 알리지 않는다. */
+	noticedWait?: string;
 	/** 지금 차례는 완료 보고에 결과 화면을 더 달라고 한 것이다. */
 	evidenceTurn?: boolean;
 	/** 앙상블이 자동 압축(/compact)을 보낸 때. 압축 차례가 끝나면 지운다 (30분이 지나도 남아 있으면 다시 보낼 수 있다). */

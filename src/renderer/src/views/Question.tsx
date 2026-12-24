@@ -4,7 +4,7 @@
 import { motion } from 'motion/react';
 import { Check, CheckCircle2, ListChecks, MessageCircleQuestion, MessageSquareQuote, MessagesSquare, Send, ShieldAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { IQuestionEntry, IQuestionItem, IQuestionOption, IQuestionPick } from '@core/sessionHub';
+import type { IPendingQuestion, IQuestionEntry, IQuestionItem, IQuestionOption, IQuestionPick } from '@core/sessionHub';
 import { optionImages, pickText, questionItems } from '@core/sessionQuestion';
 import { Markdown } from '../components/Markdown';
 import { CONTEXT_PLACE, type IQuestionPictures, optionPlace, Pictures, useQuestionPictures } from '../components/QuestionPictures';
@@ -13,8 +13,9 @@ import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx } from '../lib/format';
 import { openChat } from '../lib/nav';
+import { carryDraft } from '../lib/openPicks';
 import { hasAnswer, type IDraftAnswer, type IDraftPick, questionDraftKey, readDraft } from '../lib/questionDraft';
-import { attempt, toast } from '../lib/store';
+import { attempt, toast, useStore } from '../lib/store';
 
 /** 카드를 넓게 보여야 하는 질문: 질문이 여럿이거나 그림·미리 보기를 견주어 고른다. */
 export function isWideQuestion(entry: IQuestionEntry): boolean {
@@ -93,8 +94,15 @@ function Answers({ entry, items }: { entry: IQuestionEntry; items: readonly IQue
 	);
 }
 
+/** 같은 세션의 질문 카드가 더 있으면, 모두 답해야 넘어간다고 알린다. 답하면 바로 넘어가는 카드(권한 요청·질문 도구)에는 cards 가 없다. */
+function waitNote(question: IPendingQuestion | undefined): string | undefined {
+	return !question?.cards ? undefined : question.cards > 1 ? `이 세션의 질문 카드 ${question.cards}장에 모두 답하면 이어서 진행합니다` : question.answered ? `먼저 답한 카드 ${question.answered}장과 함께 넘깁니다` : undefined;
+}
+
 /** compact: 관리창처럼 대화 밖에서 보일 때. 대화의 이 질문 자리로 가는 단추를 둔다. */
 export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessionId: string; sessionName?: string; entry: IQuestionEntry; compact?: boolean }) {
+	useState(() => carryDraft(sessionId, entry));
+	const note = waitNote(useStore(state => state.questions.find(question => question.entry.id === entry.id)));
 	const [draft, setDraft, clear] = useDraft(questionDraftKey(sessionId, entry.id));
 	const [sending, setSending] = useState(false);
 	const [showContext, setShowContext] = useState(false);
@@ -231,6 +239,7 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 				})}
 			</div>
 
+			{!answered && note && <div className="mt-2 text-[11.5px] text-muted">{note}</div>}
 			{answered ? <Answers entry={entry} items={items} /> : picking && (
 				<div className="mt-2.5 flex items-center justify-end gap-2 text-[12px]">
 					<span aria-live="polite" className={complete ? 'font-medium text-accent' : 'text-muted'}>

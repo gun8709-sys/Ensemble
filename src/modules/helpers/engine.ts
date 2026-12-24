@@ -419,7 +419,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		if (!parent || runtime.joiningHelper || this.hub.runtimes.get(record.id) !== runtime) {
 			return;
 		}
-		if (runtime.state === 'busy' || runtime.queued.length || runtime.pendingPermissions.size || runtime.pendingQuestions.size || this.hub.helpersWorking(record.id)) { return; }
+		if (runtime.state === 'busy' || runtime.queued.length || runtime.pendingPermissions.size || runtime.pendingQuestions.size || record.answered?.length || this.hub.helpersWorking(record.id)) { return; }
 		runtime.joiningHelper = true;
 		record.keepAwake = false;
 		record.helperResult = result;

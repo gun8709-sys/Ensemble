@@ -43,6 +43,9 @@ export class TaskPushModule extends HubModule implements TaskPushService {
 		if ((!toClaude || runtime.record.kind === SessionKind.Claude) && sent?.key === key && (runtime.state === 'busy' || Date.now() - sent.at < FINISH_REQUEST_REPEAT_MS)) {
 			throw new Error(`"${runtime.record.name}" 세션에 ${key} 완료 요청을 이미 보냈습니다. 그 세션이 끝내고 보고하기를 기다리세요.`);
 		}
+		if (runtime.pendingQuestions.size && runtime.state !== 'busy' && runtime.queued.some(item => item.text.startsWith(`[${key} 완료 요청]`))) {
+			throw new Error(`${key} 완료 요청이 이미 줄 서 있습니다. "${runtime.record.name}" 세션의 질문에 답하면 넘깁니다.`);
+		}
 		const title = task?.title ? ` 「${oneLine(task.title, 80)}」` : '';
 		const progress = task?.progress !== undefined ? ` 지금 ${task.progress}% 에서 멈춰 있습니다.` : '';
 		const text = [

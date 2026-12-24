@@ -61,6 +61,7 @@ export function agentQuestionInstructions(issueKey: string | undefined): string 
 		'',
 		'- 선택지는 필요한 수만큼 쓰고, 자유 답변만 필요하면 선택지 없이 질문 줄만 씁니다.',
 		'- 정할 것이 여럿이면(예: 상자와 나무) 선택지 하나로 섞지 말고, 같은 메시지에 `질문:` 줄과 그 선택지(1번부터)를 정할 것마다 따로 씁니다. 카드 하나에 함께 보이고, 사용자가 모두 고른 뒤 한 번에 답이 옵니다.',
+		'- 물은 뒤에는 모든 질문의 답을 받을 때까지 다른 세션의 글이나 새 지시도 전하지 않습니다. 답 없이 할 수 있는 일을 먼저 끝내고 물으세요.',
 		'- 여러 개를 골라도 되면 `질문(여러 개): <질문 내용>` 으로 씁니다.',
 		'- 사용자는 대화를 열지 않고 카드만 보고 정합니다. 배경과 선택지의 차이를 질문 바로 아랫줄이나 선택지에 짧게 적습니다.',
 		'- 화면 시안처럼 이미지를 보고 골라야 하면 선택지마다 그 줄 끝에 이미지를 붙입니다 (예: 1. 시안 A ![시안 A](<C:/작업 폴더/시안-a.png>)). 관리창과 휴대폰에 이미지와 고르기 버튼이 짝지어 보입니다. 본문이나 표에 따로 두지 마세요. 움직임을 보고 골라야 하면 같은 모양으로 영상(mp4·webm)을 붙입니다. 경로는 절대 경로로 쓰고 < > 로 감쌉니다.',
@@ -652,8 +653,20 @@ export function answerText(items: readonly IQuestionItem[], picks: readonly IQue
 	if (items.length === 1) {
 		return picks.length ? pickText(items[0], picks[0]) : '';
 	}
-	return ['[질문 답변]', ...items.flatMap(item => {
+	return ['[질문 답변]', ...answerLines(items, picks)].join('\n');
+}
+
+function answerLines(items: readonly IQuestionItem[], picks: readonly IQuestionPick[]): string[] {
+	return items.flatMap(item => {
 		const pick = picks.find(candidate => candidate.id === item.id);
 		return pick ? [`- ${item.title} → ${pickText(item, pick, ' / ')}`] : [];
-	})].join('\n');
+	});
+}
+
+/** 답한 카드 여러 장의 답을 한 글로 잇는다. 한 장이면 그 답 그대로이고, titled 면 한 장이어도 물은 것과 짝지어 쓴다. */
+export function joinedAnswers(cards: readonly IQuestionEntry[], titled = false): string {
+	if (cards.length === 1 && !titled) {
+		return cards[0].answer ?? '';
+	}
+	return cards.length ? ['[질문 답변]', ...cards.flatMap(card => card.picks?.length ? answerLines(questionItems(card), card.picks) : [`- ${card.title} → ${card.answer}`])].join('\n') : '';
 }

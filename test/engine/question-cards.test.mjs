@@ -335,6 +335,198 @@ describe('질문 카드에 답하기', () => {
 		await untilSettled(core, session.id);
 	});
 
+	const ask = async (session, agent, text) => {
+		await agent.reply(text);
+		await untilSettled(hub.core, session.id);
+		return cardOf(session);
+	};
+	/** 앞 카드를 연 채 뒤 카드가 하나 더 생긴 세션. 질문을 연 뒤에도 하던 차례가 있던 옛 상태를 만든다. */
+	const twoCards = async (name, kind = 'claude') => {
+		const session = await hub.core.createSession({ kind, name });
+		await hub.core.sendMessage(session.id, '정해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const first = await ask(session, agent, '질문: 씬 방식은?\n1. 유지\n2. 옮김');
+		hub.core.runtimes.get(session.id).state = 'busy';
+		const second = await ask(session, agent, '질문: 서밋할지?\n1. 지금\n2. 나중');
+		return { session, agent, first, second };
+	};
+
+	test('카드가 여럿이면 모두 답한 뒤 한 번에 넘기고, 그 전에는 일을 시작하지 않는다', async () => {
+		const { core } = hub;
+		const { session, agent, first, second } = await twoCards('카드 두 장');
+		await core.answerQuestion(session.id, first.id, '2');
+		assert.equal(agent.sent.length, 1, '남은 질문이 있으면 넘기지 않는다');
+		assert.equal(core.runtimes.get(session.id).state, 'awake');
+		const [left] = await core.getPendingQuestions();
+		assert.deepEqual([left.entry.id, left.answered], [second.id, 1]);
+		await core.answerQuestion(session.id, second.id, [{ id: '1', values: [], text: '씬 구조 변경 후' }]);
+		assert.deepEqual(agent.sent.slice(1).map(item => item.text), ['[질문 답변]\n- 씬 방식은? → 2. 옮김\n- 서밋할지? → 씬 구조 변경 후']);
+		await agent.reply('옮깁니다.');
+		await untilSettled(core, session.id);
+	});
+
+	test('답을 하나 해 둔 채 대화에 글을 쓰면 그 답과 글이 함께 간다', async () => {
+		const { core } = hub;
+		const { session, agent, first } = await twoCards('답하고 글 쓰기');
+		await core.answerQuestion(session.id, first.id, '1');
+		await core.sendMessage(session.id, '서밋은 내일', []);
+		assert.equal(agent.sent.at(-1).text, '[질문 답변]\n- 씬 방식은? → 1. 유지\n\n서밋은 내일');
+		assert.deepEqual(await core.getPendingQuestions(), []);
+		await agent.reply('내일 합니다.');
+		await untilSettled(core, session.id);
+	});
+
+	test('같은 질문을 다시 물으면 앞 카드는 닫는다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '다시 묻기' });
+		await core.sendMessage(session.id, '정해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const first = await ask(session, agent, '질문: 씬 방식은?\n1. 유지\n2. 옮김');
+		core.runtimes.get(session.id).state = 'busy';
+		const second = await ask(session, agent, '질문: 서밋할지?\n1. 지금\n2. 나중\n질문: 씬  방식은?\n1. 유지\n2. 옮김');
+		assert.deepEqual((await core.getPendingQuestions()).map(item => item.entry.id), [second.id]);
+		assert.match((await core.getHistory(session.id)).find(entry => entry.id === first.id).answer, /다시 물었습니다/);
+		await core.answerQuestion(session.id, second.id, [{ id: '1', values: ['1'] }, { id: '2', values: ['2'] }]);
+		await agent.reply('합니다.');
+		await untilSettled(core, session.id);
+	});
+
+	for (const kind of ['claude', 'codex']) {
+		test(`질문이 열려 있으면 다른 세션의 글은 답 뒤에 넘긴다 (${kind})`, async () => {
+			const { core } = hub;
+			const session = await core.createSession({ kind, name: '리뷰 기다림 ' + kind });
+			const peer = await core.createSession({ kind: 'claude', name: '보낸 세션 ' + kind });
+			await core.sendMessage(session.id, '정해 주세요', []);
+			const agent = hub.agentFor(session.id);
+			const card = await ask(session, agent, '질문: 어느 쪽?\n1. 왼쪽\n2. 오른쪽');
+			await core.sendBetweenSessions(peer.id, session.id, '리뷰 통과');
+			assert.equal(agent.sent.length, 1);
+			await core.answerQuestion(session.id, card.id, '1');
+			assert.equal(agent.sent.at(-1).text, '1. 왼쪽');
+			await agent.reply('왼쪽으로 했습니다.');
+			await until(() => /리뷰 통과/.test(agent.sent.at(-1).text), '줄 선 세션 글');
+			assert.equal(agent.sent.length, 3);
+			await agent.reply('확인했습니다.');
+			await untilSettled(core, session.id);
+		});
+	}
+
+	test('질문 도구의 카드는 바로 넘어가므로 기다릴 카드 수에 넣지 않는다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '섞인 카드' });
+		await core.sendMessage(session.id, '정해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const text = await ask(session, agent, '질문: 씬 방식은?\n1. 유지\n2. 옮김');
+		agent.emit({ type: 'turn-start' });
+		agent.requestPermission('ask-mix', 'AskUserQuestion', { questions: [{ question: '상자는?', options: [{ label: '둥근 것' }, { label: '네모난 것' }] }] });
+		await until(async () => (await core.getPendingQuestions()).length === 2, '카드 둘');
+		assert.deepEqual((await core.getPendingQuestions()).map(item => item.cards), [1, undefined]);
+		await core.answerQuestion(session.id, text.id, '1');
+		await core.answerQuestion(session.id, (await core.getPendingQuestions())[0].entry.id, '둥근 것');
+		await agent.reply('합니다.');
+		await untilSettled(core, session.id);
+	});
+
+	test('질문을 기다리는 동안 글이 여럿 와도 줄 세웠다고 한 번만 알린다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '알림 한 번' });
+		const peer = await core.createSession({ kind: 'claude', name: '여러 번 보낸 세션' });
+		await core.sendMessage(session.id, '정해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const card = await ask(session, agent, '질문: 어느 쪽?\n1. 왼쪽\n2. 오른쪽');
+		for (const text of ['소식 하나', '소식 둘', '소식 셋']) { await core.sendBetweenSessions(peer.id, session.id, text); }
+		assert.equal((await core.getHistory(session.id)).filter(entry => entry.type === 'notice' && /줄 세웠/.test(entry.text)).length, 1);
+		await core.answerQuestion(session.id, card.id, '1');
+		for (let turn = 0; turn < 4 && core.runtimes.get(session.id).state === 'busy'; turn++) { await agent.reply('확인'); await new Promise(done => setTimeout(done, 30)); }
+		assert.ok(agent.sent.some(item => /소식 셋/.test(item.text)));
+		await untilSettled(core, session.id);
+	});
+
+	test('다시 물은 카드는 선택지가 같은 질문만 앞 카드를 가리킨다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '이어받기' });
+		await core.sendMessage(session.id, '정해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const first = await ask(session, agent, '질문: 씬 방식은?\n1. 유지\n2. 옮김\n질문: 서밋할지?\n1. 지금\n2. 나중');
+		agent.emit({ type: 'turn-start' });
+		const second = await ask(session, agent, '질문: 서밋할지?\n1. 나중\n2. 지금\n질문: 씬 방식은?\n1. 유지\n2. 옮김');
+		assert.deepEqual(second.items.map(item => item.before), [undefined, [first.id, '1']]);
+		await core.answerQuestion(session.id, second.id, [{ id: '1', values: ['1'] }, { id: '2', values: ['2'] }]);
+		await agent.reply('합니다.');
+		await untilSettled(core, session.id);
+	});
+
+	for (const kind of ['claude', 'codex']) {
+		test(`답을 기다리며 줄 선 글은 답의 차례를 멈춰도 남는다 (${kind})`, async () => {
+			const { core } = hub;
+			const session = await core.createSession({ kind, name: '멈춰도 남음 ' + kind });
+			const peer = await core.createSession({ kind: 'claude', name: '보낸 세션 ' + kind });
+			await core.sendMessage(session.id, '정해 주세요', []);
+			const agent = hub.agentFor(session.id);
+			const card = await ask(session, agent, '질문: 어느 쪽?\n1. 왼쪽\n2. 오른쪽');
+			await core.sendBetweenSessions(peer.id, session.id, '리뷰 통과');
+			await core.broadcast([session.id], '문서도 고쳐 주세요');
+			await core.answerQuestion(session.id, card.id, '1');
+			await core.interrupt(session.id);
+			await until(() => /리뷰 통과/.test(agent.sent.at(-1).text), '줄 선 세션 글');
+			await agent.reply('확인했습니다.');
+			await until(() => /문서도/.test(agent.sent.at(-1).text), '줄 선 관리창 지시');
+			await agent.reply('고쳤습니다.');
+			await untilSettled(core, session.id);
+		});
+
+		test(`카드 답과 대화창 글이 한꺼번에 처리돼도 답은 한 번만 간다 (${kind})`, async () => {
+			const { core } = hub;
+			const session = await core.createSession({ kind, name: '한꺼번에 ' + kind });
+			await core.sendMessage(session.id, '정해 주세요', []);
+			const agent = hub.agentFor(session.id);
+			const card = await ask(session, agent, '질문: 어느 쪽?\n1. 왼쪽\n2. 오른쪽');
+			const runtime = core.runtimes.get(session.id);
+			runtime.taskQueue = runtime.taskQueue.then(() => new Promise(resolve => setTimeout(resolve, 20)));
+			const answered = core.answerQuestion(session.id, card.id, '왼쪽이요');
+			await new Promise(resolve => setTimeout(resolve, 2)); // 둘 다 일감 기록이 끝나기를 기다린다
+			await Promise.all([answered, core.sendMessage(session.id, '색은 파랑', [])]);
+			for (let i = 0; i < 3 && core.runtimes.get(session.id).state === 'busy'; i++) { await agent.reply('했습니다.'); await new Promise(resolve => setTimeout(resolve, 20)); }
+			assert.equal(agent.sent.map(item => item.text).join('\n').split('왼쪽이요').length - 1, 1);
+			await untilSettled(core, session.id);
+		});
+	}
+
+	test('대화창 글을 넘기지 못하면 함께 넘기려던 답은 다음 글과 함께 간다', async () => {
+		const { core } = hub;
+		const { session, agent, first } = await twoCards('넘기지 못한 답');
+		await core.answerQuestion(session.id, first.id, '1');
+		agent.stop();
+		const target = core.runtimes.get(session.id);
+		await until(() => !target.process, '프로세스가 끝남');
+		const live = core.liveProcesses;
+		core.liveProcesses = () => Infinity;
+		await assert.rejects(core.sendMessage(session.id, '서밋은 내일', []));
+		core.liveProcesses = live;
+		await core.sendMessage(session.id, '서밋은 내일', []);
+		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '[질문 답변]\n- 씬 방식은? → 1. 유지\n\n서밋은 내일');
+		await hub.agentFor(session.id).reply('내일 합니다.');
+		await untilSettled(core, session.id);
+	});
+
+	test('질문 도구로 물은 채 차례가 끊겨도 답할 수 있다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '끊긴 질문' });
+		await core.sendMessage(session.id, '정해 주세요', []);
+		const agent = hub.agentFor(session.id);
+		agent.requestPermission('ask-9', 'AskUserQuestion', { questions: [{ question: '상자는?', options: [{ label: '둥근 것' }, { label: '네모난 것' }] }] });
+		const card = await until(() => cardOf(session), '질문 카드');
+		await core.interrupt(session.id);
+		agent.emit({ type: 'turn-end', ok: false });
+		await untilSettled(core, session.id);
+		assert.deepEqual((await core.getPendingQuestions()).map(item => item.entry.id), [card.id]);
+		await core.answerQuestion(session.id, card.id, [{ id: '1', values: ['둥근 것'] }]);
+		assert.deepEqual(agent.permissionAnswers, []);
+		assert.match(agent.sent.at(-1).text, /둥근 것/);
+		await agent.reply('둥근 것으로 합니다.');
+		await untilSettled(core, session.id);
+	});
+
 	test('답을 기다리는 동안 압축해도 질문은 열려 있고, 그 뒤에 고른 답이 간다', async () => {
 		const { core } = hub;
 		const session = await core.createSession({ kind: 'claude', name: '압축 뒤 답' });

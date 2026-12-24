@@ -1,8 +1,9 @@
 // 세션에 보내는 글에, 열린 질문 카드에 고르다 만 답을 붙인다.
 // 대화 입력칸·그림 피드백·일감 피드백으로 보낸 글은 그 세션의 열린 질문의 답이 되어 카드를 닫는다. 고른 것이 말없이 사라지지 않게 함께 보낸다.
 
+import type { IQuestionEntry } from '@core/sessionHub';
 import { pickText, questionItems } from '@core/sessionQuestion';
-import { getDraft } from './drafts';
+import { getDraft, setDraft } from './drafts';
 import { hasAnswer, questionDraftKey, readDraft } from './questionDraft';
 import { getState } from './store';
 
@@ -12,10 +13,8 @@ export function withPicks(sessionId: string, text: string): string {
 	}
 	const lines = getState().questions.flatMap(question => {
 		const items = questionItems(question.entry);
-		// 권한 요청과 질문 도구로 물은 카드는 다른 글로 닫히지 않는다. 글로 물은 질문의 선택지 값은 번호이고, 도구의 값은 이름과 같다 (이름이 숫자일 수도 있다).
-		const options = items.flatMap(item => item.options);
-		if (question.sessionId !== sessionId || question.entry.answer !== undefined || question.entry.questionKind !== 'question'
-			|| options.some(option => !/^\d{1,2}$/.test(option.value)) || (options.length > 0 && options.every(option => option.value === option.label))) {
+		// 권한 요청과 질문 도구로 물은 카드는 다른 글로 닫히지 않는다 (cards 가 없다). 도구로 물은 채 끊긴 카드는 글 질문이 되어 닫힌다.
+		if (question.sessionId !== sessionId || question.entry.answer !== undefined || !question.cards) {
 			return [];
 		}
 		const { picks } = readDraft(getDraft(questionDraftKey(sessionId, question.entry.id)), items);
@@ -24,4 +23,17 @@ export function withPicks(sessionId: string, text: string): string {
 			: [];
 	});
 	return lines.length ? [text, ['[질문 답변 · 고르던 것까지]', ...lines].join('\n')].filter(Boolean).join('\n\n') : text;
+}
+
+/** 에이전트가 다시 물어 닫힌 앞 카드에서 고르다 만 답을 새 카드로 옮긴다. */
+export function carryDraft(sessionId: string, entry: IQuestionEntry): void {
+	const items = entry.answer === undefined ? questionItems(entry).filter(item => item.before) : [];
+	const drafts = items.map(item => readDraft(getDraft(questionDraftKey(sessionId, item.before![0])), [{ ...item, id: item.before![1] }]));
+	const picks = Object.fromEntries(items.map((item, index) => [item.id, drafts[index].picks[item.before![1]]]));
+	if (Object.values(picks).some(hasAnswer) && !getDraft(questionDraftKey(sessionId, entry.id))) {
+		setDraft(questionDraftKey(sessionId, entry.id), JSON.stringify({ many: drafts.some(draft => draft.many), picks }));
+	}
+	for (const item of items) {
+		setDraft(questionDraftKey(sessionId, item.before![0]), '');
+	}
 }

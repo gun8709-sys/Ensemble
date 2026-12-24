@@ -4159,6 +4159,10 @@ body:has(.command) .toast {
 	margin-bottom: 6px;
 }
 
+.question > .card-wait {
+	margin: 8px 0 0;
+}
+
 .card-fold > summary {
 	padding: 12px;
 }
@@ -6186,6 +6190,78 @@ body:has(.command) .toast {
 
 	.toast {
 		bottom: calc(24px + env(safe-area-inset-bottom));
+	}
+}
+
+/*
+ * 태블릿 관리 화면: 위의 확인할 것은 생기는 만큼 아래로 늘어나고, 아래의 일감과 보고는 남은 자리를 채우며 저마다 따로 넘긴다.
+ * 확인할 것이 길어도 두 칸은 카드가 하나 넘게 보일 높이를 지키고, 넘치는 만큼은 화면 전체를 넘겨 본다.
+ * 가로로 눕힌 휴대폰은 높이가 모자라 한 화면으로 넘긴다. 자판이 올라와도 배치가 바뀌지 않게 창이 아니라 기기 높이로 가른다.
+ */
+@media (min-width: 700px) and (min-device-height: 560px) {
+	.manage {
+		display: flex;
+		flex-direction: column;
+		padding-bottom: 0;
+	}
+
+	.check-section {
+		flex: none;
+		margin-bottom: 0;
+		padding-bottom: 14px;
+		border-bottom: 1px solid var(--border);
+	}
+
+	.manage-cols {
+		flex: 1 0 max(320px, min(100%, 460px));
+		min-height: 0;
+		grid-template-rows: minmax(0, 1fr);
+		align-items: stretch;
+		gap: 0;
+	}
+
+	.manage-cols > .section {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		margin-top: 0;
+		padding-top: 10px;
+	}
+
+	.reports-section {
+		padding-left: 14px;
+		border-left: 1px solid var(--border);
+	}
+
+	.board-section {
+		padding-right: 14px;
+	}
+
+	.manage-cols .section-head, .board-tools {
+		flex: none;
+	}
+
+	/* 두 칸의 제목 줄을 나란히 맞춘다. */
+	.reports-section .section-head {
+		min-height: 44px;
+	}
+
+	.reports-section .section-title, .reports-section .section-head .link-button {
+		margin: 0;
+	}
+
+	/* 고른 카드의 테두리가 칸 가장자리에서 잘리지 않게 조금 안으로 들인다. */
+	.manage-cols .pane {
+		flex: 1;
+		min-height: 0;
+		margin: 0 -4px;
+		padding: 3px 4px calc(16px + env(safe-area-inset-bottom));
+		overflow-y: auto;
+	}
+
+	/* 칸 높이에 맞춰 카드가 눌리지 않게 한다. */
+	.reports.pane > * {
+		flex: none;
 	}
 }
 

@@ -319,7 +319,7 @@ function mobileQuestion(sessionId: string, entry: IQuestionEntry): object {
 		};
 	}) : undefined;
 	const items = questionItems(entry).map(item => ({
-		id: item.id, title: withoutImageMarkdown(item.title), detail: clip(item.detail), multiple: item.multiple, images: pictures(item.images),
+		id: item.id, title: withoutImageMarkdown(item.title), detail: clip(item.detail), multiple: item.multiple, before: item.before, images: pictures(item.images),
 		options: item.options.map(option => {
 			const images = pictures(optionImages(option));
 			return { label: option.label, value: option.value, description: option.description, preview: clip(option.preview), imageUrl: images?.[0].imageUrl, images };
@@ -1401,6 +1401,8 @@ export class MobileConnectCore implements IMobileConnectService {
 				sessionId: question.sessionId,
 				sessionName: question.sessionName,
 				kind: question.kind,
+				cards: question.cards,
+				answered: question.answered,
 				entry: mobileQuestion(question.sessionId, question.entry),
 			})),
 			reports: reports.map(mobileReport),

@@ -84,6 +84,28 @@ describe('일감 완료까지 하기', () => {
 		assert.equal((await core.getTaskEvents(key)).filter(event => event.kind === 'answer').length, 2);
 	});
 
+	test('검토 중인 일감의 차례가 도는 중에 한 답도 거절하지 않고, 그 차례가 끝나면 넘긴다', async () => {
+		const { core } = hub;
+		const { session, agent, key } = await stalledTask('일하는 중 답', '질문 두 번', 'claude');
+		await core.sendMessage(session.id, '이어서', []);
+		await agent.reply('질문: 상태는?\n1. 최신\n2. 대기');
+		await untilSettled(core, session.id);
+		await core.setTaskStatus(key, 'review');
+		const card = (await core.getHistory(session.id)).find(item => item.type === 'question' && item.answer === undefined);
+		const runtime = core.runtimes.get(session.id);
+		runtime.state = 'busy';
+		const count = agent.sent.length;
+		await core.answerQuestion(session.id, card.id, '2');
+		assert.equal(agent.sent.length, count);
+		assert.deepEqual(runtime.record.answered, [card.id]);
+		await agent.reply('하던 일 끝');
+		await until(() => agent.sent.length === count + 1, '답 전달');
+		assert.equal(agent.sent.at(-1).text, '2. 대기');
+		assert.equal(runtime.record.answered, undefined);
+		await agent.reply('확인 완료');
+		await untilSettled(core, session.id);
+	});
+
 	test('검토 중에는 자동 배정과 수동 우회를 막고, 승인하면 대기한 지시를 새 일로 넘긴다', async () => {
 		const { core } = hub;
 		const { session, key } = await stalledTask('검토 게이트', '일감 상태 확인', 'codex');

@@ -137,6 +137,8 @@
 	/** 펼친 폴드·태블릿처럼 넓은 화면. 접거나 펴면 화면을 다시 그린다. */
 	const wideQuery = window.matchMedia('(min-width: 700px)');
 	const isWide = () => wideQuery.matches;
+	/** 관리 화면의 일감과 보고가 저마다 따로 넘어가는 화면 (app.css 의 태블릿 관리 화면과 같은 조건). */
+	const paneQuery = window.matchMedia('(min-width: 700px) and (min-device-height: 560px)');
 
 	const state = {
 		snapshot: null,
@@ -2103,6 +2105,25 @@
 		return { many: kept.many === true, picks };
 	}
 
+	/** 에이전트가 다시 물어 닫힌 앞 카드에서 고르다 만 답을 새 카드로 옮긴다. */
+	function carryAnswer(entry, items) {
+		const carried = items.filter(item => item.before && state.answers.has(item.before[0]));
+		if (entry.answer !== undefined || !carried.length) {
+			return;
+		}
+		if (!state.answers.has(entry.id)) {
+			const picks = {};
+			let many = false;
+			for (const item of carried) {
+				const old = answerDraft(item.before[0], [{ ...item, id: item.before[1] }]);
+				picks[item.id] = old.picks[item.before[1]];
+				many = many || old.many;
+			}
+			keepAnswer(entry.id, { many, picks });
+		}
+		carried.forEach(item => keepAnswer(item.before[0]));
+	}
+
 	function keepAnswer(entryId, draft) {
 		state.answers.delete(entryId);
 		if (draft && (draft.many || Object.values(draft.picks).some(pick => pick.values.length || pick.text))) {
@@ -2120,12 +2141,15 @@
 	 * 글로 물은 질문은 선택지의 값이 번호이고, 질문 도구는 값과 이름이 같다 (이름이 숫자일 수도 있다).
 	 */
 	function questionsClosedBy(sessionId, text) {
-		return text.startsWith('/') ? [] : ((state.snapshot && state.snapshot.questions) || []).filter(question => question.sessionId === sessionId).map(question => question.entry)
-			.filter(entry => {
+		return text.startsWith('/') ? [] : ((state.snapshot && state.snapshot.questions) || []).filter(question => question.sessionId === sessionId)
+			.filter(({ entry, cards }) => {
+				if (cards) { // 새 PC 는 글로 닫히는 카드를 알려 준다. 도구로 물은 채 끊겨 글 질문이 된 카드도 있다.
+					return entry.answer === undefined;
+				}
 				const options = questionItems(entry).flatMap(item => item.options);
 				return entry.questionKind === 'question' && entry.answer === undefined && options.every(option => /^\d{1,2}$/.test(option.value)) &&
 					(!options.length || options.some(option => option.value !== option.label));
-			});
+			}).map(question => question.entry);
 	}
 
 	/** 세션에 보내는 글 끝에 열린 질문에서 고르다 만 답을 붙인다. 그 글로 질문이 닫혀도 고른 것이 사라지지 않게 한다 (PC 와 같은 모양). */
@@ -2302,6 +2326,7 @@
 			node.appendChild(pictures(entry.images, '질문 앞의 그림'));
 		}
 
+		carryAnswer(entry, items);
 		const draft = answerDraft(entry.id, items);
 		/** 고른 뒤 한 번에 보내는 카드인지. */
 		const deferred = () => several || !!items[0].multiple || draft.many;
@@ -2348,6 +2373,9 @@
 			}
 			return node;
 		}
+
+		node.appendChild(el('div', 'card-kind card-wait'));
+		drawWaitNote(node);
 
 		const send = async payload => {
 			node.classList.add('sending');
@@ -4190,6 +4218,8 @@
 	const ROUTE_LABEL = { continue: '그 일을 하던 세션', idle: '남는 세션', new: '새 세션', chosen: '직접 고른 세션' };
 	const CLEANUP_CHOICES = [[0, '정리하지 않음'], [3600000, '1시간'], [10800000, '3시간'], [21600000, '6시간'], [43200000, '12시간'], [86400000, '하루'], [604800000, '일주일']];
 	const RECENT_REPORTS = 5;
+	/** 보고 칸이 따로 넘어가면 더 많이 보인다. 한 화면으로 넘기는 눕힌 휴대폰은 그대로 둔다. */
+	const RECENT_REPORTS_WIDE = 20;
 
 	function phaseOf(session) {
 		if (session.pendingQuestions > 0) {
@@ -4903,6 +4933,7 @@
 		search.addEventListener('input', () => {
 			boardView.query = search.value;
 			drawBoard();
+			cards.scrollTop = 0;
 		});
 		const sort = el('select', 'notify-select');
 		sort.setAttribute('aria-label', '일감 정렬');
@@ -4912,9 +4943,10 @@
 			boardView.sort = sort.value;
 			try { localStorage.setItem(BOARD_SORT_KEY, sort.value); } catch { /* 이번 실행에만 적용 */ }
 			drawBoard();
+			cards.scrollTop = 0;
 		});
 		tools.append(stats, search, sort);
-		const cards = el('div', 'board-list');
+		const cards = el('div', 'board-list pane');
 		boardSection.append(boardHead, tools, cards);
 
 		const reportSection = el('section', 'section reports-section');
@@ -4923,18 +4955,19 @@
 		const all = el('a', 'link-button', '모두 보기');
 		all.href = '#/reports';
 		reportHead.appendChild(all);
-		const reports = el('div', 'reports');
+		const reports = el('div', 'reports pane');
 		reportSection.append(reportHead, reports);
 
 		// 휴대폰에서는 확인할 것 → 일감 → 보고 순으로 한 줄로 쌓이고,
-		// 넓은 화면에서는 확인할 것 아래 왼쪽에 일감, 오른쪽에 보고가 나란히 놓인다 (CSS).
+		// 넓은 화면에서는 확인할 것 아래 왼쪽에 일감, 오른쪽에 보고가 나란히 놓인다.
+		// 태블릿처럼 높이도 넉넉하면 확인할 것은 내용만큼 늘어나고, 일감과 보고는 저마다 정한 높이 안에서 따로 넘긴다 (CSS 의 .pane).
 		const columns = el('div', 'manage-cols');
 		columns.append(boardSection, reportSection);
 		main.append(checkSection, columns);
 		root.appendChild(main);
 		const command = buildCommand();
 		root.appendChild(command.box);
-		manage = { main, checkSection, checkTitle, inbox, problems, boardTitle, pickAll, cleanup, tools, stats, cards, reports, command, questionNodes: new Map(), cardNodes: new Map(), steadyAt: 0 };
+		manage = { main, checkSection, checkTitle, inbox, problems, boardTitle, pickAll, cleanup, tools, stats, cards, reports, columns, command, questionNodes: new Map(), cardNodes: new Map(), steadyAt: 0 };
 		inbox.addEventListener('click', event => {
 			if (Date.now() < manage.steadyAt && event.target.closest('.option, .pick, .qsend')) { // 방금 카드가 움직였다 (holdPlace)
 				event.preventDefault();
@@ -4992,22 +5025,48 @@
 	/**
 	 * 관리 화면을 고쳐 그려도 보던 카드가 제자리에 있게 한다. 돌려준 함수를 그린 뒤에 부른다.
 	 * 질문은 누르는 즉시 답이 가므로, 되돌리지 못하고 카드가 움직였으면 잠깐 누름을 받지 않는다. 다른 질문에 답이 가지 않게 한다.
+	 * 칸이 따로 넘어가는 화면에서 맨 위를 보고 있었으면 맨 위에 둔다. 새로 온 질문과 방금 바뀐 일감·보고가 위로 숨지 않는다. 보던 질문이나 쓰던 검색 칸이 있으면 그것을 지킨다.
 	 */
 	function holdPlace() {
-		const { main, inbox, problems, cards } = manage;
-		const top = main.scrollTop;
-		const { top: from, bottom: to } = main.getBoundingClientRect();
-		const placed = [...inbox.children, ...problems.children, ...cards.children].map(node => ({ node, box: node.getBoundingClientRect() }))
-			.filter(({ box }) => box.height && box.bottom > from && box.top < to).map(({ node, box }) => ({ node, y: box.top }));
+		const { main, inbox, problems, cards, reports, columns, tools } = manage;
+		// 일감 칸이 따로 넘어가면 칸 안의 자리와 화면의 자리를 따로 지킨다.
+		const apart = getComputedStyle(cards).overflowY === 'auto';
+		const asked = new Set(inbox.children);
+		const spots = (box, nodes, rest) => {
+			const top = box.scrollTop;
+			const { top: from, bottom: to } = box.getBoundingClientRect();
+			const placed = nodes.map(node => ({ node, box: node.getBoundingClientRect() }))
+				.filter(({ box }) => box.height && box.bottom > from && box.top < to).map(({ node, box }) => ({ node, y: box.top - from }));
+			const moved = ({ node, y }) => node.getBoundingClientRect().top - box.getBoundingClientRect().top - y;
+			return () => {
+				box.scrollTop = top;
+				const kept = placed.filter(({ node }) => node.isConnected);
+				if (kept.length && (top || !rest(kept[0].node))) {
+					box.scrollTop += moved(kept[0]);
+				}
+				return { kept, moved };
+			};
+		};
+		// 보고는 다시 그릴 때마다 새로 만들므로 번호로 찾는다.
+		const reportsTop = reports.scrollTop;
+		const reportY = node => node.getBoundingClientRect().top - reports.getBoundingClientRect().top;
+		const read = apart && reportsTop > 0 && [...reports.children].find(node => node.dataset.reportId && reportY(node) + node.offsetHeight > 0);
+		const readY = read && reportY(read);
+		const keepPage = spots(main, [...inbox.children, ...problems.children, ...(apart ? [columns] : cards.children)], node => node === columns && !tools.contains(document.activeElement));
+		const keepCards = apart && spots(cards, [...cards.children], () => true);
 		return () => {
-			main.scrollTop = top;
-			const kept = placed.filter(({ node }) => node.isConnected);
-			if (!kept.length) {
-				return;
+			const { kept, moved } = keepPage();
+			if (keepCards) {
+				keepCards();
+				reports.scrollTop = reportsTop;
+				const same = read && [...reports.children].find(node => node.dataset.reportId === read.dataset.reportId);
+				if (same) {
+					reports.scrollTop += reportY(same) - readY;
+				}
 			}
-			const moved = ({ node, y }) => node.getBoundingClientRect().top - y;
-			main.scrollTop += moved(kept[0]);
-			if (kept.some(item => inbox.contains(item.node) && Math.abs(moved(item)) > 8)) {
+			// 일감·보고를 누르려던 자리에 새 질문이 들어온 때도 막는다.
+			const came = [...inbox.children].some(node => !asked.has(node));
+			if (kept.some(item => Math.abs(moved(item)) > 8 && (came || item.node === columns || inbox.contains(item.node)))) {
 				manage.steadyAt = Date.now() + 500;
 			}
 		};
@@ -5177,14 +5236,34 @@
 		}
 	}
 
+	/**
+	 * 같은 세션의 질문 카드가 더 있으면, 모두 답해야 넘어간다고 알린다 (PC 와 같은 글).
+	 * cards 는 PC 가 준다: 답하면 바로 넘어가는 카드(권한 요청·질문 도구)와 하나만 답해도 넘기는 옛 PC 에는 없다.
+	 * 카드를 다시 만들지 않고 글만 바꾼다. 펼친 앞말·그림·치던 칸이 그대로 있다.
+	 */
+	function drawWaitNote(node) {
+		const line = node.querySelector(':scope > .card-wait');
+		const { cards, answered } = ((state.snapshot && state.snapshot.questions) || []).find(question => question.entry.id === node.dataset.question) || {};
+		if (line) {
+			line.textContent = !cards ? '' : cards > 1 ? '이 세션의 질문 카드 ' + cards + '장에 모두 답하면 이어서 진행합니다' : answered ? '먼저 답한 카드 ' + answered + '장과 함께 넘깁니다' : '';
+			line.hidden = !line.textContent;
+		}
+	}
+
 	/** 질문 카드는 내용이 그대로면 답할 때까지 그대로 둔다. 바뀌어 다시 만들어도 고르다 만 답은 남는다 (answerDraft). */
 	function drawInbox() {
 		const questions = state.snapshot.questions || [];
 		const nodes = manage.questionNodes;
-		const seen = new Set();
+		const seen = new Set(questions.map(question => question.entry.id));
+		// 사라진 카드를 먼저 치운다. 나중에 치우면 남은 카드를 옮겨 꽂게 되어 치던 칸의 초점이 빠진다 (자판이 내려간다).
+		nodes.forEach(({ node }, id) => {
+			if (!seen.has(id)) {
+				node.remove();
+				nodes.delete(id);
+			}
+		});
 		let previous = null;
 		for (const question of questions) {
-			seen.add(question.entry.id);
 			const look = JSON.stringify([question.sessionName, question.entry]);
 			const old = nodes.get(question.entry.id);
 			let node = old && old.node;
@@ -5207,18 +5286,13 @@
 				});
 				nodes.set(question.entry.id, { node, look });
 			}
+			drawWaitNote(node);
 			const expected = previous ? previous.nextSibling : manage.inbox.firstChild;
 			if (node !== expected) {
 				manage.inbox.insertBefore(node, expected);
 			}
 			previous = node;
 		}
-		nodes.forEach(({ node }, id) => {
-			if (!seen.has(id)) {
-				node.remove();
-				nodes.delete(id);
-			}
-		});
 		return questions.length;
 	}
 
@@ -5258,6 +5332,7 @@
 			const chip = button('stat ' + (id === 'all' ? '' : id) + (boardView.filter === id ? ' on' : ''), '', () => {
 				boardView.filter = id;
 				drawBoard();
+				manage.cards.scrollTop = 0;
 			});
 			chip.setAttribute('aria-pressed', String(boardView.filter === id));
 			chip.append(el('span', 'stat-count', String(board.filter(card => inTaskBoardFilter(card, id)).length)), el('span', 'stat-label', label));
@@ -5772,7 +5847,7 @@
 
 	/** 완료·멈춤 보고와 요청해 받은 보고만. 질문은 위의 '확인할 것'에 있다. */
 	function drawRecentReports() {
-		const reports = (state.snapshot.reports || []).filter(isShownReport).slice(0, RECENT_REPORTS);
+		const reports = (state.snapshot.reports || []).filter(isShownReport).slice(0, paneQuery.matches ? RECENT_REPORTS_WIDE : RECENT_REPORTS);
 		const look = JSON.stringify([reports, reports.map(report => !!sessionOf(report.sessionId)), Math.floor(Date.now() / 60000)]);
 		if (manage.reports.dataset.look === look) {
 			return;
@@ -10769,7 +10844,7 @@
 
 	function readPosition(page) {
 		const top = page.scrollTop;
-		const position = { top, pageLeft: page.scrollLeft, left: page.querySelector('.tflow-wrap')?.scrollLeft || 0 };
+		const position = { top, pageLeft: page.scrollLeft, left: page.querySelector('.tflow-wrap')?.scrollLeft || 0, panes: Array.from(page.querySelectorAll('.pane'), pane => pane.scrollTop) };
 		if (top) {
 			const edge = page.getBoundingClientRect().top;
 			const card = Array.from(page.children).find(item => item.dataset.reportId && item.getBoundingClientRect().bottom > edge);
@@ -10790,6 +10865,7 @@
 		page.scrollLeft = position.pageLeft;
 		const wrap = page.querySelector('.tflow-wrap');
 		if (wrap) wrap.scrollLeft = position.left;
+		page.querySelectorAll('.pane').forEach((pane, index) => { pane.scrollTop = position.panes?.[index] || 0; });
 	}
 
 	/*
@@ -10963,6 +11039,7 @@
 		const hash = location.hash || '#/';
 		if (state.sessionId) {
 			updateChatHeader();
+			chatBox?.querySelectorAll('[data-question]').forEach(drawWaitNote);
 		} else if (hash === '#/' || hash === '#') {
 			updateManage();
 		} else if (hash === '#/reports') {

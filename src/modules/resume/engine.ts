@@ -17,7 +17,10 @@ export class ResumeModule extends HubModule {
 		for (const runtime of [...this.hub.runtimes.values()].filter(item => (!sessionIds || sessionIds.includes(item.record.id)) && this.hub.isStalled(item))) {
 			if (!this.stillStalled(runtime)) { continue; }
 			try {
-				if (runtime.record.limitStop || this.hub.failedOpenTask(runtime)) {
+				if (runtime.record.answered?.length && !runtime.pendingQuestions.size) {
+					runtime.record.limitStop = undefined; // 받아 둔 답이 있다. 그 답으로 이어서 한다.
+					await this.hub.deliverNextQueued(runtime);
+				} else if (runtime.record.limitStop || this.hub.failedOpenTask(runtime)) {
 					await this.continueStopped(runtime, 'manual');
 				} else {
 					await this.hub.deliverNextQueued(runtime); // 하던 일은 끝났고 줄 선 일만 남았다.
@@ -44,6 +47,11 @@ export class ResumeModule extends HubModule {
 	private async resumeAfterLimits(): Promise<void> {
 		const now = Date.now();
 		const due = [...this.hub.runtimes.values()].filter(runtime => runtime.record.limitStop && this.hub.isStalled(runtime) && now >= this.hub.limitResumeAt(runtime.record.limitStop));
+		// 한도에 걸려 두었던 답을 넘긴다. 답이 그 일을 이어 가므로 따로 이어서 하라고 하지 않는다.
+		for (const runtime of this.hub.runtimes.values()) {
+			const { answered, limitStop } = runtime.record;
+			if (answered?.length && limitStop && runtime.state !== 'busy' && now >= this.hub.limitResumeAt(limitStop)) { await this.hub.deliverNextQueued(runtime); }
+		}
 		const resumed: string[] = [];
 		for (const runtime of due) {
 			if (!this.stillStalled(runtime)) { continue; }

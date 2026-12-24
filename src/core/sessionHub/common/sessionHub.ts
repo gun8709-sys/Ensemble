@@ -285,6 +285,8 @@ export interface IQuestionItem {
 	readonly options: readonly IQuestionOption[];
 	/** 여러 개를 고를 수 있다. */
 	readonly multiple?: boolean;
+	/** 에이전트가 다시 물어 닫힌 앞 카드의 같은 질문: [카드 ID, 질문 번호]. 화면이 고르다 만 답을 옮긴다. */
+	readonly before?: readonly [string, string];
 	/** 선택지에 짝짓지 못한 이 질문의 그림. */
 	readonly images?: readonly IQuestionImage[];
 }
@@ -365,6 +367,8 @@ export interface IQuestionEntry extends IEntryBase {
 	/** 앞말에 있던 그림. */
 	readonly images?: readonly IQuestionImage[];
 	readonly allowFreeText: boolean;
+	/** 질문 도구로 물었다. 차례가 끊긴 뒤의 답은 물은 글과 함께 넘긴다. */
+	readonly byTool?: boolean;
 	/** 질문마다 고른 답. */
 	readonly picks?: readonly IQuestionPick[];
 	readonly answer?: string;
@@ -660,6 +664,10 @@ export interface IPendingQuestion {
 	readonly sessionName: string;
 	readonly kind: SessionKind;
 	readonly entry: IQuestionEntry;
+	/** 이 세션에 열린 글 질문 카드 수 (이 카드 포함). 모두 답해야 넘어간다. 답하면 바로 넘어가는 권한 요청과 질문 도구의 카드에는 없다. */
+	readonly cards?: number;
+	/** 이 세션에서 먼저 답해 둔 다른 카드 수. 남은 카드까지 답하면 함께 넘어간다. */
+	readonly answered?: number;
 }
 
 export interface IBroadcastResult {
