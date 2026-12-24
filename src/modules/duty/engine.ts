@@ -80,12 +80,13 @@ export class DutyModule extends HubModule implements DutyService {
 
 	/**
 	 * 이 일감에서 함께 일하는 세션(같은 일감의 세션과 도우미)이 모두 쉬기 시작한 때. 아직 일하거나 답을 기다리는 세션이 있으면 undefined.
+	 * 이 일감이 요청한 리뷰를 아직 보고 있어도 쉬는 것이 아니다.
 	 * 함께 일한 세션이 방금 보고했으면 아직 쉬는 게 아니므로 가장 최근 활동으로 잰다.
 	 */
 	private teamIdleSince(runtime: IRuntime): number | undefined {
 		const { id, issueKey } = runtime.record;
 		const members = [...this.hub.runtimes.values()].filter(other => other === runtime || other.record.issueKey === issueKey || other.record.helperOf === id);
-		return members.some(member => member.state === 'busy' || member.pendingQuestions.size > 0 || member.pendingPermissions.size > 0 || member.queued.length > 0)
+		return (issueKey && this.hub.reviewPending(issueKey)) || members.some(member => member.state === 'busy' || member.pendingQuestions.size > 0 || member.pendingPermissions.size > 0 || member.queued.length > 0)
 			? undefined : Math.max(...members.map(member => member.record.lastActivityAt ?? Date.now()));
 	}
 

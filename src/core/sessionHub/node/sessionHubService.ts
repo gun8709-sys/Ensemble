@@ -15,6 +15,7 @@ import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, IReportFile, looksSecret, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
 import { agentQuestionInstructions, answerText, askedQuestions, joinedAnswers, looksLikeQuestion, parseAgentQuestion, pickText, questionItems, questionTitle, readPicks } from '../common/sessionQuestion.js';
 import { asksReview, blockedBy, DUTY_RULES, freshStartText, isResultFile, MAX_BORROWED_FILES, problemFirst, reportRules } from '../common/taskDuty.js';
+import { givesVerdict, IReviewRequest, openReview } from '../common/taskReview.js';
 import { instructionSummary, isProgressDots, isWorkStatusTool, ISessionWork, IWorkStep, parseTodoWrite, parseWorkStatus } from '../common/sessionWork.js';
 import { addressedTaskKey, findDeliveries, isConversationCommand, isLocalTaskKey, measureTaskWork, taskWorkSession, mentionedTaskKeys, newlyDoneSteps, nextLocalTaskKey, stepProgress, toolCommandText } from '../common/taskFlow.js';
 import { AgentEvent, CONCISE_STYLE, IAgentProcess, resolveCommand } from './sessionHubAgentProcess.js';
@@ -90,7 +91,11 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 
 	private readonly taskAwake = new WeakSet<IRuntime>();
 	private readonly taskWakeScheduler = this.teardown.hold(new DelayedTask(() => this.refreshTaskWake(), 0));
-	private readonly snapshotScheduler = this.teardown.hold(new DelayedTask(() => this.snapshotSignal.send(this.snapshot()), 40));
+	private readonly snapshotScheduler = this.teardown.hold(new DelayedTask(() => { this.followTeams(); this.snapshotSignal.send(this.snapshot()); }, 40));
+	/** 검토로 기록했지만 아직 누가 일하고 있어 진행으로 보이는 일감들 (followTeams). */
+	private shownDoing = '';
+	/** 다시 켠 뒤 멈춘 차례를 모두 이어 놓았다. 그 전에는 일하던 세션도 쉬는 것으로 보인다. */
+	private turnsResumed = false;
 	private readonly saveScheduler = this.teardown.hold(new DelayedTask(() => this.saveNow(), 300));
 	private readonly reportsScheduler = this.teardown.hold(new DelayedTask(() => this.saveReportsNow(), 300));
 
@@ -281,7 +286,14 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 					this.wakeQuietly(runtime);
 				}
 			}
-			this.resumeInterruptedTurns().then(async () => {
+			this.resumeInterruptedTurns().finally(() => { this.turnsResumed = true; this.changed(false); this.taskWakeScheduler.start(); }).then(async () => {
+				// 이어서 하지 못한 도우미(거듭 꺼짐, 첫 지시를 받기 전에 꺼짐)는 끝내지 못한 결과로 넘긴다. 맡긴 세션과 그 일감이 끝없이 기다리지 않게 한다.
+				for (const runtime of this.runtimes.values()) {
+					const { record } = runtime;
+					if (record.helperOf && !record.helperDone && !record.limitStop && runtime.state !== 'busy' && !runtime.queued.length && !runtime.pendingPermissions.size && !this.awaitsAnswers(runtime) && !this.helpersWorking(record.id)) {
+						record.helperResult ??= '끝내지 못했습니다: 앙상블이 꺼지며 멈춘 뒤 이어서 하지 못했습니다.';
+					}
+				}
 				this.modules.each(module => module.settled());
 				// 답을 모두 받고 넘기기 전에 꺼졌다.
 				for (const runtime of this.runtimes.values()) {
@@ -566,14 +578,151 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			askedByUser: record.askedByUser,
 			limitResumeAt: record.limitStop && this.use('resume') ? this.limitResumeAt(record.limitStop) : undefined,
 			reviewer: record.reviewer ? { role: record.reviewer.role, scope: record.reviewer.scope, since: record.reviewer.since } : undefined,
-			workingFor: this.workingFor(record), cleanup: this.cleaning(record) || undefined,
-			queuedHelpers: record.helperQueue?.length ? record.helperQueue.map(task => task.title) : undefined,
+			workingFor: this.workingFor(record), reviews: record.reviewer ? [...new Set(this.activeReviews(runtime).map(item => item.issueKey))] : undefined, cleanup: this.cleaning(record) || undefined,
+			queuedHelpers: record.helperQueue?.length ? record.helperQueue.map(task => ({ title: task.title, issueKey: task.forTask ?? task.issueKey })) : undefined,
 		};
 	}
 
 	/** 일감을 맡지 않는 리뷰어와 그 도우미가 지금 돕고 있는 일감. */
 	workingFor(record: IStoredSession): string | undefined {
+		if (record.reviewer) { return record.reviews?.findLast(item => !item.closed)?.issueKey; }
 		return record.issueKey ? undefined : record.forTask ?? record.instructedBy?.issueKey;
+	}
+
+	// ---- 리뷰 요청 (규칙: common/taskReview.ts) ----
+
+	/** 이 리뷰어의 도우미 가운데 아직 일하는 것이 있다. match: 그 도우미가 맡은 요청·일감. 한도로 멈춘 도우미는 세지 않는다. */
+	private reviewHelping(reviewerId: string, match: (item: { readonly forTask?: string; readonly reviewId?: number }) => boolean): boolean {
+		return !!this.runtimes.get(reviewerId)?.record.helperQueue?.some(match)
+			|| [...this.runtimes.values()].some(({ record, state }) => record.helperOf === reviewerId && !record.helperDone && match(record) && (!record.limitStop || state === 'busy'));
+	}
+
+	/** 리뷰어가 지금 보고 있는 요청. 리뷰어가 쉬면 도우미가 아직 보고 있는 것만이다. 한도로 멈춘 리뷰어는 보고 있지 않다. */
+	private activeReviews(runtime: IRuntime): IReviewRequest[] {
+		const { record } = runtime;
+		if (!record.reviewer || record.hidden) { return []; }
+		const working = runtime.state === 'busy' || (!record.limitStop && !record.turnFailed && (runtime.queued.length > 0 || runtime.pendingQuestions.size > 0 || runtime.pendingPermissions.size > 0));
+		return (record.reviews ?? []).filter(item => !item.closed && (working || this.reviewHelping(record.id, helper => helper.reviewId === item.id)));
+	}
+
+	/** 이 일감이 요청한 리뷰를 리뷰어나 그 도우미가 아직 보고 있다. */
+	reviewPending(issueKey: string): boolean {
+		return [...this.runtimes.values()].some(runtime => !!runtime.record.reviewer
+			&& (this.activeReviews(runtime).some(item => item.issueKey === issueKey) || this.reviewHelping(runtime.record.id, helper => helper.forTask === issueKey)));
+	}
+
+	/** 이 일감에서 아직 누가 일한다: 요청한 리뷰를 보는 중이거나, 일감을 든 세션이 일하는 중. except: 이 세션은 빼고 본다. */
+	teamWorking(issueKey: string, except?: IRuntime): boolean {
+		return this.reviewPending(issueKey) || [...this.runtimes.values()].some(runtime => runtime !== except && runtime.record.issueKey === issueKey
+			&& runtime.state === 'busy' && !runtime.compacting && !runtime.record.hidden && !runtime.record.helperDone);
+	}
+
+	/**
+	 * 화면과 엔진이 함께 쓰는 일감 상태. 에이전트가 검토로 기록했어도 아직 누가 일하면 진행이고, 남은 일이 끝나면 검토가 된다.
+	 * 사용자가 직접 검토로 옮긴 일감은 그대로 검토다. except: 이 세션이 하는 일은 빼고 본다.
+	 */
+	taskStatus(key: string, except?: IRuntime): TaskStatus | undefined {
+		const status = this.journal.statusOf(key);
+		return status === 'review' && this.teamWorking(key, except) && !this.journal.reviewedByUser(key) ? 'doing' : status;
+	}
+
+	/** 검토로 기록했지만 진행으로 보이는 일감에 새 말(지시·판정)이 왔다. 기록도 진행으로 되돌려, 그 말대로 한 뒤에 다시 검토로 간다. */
+	private async reopen(key: string, to?: IRuntime): Promise<void> {
+		for (const runtime of this.runtimes.values()) {
+			if (runtime === to || (runtime.record.issueKey === key && !this.isHelper(runtime))) { runtime.record.handedOver = key; }
+		}
+		await this.journal.append({ issueKey: key, kind: 'status', summary: '아직 하는 일이 있어 진행으로 되돌림', status: 'doing', actor: 'system' });
+	}
+
+	/** 세션 사이의 글로 리뷰 요청을 열고 닫는다. key: 받는 세션이 이 답을 받을 일감. */
+	private noteReview(to: IRuntime, from: { readonly id: string; readonly name: string }, text: string, key: string | undefined): void {
+		const sender = this.runtimes.get(from.id);
+		if (!sender) { return; }
+		if (to.record.reviewer) {
+			if (sender.record.issueKey) { to.record.reviews = openReview(to.record.reviews ?? [], sender.record.issueKey, from, text); }
+			return;
+		}
+		const reviewer = sender.record.reviewer ? sender : sender.record.helperOf ? this.runtimes.get(sender.record.helperOf) : undefined;
+		if (!key || !reviewer?.record.reviewer || !givesVerdict(text)) { return; }
+		const open = (reviewer.record.reviews ?? []).filter(item => !item.closed && item.issueKey === key);
+		// 여럿이 나눠 본 리뷰는 리뷰어가 모아서 판정한다. 혼자 맡은 도우미의 판정은 그것이 끝이다. «1/2» 처럼 제 몫만 판정했으면 나머지는 리뷰어가 본다.
+		const done = sender === reviewer ? open.find(item => !this.reviewHelping(reviewer.record.id, helper => helper.reviewId === item.id))
+			: /\d\s*\/\s*\d/.test(text.trimStart().split('\n', 1)[0]!) ? undefined : open.find(item => item.id === sender.record.reviewId && item.helpers === 1);
+		if (done) {
+			reviewer.record.reviews = reviewer.record.reviews!.map(item => item === done ? { ...item, closed: true } : item);
+			this.changed();
+		}
+	}
+
+	/** 리뷰어가 차례를 마치고 쉰다. 도우미가 보고 있지 않은 요청은 끝난 것이다. 하던 차례에 온 요청은 다음 차례에 읽을 수 있어 한 번 넘긴다. */
+	private settleReviews(runtime: IRuntime, turnAt: number): void {
+		const { record } = runtime;
+		if (!record.reviews?.some(item => !item.closed) || runtime.queued.length || runtime.pendingQuestions.size || runtime.pendingPermissions.size) { return; }
+		record.reviews = record.reviews.map(item => item.closed || this.reviewHelping(record.id, helper => helper.reviewId === item.id) ? item
+			: item.id > turnAt && !item.carried ? { ...item, carried: true } : { ...item, closed: true });
+		this.changed();
+	}
+
+	/**
+	 * 세션들의 상태가 바뀌었다. 리뷰나 함께 하던 세션이 끝나기를 기다리던 일감을 검토로 옮기고,
+	 * 검토로 기록했지만 아직 누가 일하는 일감이 달라졌으면 일감 목록을 다시 알린다 (getTasks).
+	 */
+	private followTeams(): void {
+		if (!this.turnsResumed) { return; }
+		const keys = new Set<string>();
+		for (const runtime of this.runtimes.values()) {
+			const { record } = runtime;
+			const key = record.issueKey;
+			if (key && this.waitIsOver(runtime)) {
+				record.finishWaits = undefined;
+				this.finishWaited(runtime, key).catch(error => this.options.log(`기다리던 일감 끝내기 실패: ${error}`));
+			}
+			for (const item of [key, record.forTask, ...(record.reviews ?? []).filter(review => !review.closed).map(review => review.issueKey)]) {
+				if (item) { keys.add(item); }
+			}
+		}
+		const shown = [...keys].filter(key => this.journal.statusOf(key) === 'review' && this.taskStatus(key) === 'doing').sort().join();
+		if (shown !== this.shownDoing) {
+			this.shownDoing = shown;
+			this.taskWakeScheduler.start(); // 이제 검토로 보이는 일감의 완료 보고를 알린다 (publishFinished)
+			this.tasksSignal.send();
+		}
+	}
+
+	/** 담당은 다 끝내고 쉬며 다른 세션만 기다리던 일감에서, 이제 기다릴 것이 없다. */
+	private waitIsOver(runtime: IRuntime): boolean {
+		const { record } = runtime;
+		return record.finishWaits === record.issueKey && runtime.state !== 'busy' && !runtime.endingTurn && !runtime.queued.length && !this.awaitsAnswers(runtime) && !runtime.pendingPermissions.size
+			&& !record.turnFailed && !record.limitStop && this.taskDone(runtime) && !this.teamLeft(runtime);
+	}
+
+	/** 기다리던 일감을 검토로 옮긴다. 기록만 한 마지막 글이 완료 보고가 되므로, 결과 화면이 없으면 찾아 붙이거나 한 번 더 달라고 한다. */
+	private async finishWaited(runtime: IRuntime, key: string): Promise<void> {
+		const { record } = runtime;
+		const evidence = this.use('evidence');
+		const index = this.reports.findIndex(report => report.id === record.work?.reportId && report.kind === 'done');
+		const report = this.reports[index];
+		if (evidence && report && isLocalTaskKey(key)) {
+			const files = await this.withResultFiles(runtime, report.files ?? []);
+			record.finishWaits = key;
+			if (!this.waitIsOver(runtime)) { return; } // 찾는 사이 새 차례나 다른 세션의 일이 시작됐다. 그것이 끝나면 다시 본다.
+			record.finishWaits = undefined;
+			if (evidence.lacksEvidence(runtime, report.body ?? report.text, files)) { await evidence.askEvidence(runtime); return; }
+			this.reports = this.reports.map(item => item.id === report.id ? { ...item, files: files.length ? files : undefined } : item);
+		}
+		this.closeTask(runtime);
+	}
+
+	/**
+	 * 이 담당이 끝냈어도 일감에 남은 일이 있다: 리뷰나 다른 세션이 일하는 중이거나, 함께 든 세션이 사용자의 답을 기다리거나,
+	 * 나중에 지시받은 담당에게 남은 단계·기다리는 답이 있다 (먼저 지시받은 담당이 두고 간 단계는 보지 않는다).
+	 */
+	private teamLeft(runtime: IRuntime): boolean {
+		const key = runtime.record.issueKey;
+		const at = (other: IRuntime) => other.record.work?.instructionAt ?? 0;
+		return !!key && (!this.turnsResumed || this.teamWorking(key, runtime) || [...this.runtimes.values()].some(other => other !== runtime && other.record.issueKey === key && !this.isHelper(other) && !other.record.reviewer && !other.record.hidden
+			&& (this.awaitsAnswers(other) || other.pendingPermissions.size > 0
+				|| (at(other) > at(runtime) && ((stepProgress(this.openSteps(other)) ?? 100) < 100 || other.queued.length > 0 || !!other.record.limitStop || this.awaitsHelpers(other) || this.awaitsPeer(other))))));
 	}
 
 	/** 한도로 멈춘 세션을 이어서 할 때. */
@@ -781,6 +930,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		const { nudge } = runtime.record;
 		runtime.record.work = { instruction, instructionAt: Date.now() };
 		runtime.record.instructedBy = undefined;
+		runtime.record.finishWaits = undefined;
 		runtime.record.evidenceAsked = undefined;
 		runtime.record.nudge = peer && nudge ? { ...nudge, count: 0, waiting: undefined, told: undefined } : undefined;
 		this.changed();
@@ -957,6 +1107,9 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		void this.recordTask(runtime, oneLine(text, 60), issueKey => [
 			{ ...this.taskEventBase(runtime, issueKey), kind: 'report', summary: oneLine(text), progress, actor: 'agent', durationMs, evidence: reportId },
 		], false);
+		const key = runtime.record.issueKey;
+		// 담당의 일은 끝났지만 리뷰 등이 남았다. 그것이 끝나면 검토로 옮긴다 (followTeams).
+		runtime.record.finishWaits = !finishing && key && this.taskDone(runtime) && this.teamLeft(runtime) ? key : undefined;
 		if (finishing) {
 			this.closeTask(runtime);
 		}
@@ -983,20 +1136,33 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		return !!record.awaitingPeerAt && record.awaitingPeerAt >= (record.work?.instructionAt ?? 0);
 	}
 
-	/** 이 차례의 보고로 일감이 끝난다: 알린 단계를 모두 끝냈거나 피드백을 고쳤고, 기다리는 도우미가 없다. */
+	/** 이 차례의 보고로 일감이 끝난다: 담당이 할 일을 다 했고, 요청한 리뷰와 함께 하던 세션의 일도 끝났다. */
 	private finishesTask(runtime: IRuntime): boolean {
+		return this.taskDone(runtime) && !this.teamLeft(runtime);
+	}
+
+	/** 하는 중에 온 도우미·리뷰어의 답이 줄 서 있다 (Codex). 다음 차례에 그 답까지 보고 끝낸다. 먼저 검토로 가면 답이 줄에 갇힌다. */
+	private answerQueued({ queued, record }: IRuntime): boolean {
+		return queued.some(item => item.keepTask && !item.noticeKey && !!item.homeKey && item.homeKey === record.issueKey);
+	}
+
+	/** 담당이 할 일은 다 했다: 알린 단계를 모두 끝냈거나 피드백을 고쳤고, 기다리는 도우미나 아직 읽지 않은 답이 없다. */
+	private taskDone(runtime: IRuntime): boolean {
 		const record = runtime.record;
 		const progress = stepProgress(this.openSteps(runtime));
 		const fixing = !!record.issueKey && this.journal.fixingFeedback(record.issueKey);
-		return !(fixing && runtime.queued.some(item => item.feedbackKey === record.issueKey))
-			&& (progress === 100 || (fixing && progress === undefined)) && !record.helperOf && !this.awaitsHelpers(runtime)
+		const handed = !!record.issueKey && record.handedOver === record.issueKey;
+		return !(fixing && runtime.queued.some(item => item.feedbackKey === record.issueKey)) && !(handed && runtime.queued.length)
+			&& (progress === 100 || ((fixing || handed) && progress === undefined)) && !record.helperOf && !this.awaitsHelpers(runtime) && !this.answerQueued(runtime)
 			&& !(record.awaitingReview && this.awaitsPeer(runtime));
 	}
 
 	/** 담당 세션이 보고를 마친 일감을 검토로 옮긴다. 앞서 남긴 사건 뒤에 세어 이 차례의 시간까지 넣는다. */
 	closeTask(runtime: IRuntime): void {
 		const key = runtime.record.issueKey;
+		if (this.teamLeft(runtime)) { runtime.record.finishWaits = key; return; }
 		const fixing = !!key && this.journal.fixingFeedback(key);
+		if (runtime.record.handedOver === key) { runtime.record.handedOver = undefined; }
 		void this.recordTask(runtime, '', async issueKey => (fixing || isLocalTaskKey(issueKey)) && this.journal.statusOf(issueKey) === 'doing'
 			? [{ ...this.taskEventBase(runtime, issueKey), kind: 'status', summary: fixing ? '피드백 수정 결과를 보고함' : '알린 단계를 모두 끝내고 보고함', status: 'review', progress: 100, actor: 'system', ...await this.taskTotals(issueKey) }]
 			: [], false);
@@ -1011,7 +1177,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		if (this.isHelper(runtime) || record.reviewer) {
 			return !record.askedByUser;
 		}
-		if (this.finishesTask(runtime) || (record.issueKey && this.journal.statusOf(record.issueKey) === 'review')) {
+		const handed = !!record.issueKey && this.journal.statusOf(record.issueKey) === 'review';
+		if (this.finishesTask(runtime) || (handed && this.taskStatus(record.issueKey!, runtime) === 'review')) {
 			return false;
 		}
 		// 사용자의 말에 단계를 알리지 않고 답한 차례는 시킨 일의 중간 글이 아니라 물은 것의 답이다. 도우미가 일하는 중이어도 알린다.
@@ -1021,7 +1188,9 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		// 이 책임을 모르던 버전에서 받은 지시는 이어 하라고 부르지 않으므로 (dutySince) 단계가 남았어도 알린다.
 		const left = (stepProgress(this.openSteps(runtime)) ?? 100) < 100 && (record.work?.instructionAt ?? 0) >= (this.use('duty')?.dutySince ?? Infinity);
 		// 다른 세션의 답을 기다리는 글은 나중에 완료 보고로 알릴 길이 있을 때만 남겨 둔다. 일감이 없거나 앙상블이 검토로 옮기지 않는 일감(Jira)이면 지금 알린다.
-		return this.awaitsHelpers(runtime) || (this.awaitsPeer(runtime) && !!record.issueKey && isLocalTaskKey(record.issueKey)) || left;
+		const local = !!record.issueKey && isLocalTaskKey(record.issueKey);
+		// 검토로 넘겼지만 리뷰 등이 남아 진행으로 보인다. 검토로 보일 때 완료 보고로 알린다 (publishFinished).
+		return handed || this.awaitsHelpers(runtime) || (local && this.answerQueued(runtime)) || (this.awaitsPeer(runtime) && local) || (local && this.taskDone(runtime) && this.teamLeft(runtime)) || left;
 	}
 
 	/** 이 일감을 가장 나중에 지시받은 담당인가. 인계했거나 여럿이 함께 들고 있으면 앞 담당은 부르지 않고, 그 마지막 글도 완료 보고로 알리지 않는다. */
@@ -1033,10 +1202,15 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 
 	/** 일감이 검토로 넘어갔다. 담당이 알리지 않고 둔 마지막 글이 있으면 그것이 완료 보고다. */
 	private publishFinished(): void {
+		if (!this.turnsResumed) { return; }
 		for (const runtime of this.runtimes.values()) {
 			const { id, issueKey, reviewer } = runtime.record;
 			// 하는 중이면 그 차례를 마치는 글이 완료 보고가 된다.
 			if (!issueKey || reviewer || runtime.state === 'busy' || this.isHelper(runtime) || this.journal.statusOf(issueKey) !== 'review' || !this.isCurrentOwner(runtime)) { continue; }
+			if (this.taskStatus(issueKey) !== 'review') { // 아직 진행으로 보인다. 스냅숏 사이에 끝나도 followTeams 가 달라진 것을 알게 적어 둔다.
+				if (!this.shownDoing.split(',').includes(issueKey)) { this.shownDoing += `,${issueKey}`; }
+				continue;
+			}
 			const index = this.reports.findLastIndex(report => report.sessionId === id && report.issueKey === issueKey && report.kind === 'done' && !report.byHelper);
 			const last = this.reports[index];
 			if (!last?.quiet) { continue; }
@@ -2322,6 +2496,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	private async finishTurn(runtime: IRuntime, ok: boolean, durationMs: number, error: string | undefined, drain: boolean): Promise<void> {
 		const record = runtime.record;
 		record.lastActivityAt = Date.now();
+		const turnAt = runtime.turnStartedAt ?? record.lastActivityAt;
 		runtime.turnInput = undefined; // 다음 차례가 이 차례의 지시로 다시 시작되지 않게 한다.
 		runtime.askedMidTurn = runtime.askedMidTurn?.this ? { next: true } : undefined;
 		const interrupted = runtime.interrupted;
@@ -2362,6 +2537,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		runtime.evidenceTurn = undefined;
 		// 앙상블이 보낸 압축 차례: 보고·카드의 마지막 보고·일감·도우미 결과로 남기지 않고 알림만 남긴다
 		const compactTurn = !!runtime.compacting;
+		if (!compactTurn) { record.finishWaits = undefined; } // 이 차례의 보고로 다시 정한다 (noteReport)
 		if (compactTurn) {
 			runtime.compacting = false;
 			runtime.compactSentAt = undefined;
@@ -2457,6 +2633,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		record.sendingHelperId = undefined;
 		const alive = !!runtime.process?.alive && record.kind !== SessionKind.Codex;
 		this.setState(runtime, alive ? 'awake' : 'idle', ok || interrupted ? undefined : error);
+		if (record.reviewer && !compactTurn && !record.limitStop) { this.settleReviews(runtime, turnAt); }
 		this.changed();
 		if (unconfirmed) { return; } // 시작을 확인하지 못했으면 다음 재시도 때 원문을 전한다.
 		const helpers = this.use('helpers');
@@ -2503,7 +2680,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			void this.notice(runtime, 'info', `${reason} 줄 서 있던 ${key} 빨리 진행 요청은 넘기지 않았습니다.`).catch(error => this.options.log(String(error)));
 		};
 		for (const key of new Set(runtime.queued.flatMap(item => item.hurryKey ?? []))) {
-			const status = this.journal.statusOf(key);
+			const status = this.taskStatus(key);
 			const fixing = this.journal.fixingFeedback(key);
 			drop(key, '세션이 다른 일로 옮겨', () => runtime.record.issueKey !== key);
 			drop(key, '일감이 이미 검토·완료로 넘어가', item => status === undefined || status === 'review' || status === 'done' || (fixing && item.feedbackKey !== key));
@@ -2923,7 +3100,9 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				throw new Error('피드백 수정이 끝났습니다. 일감 상태를 확인하세요.');
 			}
 		} else if (!helperParent || runtime.record.helperOf !== helperParent.record.id || runtime.record.issueKey !== helperParent.record.issueKey) {
-			this.assertAvailable(runtime.record.issueKey);
+			const key = runtime.record.issueKey;
+			this.assertAvailable(key);
+			if (key && !isConversationCommand(text) && this.journal.statusOf(key) === 'review') { await this.reopen(key); }
 		}
 		const waitsAnswers = runtime.state !== 'busy' && this.awaitsAnswers(runtime) && !isConversationCommand(text);
 		if (waitsAnswers || (runtime.record.kind === SessionKind.Codex && runtime.state === 'busy')) {
@@ -3229,7 +3408,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			await to.taskQueue;
 			const task = (await this.getTasks()).find(item => item.issueKey === reviewIssueKey);
 			if (this.journal.fixingFeedback(reviewIssueKey)) { throw new Error('피드백 수정 작업 중입니다.'); }
-			if (task?.status !== 'review') { throw new Error('검토 중인 일감이 아닙니다.'); }
+			if (!task || this.journal.statusOf(reviewIssueKey) !== 'review') { throw new Error('검토 중인 일감이 아닙니다.'); }
 			if (to.record.kind === SessionKind.Codex) { await this.codexModels.ensure(); }
 			await this.loadEntries(to);
 			const prepared = await this.prepareAttachments(to, feedbackFiles);
@@ -3291,10 +3470,16 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		await to.taskQueue;
 		this.journal.syncFromDisk();
 		const asked = options.keepWork || options.queued ? undefined : this.askedTask(to, from, sender?.record, text);
+		const about = asked ?? to.record.issueKey;
+		const talks = !options.queued && !options.keepWork && !options.keepAwaiting;
+		// 검토로 기록했지만 진행으로 보이는 일감에 온 글이다. 판정은 그 요청을 닫고, 닫고 나면 검토로 보여 받지 못하니 먼저 되돌린다.
+		if (talks && about && this.journal.statusOf(about) === 'review' && this.taskStatus(about) === 'doing') { await this.reopen(about, to); }
+		const note = () => { if (talks) { this.noteReview(to, from, text, about); } };
 		if (this.leftOpen(to, asked)) {
 			// 떠난 일감의 대화로 돌아가서 받는다. 지금 일감에 하던 일(차례·검토·멈춘 일)이나 사용자가 시킨 말이 남았으면 그 뒤에 받는다.
 			const stalled = this.isStalled(to);
 			const item: IQueuedMessage = { text, from, homeKey: asked, attachments: [] };
+			note();
 			to.queued.push(item);
 			this.changed(true, true);
 			if (to.state !== 'busy' && !stalled) { await this.deliverNextQueued(to); }
@@ -3303,7 +3488,12 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			}
 			return;
 		}
-		this.assertAvailable(to.record.issueKey);
+		// 피드백을 고치는 중에는 다른 일을 받지 않지만, 고친 것을 다시 본 리뷰어의 판정은 그 일에 딸린 말이다.
+		const reviewer = sender?.record.reviewer ? sender : sender?.record.helperOf ? this.runtimes.get(sender.record.helperOf) : undefined;
+		const feedbackKey = !options.keepWork && reviewer?.record.reviewer && this.fixesFeedback(to) ? to.record.issueKey : undefined;
+		if (!feedbackKey) { this.assertAvailable(to.record.issueKey); }
+		// 이력을 읽는 사이 남은 리뷰가 끝나면 일감이 검토로 넘어가 이 글이 막힌다. 이 글의 차례가 끝날 때 다시 정한다 (noteReport).
+		if (!options.keepWork) { to.record.finishWaits = undefined; }
 		if (!keepTask) { this.leaveFinishedWork(to, text); }
 		await this.loadEntries(to);
 		if (to.joiningHelper || to.record.helperResult) { throw new Error('결과를 이관 중인 도우미입니다.'); }
@@ -3318,15 +3508,16 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			// 하는 중이면 그 차례가 사용자가 물은 것일 수 있다. 차례가 끝날 때 지운다 (finishTurn).
 			if (to.state !== 'busy') { to.record.askedByUser = undefined; }
 		}
+		note(); // 새 지시로 적기 전에 요청을 닫으면, 이력을 읽는 사이 일감이 검토로 넘어가 이 글이 막힌다 (followTeams)
 		if (to.record.issueKey && options.journal !== false) {
 			this.appendTaskEvent({
 				issueKey: to.record.issueKey, kind: 'message', summary: `${from.name} → ${to.record.name}: ${oneLine(text, 90)}`,
 				sessionId: to.record.id, sessionName: to.record.name, fromSessionId: from.id, toSessionId: to.record.id,
 			});
 		}
-		const wrapped = options.raw ? text : `[세션 메시지] 보낸 세션: ${from.name} (ID ${from.id})\n\n${text}\n\n(답하려면 session_send 도구로 to="${from.id}" 에 보내세요.)`;
+		const wrapped = options.raw ? text : `[세션 메시지] 보낸 세션: ${from.name} (ID ${from.id}${to.record.reviewer && sender?.record.issueKey ? `, 일감 ${sender.record.issueKey}` : ''})\n\n${text}\n\n(답하려면 session_send 도구로 to="${from.id}" 에 보내세요.)`;
 		const at = options.keepWork ? undefined : asked ?? to.record.issueKey; // 물어본 일감이 끝났어도, 줄 선 사이 다시 열리면 그 일감의 대화로 간다
-		await this.deliver(to, wrapped, [], { noticeKey: options.noticeKey, keepTask, homeKey: at }).catch(error => this.notice(to, 'error', (error as Error).message));
+		await this.deliver(to, wrapped, [], { noticeKey: options.noticeKey, keepTask, homeKey: at, feedbackKey }).catch(error => this.notice(to, 'error', (error as Error).message));
 		this.changed();
 	}
 
@@ -3386,7 +3577,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 
 	/** 검토 중이거나 검토 피드백을 고치는 중이라 새 지시를 받지 않는 일감. */
 	private reviewing(key: string): boolean {
-		return this.journal.statusOf(key) === 'review' || this.journal.fixingFeedback(key);
+		return this.taskStatus(key) === 'review' || this.journal.fixingFeedback(key);
 	}
 
 	assertAvailable(key: string | undefined): void {
@@ -3409,7 +3600,11 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		}
 		const tasks = await this.journal.getTasks(assigned);
 		// 지워진 세션은 담당 목록에서 뺀다. 담당이 없는 과거 기록도 목록에는 남는다.
-		return tasks.map(task => ({ ...task, sessionIds: task.sessionIds.filter(id => this.runtimes.has(id)) }));
+		// 검토로 기록했어도 요청한 리뷰를 보는 중이거나 일하는 세션이 있으면 아직 끝난 일감이 아니다 (taskStatus).
+		return tasks.map(task => ({
+			...task, sessionIds: task.sessionIds.filter(id => this.runtimes.has(id)),
+			...(task.status === 'review' && this.taskStatus(task.issueKey) === 'doing' ? { status: 'doing' as const, progress: 95 } : {}),
+		}));
 	}
 
 	getTaskEvents(issueKey: string): Promise<ITaskEvent[]> {
@@ -3427,12 +3622,14 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		await this.ready;
 		await this.journal.ensureLoaded();
 		this.journal.syncFromDisk();
-		const current = this.journal.statusOf(issueKey);
+		const recorded = this.journal.statusOf(issueKey);
+		const current = status === 'done' ? recorded : this.taskStatus(issueKey);
 		if (current === status) {
 			return; // 같은 칸에 다시 놓았다. 바뀐 것이 없으니 남기지 않는다.
 		}
 		if (current === 'review' && status !== 'done') { throw new Error('검토 중인 일감은 완료로만 옮길 수 있습니다.'); }
 		if (status === 'done' && current !== 'review') { throw new Error('검토 중인 일감만 완료로 옮길 수 있습니다.'); }
+		if (recorded === 'review' && current === 'doing' && status !== 'review') { await this.reopen(issueKey); } // 기록은 검토라 그대로는 옮겨지지 않는다
 		const labels: Record<TaskStatus, string> = { todo: '예정', doing: '진행', review: '검토', done: '완료', unknown: '보류' };
 		// 완료로 옮기면 그때까지의 총 작업 시간과 참여한 에이전트 수를 함께 남긴다.
 		const totals = status === 'done' ? await this.taskTotals(issueKey) : undefined;

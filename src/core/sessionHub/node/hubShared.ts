@@ -7,6 +7,7 @@ import { StopListening } from '../common/signal.js';
 import { IChoice, IContextOptimization, IEconomySettings, ISessionDefaults, IProviderOptions, ISessionAttachment, ISessionReport, ISessionReviewer, ISessionUsage, SessionEntry, SessionKind, SessionSetting, SessionState } from '../common/sessionHub.js';
 import { isReadOnlyCommand } from '../common/shellCommand.js';
 import { isProgressDots, ISessionWork } from '../common/sessionWork.js';
+import { IReviewRequest } from '../common/taskReview.js';
 import { toolCommandText } from '../common/taskFlow.js';
 import { AgentProcessFactory, IAgentProcess, QuickAnswerRunner } from './sessionHubAgentProcess.js';
 import { IClaudeCatalog } from './claudeModels.js';
@@ -97,8 +98,15 @@ export interface IStoredSession {
 	askedByUser?: boolean;
 	/** 사용자가 마지막으로 시킨 때 (검토 피드백도). 그 앞에 찍은 화면은 이번 일의 결과가 아니다 (withResultFiles). */
 	askedAt?: number;
-	/** 일감을 맡지 않는 세션(리뷰어)의 도우미면, 맡길 때 돕고 있던 일감. */
+	/** 일감을 맡지 않는 세션(리뷰어)의 도우미면, 맡길 때 돕고 있던 일감. reviewId: 리뷰어가 받은 그 요청 (reviews). */
 	forTask?: string;
+	reviewId?: number;
+	/** 리뷰어가 받은 리뷰 요청들 (오래된 것부터). 규칙은 common/taskReview.ts. */
+	reviews?: readonly IReviewRequest[];
+	/** 담당의 일은 다 끝나 보고했지만, 요청한 리뷰나 함께 하는 세션이 남아 아직 검토로 옮기지 않은 일감. */
+	finishWaits?: string;
+	/** 에이전트가 검토로 넘겼지만 남은 일이 있어 진행으로 되돌린 일감 (reopen). 새 단계를 알리지 않고 차례를 마치면 다시 검토로 옮긴다. */
+	handedOver?: string;
 	/** 사용자가 멈췄다. 도우미 결과나 다른 세션의 글로 짧은 차례를 더 해도, 사용자가 다시 말할 때까지 이어서 하라고 부르지 않는다. */
 	pausedByUser?: boolean;
 	/** 완료 보고에 결과 화면을 더 달라고 이미 요청한 일감. */
@@ -216,6 +224,9 @@ export interface IQueuedHelperTask extends IHelperTask {
 	readonly at: number;
 	/** 맡길 때 하던 일감. */
 	readonly issueKey?: string;
+	/** 리뷰어가 맡긴 것이면 어느 일감의 어느 요청인지. */
+	readonly forTask?: string;
+	readonly reviewId?: number;
 }
 
 /** 띄운 도우미와 그에게 보낼 첫 지시. */

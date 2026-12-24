@@ -12,6 +12,8 @@ import { claudeEffortChoices, claudeFamilyOf, claudeListedFamilies, claudeModelE
 import { codexEffortChoices, EFFORT_ORDER, codexModelChoices, defaultCodexModel } from '../../core/sessionHub/node/codexModels.js';
 import { agentRoom, IResourceSample, RESOURCE_CEILING, resourceLine } from '../../core/sessionHub/common/resourceBudget.js';
 import { measureSystemResources } from '../../core/sessionHub/node/systemResources.js';
+import { mentionedTaskKeys } from '../../core/sessionHub/common/taskFlow.js';
+import { namedReview, reviewFor } from '../../core/sessionHub/common/taskReview.js';
 import { IStoredSession, IQueuedHelperTask, IStartedHelper, IRuntime, CLAUDE_PERMISSIONS, CODEX_EFFORTS, CODEX_PERMISSIONS, CLAUDE_MODELS_WAIT_MS, KIND_LABELS, REPORT_BODY_CHARS, oneLine } from '../../core/sessionHub/node/hubShared.js';
 import { HubModule, IHubServices } from '../../core/sessionHub/node/hubModule.js';
 
@@ -264,7 +266,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		const active = [...this.hub.runtimes.values()].filter(runtime => runtime.record.helperOf === record.id && !runtime.record.helperDone).length
 			+ (record.helperQueue?.length ?? 0);
 		const room = Math.max(0, MAX_ACTIVE_HELPERS - active);
-		const tasks = request.tasks.slice(0, room);
+		const tasks = this.withReviews(record, request.tasks.slice(0, room), request.reason);
 		const failures: string[] = [];
 		if (tasks.length < request.tasks.length) {
 			failures.push(`도우미는 한 세션에 ${MAX_ACTIVE_HELPERS}개까지(일하는 것과 기다리는 것을 합쳐)라 ${request.tasks.length - tasks.length}개는 맡지 않았습니다.`);
@@ -277,7 +279,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		const sample = tasks.length ? await this.measureResources() : undefined;
 		let budget = sample ? this.helperBudget(sample) : 0;
 		const started: IStartedHelper[] = [];
-		const queued: IHelperTask[] = [];
+		const queued: (typeof tasks)[number][] = [];
 		let waitingForProvider = false;
 		for (const task of tasks) {
 			if (budget < 1 || queued.length) {
@@ -344,8 +346,32 @@ export class HelpersModule extends HubModule implements HelpersService {
 		this.hub.changed();
 	}
 
+	/** 리뷰어가 맡기는 일을 그 리뷰를 요청한 일감에 붙인다 (규칙: common/taskReview). 자원을 기다리는 사이 다른 요청이 와도 바뀌지 않는다. */
+	private withReviews(record: IStoredSession, tasks: readonly IHelperTask[], reason = ''): readonly (IHelperTask & Pick<IQueuedHelperTask, 'forTask' | 'reviewId'>)[] {
+		if (!record.reviewer || !record.reviews) { return tasks; }
+		const texts = tasks.map(task => `${task.title}\n${task.instruction}`);
+		const all = [reason, ...texts].join('\n');
+		const open = new Set(record.reviews.filter(item => !item.closed).flatMap(item => [item.issueKey, item.from]));
+		// 열린 요청에 없는 일감이나 세션을 적은 글은 그 일(일감 없는 세션의 리뷰, 사용자가 직접 시킨 일)이다. 다른 일감의 카드에 붙이지 않는다.
+		const elsewhere = (text: string) => mentionedTaskKeys(text).some(key => !open.has(key) && this.hub.journal.statusOf(key) !== undefined)
+			|| [...this.hub.runtimes.keys()].some(id => id !== record.id && !open.has(id) && text.includes(id));
+		const chosen = texts.map(text => {
+			for (const part of [text, all]) {
+				const named = namedReview(record.reviews!, part);
+				if (named || elsewhere(part)) { return named; }
+			}
+			return reviewFor(record.reviews!);
+		});
+		record.reviews = record.reviews.map(item => {
+			const added = chosen.filter(review => review?.id === item.id).length;
+			// 닫힌 요청에 도우미를 맡겼으면 다시 보는 것이다.
+			return added ? { ...item, helpers: (item.closed ? 0 : item.helpers) + added, closed: undefined } : item;
+		});
+		return tasks.map((task, index) => ({ ...task, forTask: chosen[index]?.issueKey, reviewId: chosen[index]?.id }));
+	}
+
 	/** 전용 세션을 만들고 첫 지시는 deliverHelper에서 보낸다. */
-	private async startHelper(requester: IRuntime, task: IHelperTask & Pick<IQueuedHelperTask, 'issueKey'>, notes: string[]): Promise<IStartedHelper | undefined> {
+	private async startHelper(requester: IRuntime, task: IHelperTask & Pick<IQueuedHelperTask, 'issueKey' | 'forTask' | 'reviewId'>, notes: string[]): Promise<IStartedHelper | undefined> {
 		const record = requester.record;
 		const kind = this.helperKind(record.kind, task, notes);
 		if (!kind) { return undefined; }
@@ -362,7 +388,8 @@ export class HelpersModule extends HubModule implements HelpersService {
 			{ kind, cwd: record.cwd, ...choice, issueKey: home ?? record.issueKey },
 			{ rememberFolder: false, origin: 'helper', helperOf: record.id, helperTask: task.title },
 		);
-		helper.record.forTask = this.hub.workingFor(record);
+		helper.record.forTask = record.reviewer ? task.forTask : this.hub.workingFor(record);
+		helper.record.reviewId = task.reviewId;
 		helper.helperStartedAt = Date.now();
 		this.hub.setAlias(helper, task.title);
 		if (record.issueKey) {

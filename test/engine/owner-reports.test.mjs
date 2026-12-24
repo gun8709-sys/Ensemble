@@ -56,7 +56,8 @@ describe('담당의 글이 묻히지 않는다', () => {
 		assert.equal(blockedBy('여기까지 했습니다.\n- **막힘**: 비밀번호가 바뀜'), '비밀번호가 바뀜');
 		assert.equal(blockedBy('기다림: 사용자가 멈춰 두라고 함'), '사용자가 멈춰 두라고 함');
 		assert.deepEqual(['막힘없이 끝냈습니다.', '막힘 없음: 다 됨', '기다림: 배경 빌드'].map(blockedBy), [undefined, undefined, undefined]);
-		assert.deepEqual(['고쳤습니다. 재검토 부탁합니다', '반영했습니다. 고맙습니다'].map(asksReview), [true, false]);
+		for (const text of ['고쳤습니다. 재검토 부탁합니다', '[재검수 요청] 두 곳 고침', '재검 요청: 두 곳 고침', '고친 판의 최종 판정 요청', '다시 봐 주세요']) { assert.equal(asksReview(text), true, text); }
+		for (const text of ['반영했습니다. 고맙습니다', '재검토 결과 확인, 감사. 추가 검토 요청 없음', '고치는 중. 끝나면 재검토 요청 예정']) { assert.equal(asksReview(text), false, text); }
 	});
 
 	test('막혔다고 적으면 단계가 남아도 바로 문제로 알리고 부르지 않는다', () => withHub({}, async (hub, core) => {

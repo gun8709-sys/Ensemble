@@ -147,6 +147,11 @@ function taskEvent(event: ITaskEvent, helpers: Set<string>): ITaskEvent {
 		? { ...event, status: undefined } : event;
 }
 
+/** 검토로 기록했지만 아직 하는 일이 있어 앙상블이 진행으로 되돌린 사건 (SessionHubCore.reopen). */
+function reopens(event: ITaskEvent): boolean {
+	return event.kind === 'status' && event.status === 'doing' && event.actor === 'system';
+}
+
 /** 사건이 마지막으로 남긴 상태와 그 시각. 화면에서 바꾼 상태가 더 새것이면 그것을 쓴다. */
 function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides | undefined): TaskStatus {
 	let status: TaskStatus = 'unknown';
@@ -154,7 +159,7 @@ function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides |
 	for (const event of events) {
 		if (event.status && VALID_STATUS.has(event.status)) {
 			// 검토 중에 늦게 도착한 작업 기록이 잠금을 풀지 못하게 한다.
-			if (status === 'review' && !(event.kind === 'feedback' && event.actor === 'user' && event.status === 'doing') && !(event.status === 'done' && event.kind === 'status' && event.actor === 'user')) { continue; }
+			if (status === 'review' && !(event.kind === 'feedback' && event.actor === 'user' && event.status === 'doing') && !(event.status === 'done' && event.kind === 'status' && event.actor === 'user') && !reopens(event)) { continue; }
 			status = event.status;
 			statusAt = event.ts;
 		}
@@ -163,6 +168,12 @@ function resolveStatus(events: readonly ITaskEvent[], override: ITaskOverrides |
 		status = override.status;
 	}
 	return status;
+}
+
+/** 마지막으로 검토가 된 것이 사용자가 직접 옮겨서다. */
+function movedByUser(events: readonly ITaskEvent[]): boolean {
+	const last = events.findLast(event => (event.kind === 'status' && event.status === 'review' && event.actor === 'user') || (event.kind === 'feedback' && event.actor === 'user' && event.status === 'doing') || reopens(event));
+	return last?.status === 'review';
 }
 
 /** 사건에 실려 온 제목 (scripts/task-event.mjs --title). 여럿이면 마지막 것, 없으면 빈 글. */
@@ -194,7 +205,7 @@ export class TaskJournal {
 	private watcher: fs.FSWatcher | undefined;
 	private readonly changeScheduler = this.teardown.hold(new DelayedTask(() => this.onFileChanged(), 250));
 	/** 일감 키 → 상태와 사건에 실려 온 제목. 기록이 바뀌면 다시 셈한다. */
-	private digestCache: Map<string, { readonly status: TaskStatus; readonly title: string }> | undefined;
+	private digestCache: Map<string, { readonly status: TaskStatus; readonly title: string; readonly byUser: boolean }> | undefined;
 	private loading: Promise<void> | undefined;
 	private disposed = false;
 
@@ -413,6 +424,11 @@ export class TaskJournal {
 		return false;
 	}
 
+	/** 지금의 검토가 사용자가 직접 옮긴 것이다. */
+	reviewedByUser(key: string): boolean {
+		return !!this.digest(key)?.byUser;
+	}
+
 	/**
 	 * 읽어 둔 기록으로 본 일감 상태. 기록에 없는 일감이거나 아직 읽기 전이면 undefined.
 	 * 세션 고르기처럼 기다릴 수 없는 곳에서 쓴다.
@@ -426,7 +442,7 @@ export class TaskJournal {
 		return this.isDeleted(issueKey) ? '' : this.overrides?.[issueKey]?.title ?? this.digest(issueKey)?.title ?? '';
 	}
 
-	private digest(issueKey: string): { readonly status: TaskStatus; readonly title: string } | undefined {
+	private digest(issueKey: string): { readonly status: TaskStatus; readonly title: string; readonly byUser: boolean } | undefined {
 		if (!this.events || this.isDeleted(issueKey)) {
 			return undefined;
 		}
@@ -440,7 +456,7 @@ export class TaskJournal {
 					byKey.set(event.issueKey, [event]);
 				}
 			}
-			this.digestCache = new Map([...byKey].map(([key, events]) => [key, { status: resolveStatus(events, this.overrides?.[key]), title: resolveTitle(events) }]));
+			this.digestCache = new Map([...byKey].map(([key, events]) => [key, { status: resolveStatus(events, this.overrides?.[key]), title: resolveTitle(events), byUser: movedByUser(events) }]));
 		}
 		return this.digestCache.get(issueKey);
 	}

@@ -123,7 +123,7 @@ export class TaskPushModule extends HubModule implements TaskPushService {
 		await this.hub.journal.ensureLoaded();
 		this.hub.journal.syncFromDisk();
 		const key = issueKey.trim();
-		const status = key ? this.hub.journal.statusOf(key) : undefined;
+		const status = key ? this.hub.taskStatus(key) : undefined;
 		if (status === undefined) {
 			throw new Error(`${key || '그'} 일감을 찾지 못했습니다.`);
 		}

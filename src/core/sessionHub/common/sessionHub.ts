@@ -130,8 +130,10 @@ export interface ISessionHubSession {
 	readonly reviewer?: ISessionReviewer;
 	/** 지금 돕고 있는 일감 (일감을 맡지 않는 리뷰어와 그 도우미): 요청한 세션이 맡은 일감의 키. */
 	readonly workingFor?: string;
-	/** PC 자원이 나기를 기다리는 도우미 일의 이름. */
-	readonly queuedHelpers?: readonly string[];
+	/** 리뷰어가 지금 보고 있는 요청의 일감들. */
+	readonly reviews?: readonly string[];
+	/** PC 자원이 나기를 기다리는 도우미 일. issueKey: 그 일이 딸린 일감. */
+	readonly queuedHelpers?: readonly { readonly title: string; readonly issueKey?: string }[];
 	/** 테스트 데이터 정리 담당 세션 (관리창의 정리 단추로 만든 것). */
 	readonly cleanup?: boolean;
 }

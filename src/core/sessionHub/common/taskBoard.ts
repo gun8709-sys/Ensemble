@@ -11,6 +11,7 @@ import { taskWorkSession } from './taskFlow.js';
 //     일감 없이 쉬는 세션과 리뷰를 기다리는 리뷰어는 나오지 않는다 (대화 화면에서 본다).
 // 카드 안의 세션 순서
 //   담당 세션 → 담당의 도우미(맡긴 순서, 도우미의 도우미는 그 바로 아래) → 같은 일감의 다른 세션 → 이 일감을 보는 리뷰어와 그 도우미.
+// 리뷰어는 여러 일감의 리뷰를 함께 본다. 카드에는 그 일감이 요청한 리뷰와 그 리뷰를 맡은 도우미만 나온다.
 
 /** 담당(main), 도우미(helper), 같은 일감을 든 다른 세션(member), 이 일감을 검토하는 리뷰어(reviewer). */
 export type TaskBoardRole = 'main' | 'helper' | 'member' | 'reviewer';
@@ -79,7 +80,7 @@ export const taskBoardSorts = {
 } as const;
 export type TaskBoardSort = keyof typeof taskBoardSorts;
 
-type BoardSession = Pick<ISessionHubSession, 'id' | 'kind' | 'name' | 'state' | 'hidden' | 'issueKey' | 'helperOf' | 'helperTask' | 'origin' | 'reviewer' | 'workingFor' | 'queuedHelpers' | 'createdAt' | 'lastActivityAt'
+type BoardSession = Pick<ISessionHubSession, 'id' | 'kind' | 'name' | 'state' | 'hidden' | 'issueKey' | 'helperOf' | 'helperTask' | 'origin' | 'reviewer' | 'reviews' | 'workingFor' | 'queuedHelpers' | 'createdAt' | 'lastActivityAt'
 	| 'turnStartedAt' | 'pendingQuestions' | 'stalled' | 'limitResumeAt' | 'work' | 'cwd' | 'mainFolder'>;
 
 function isHelper(session: BoardSession): boolean {
@@ -115,13 +116,15 @@ export function taskBoard(tasks: readonly ITask[], sessions: readonly BoardSessi
 		return [
 			boardSession(root, role, depth),
 			...(helpersOf.get(root.id) ?? [])
-				.filter(helper => !key || (helper.issueKey ?? helper.workingFor ?? key) === key)
+				// 리뷰어의 도우미는 어느 일감의 리뷰인지 분명한 것만 넣는다.
+				.filter(helper => !key || (helper.issueKey ?? helper.workingFor ?? (root.reviewer ? undefined : key)) === key)
 				.flatMap(helper => withHelpers(helper, 'helper', depth + 1, key, seen)),
 		];
 	};
-	const summary = (items: readonly ITaskBoardSession[]) => ({
+	const summary = (items: readonly ITaskBoardSession[], key?: string) => ({
 		sessions: items,
-		queuedHelpers: items.flatMap(item => byId.get(item.id)?.queuedHelpers ?? []),
+		queuedHelpers: items.flatMap(item => (byId.get(item.id)?.queuedHelpers ?? [])
+			.filter(helper => !key || (helper.issueKey ?? (item.role === 'reviewer' ? undefined : key)) === key).map(helper => helper.title)),
 		working: items.filter(item => item.state === 'busy').length,
 		questions: items.reduce((sum, item) => sum + item.questions, 0),
 		stalled: items.some(item => item.stalled),
@@ -146,17 +149,20 @@ export function taskBoard(tasks: readonly ITask[], sessions: readonly BoardSessi
 			items.push(...withHelpers(helper, 'helper', main ? 1 : 0, key, seen)); // 맡긴 세션이 사라졌거나 다른 일감으로 옮긴 도우미
 		}
 		for (const reviewer of sessions.filter(session => session.reviewer && !session.hidden)) {
-			const team = withHelpers(reviewer, 'reviewer', 0, key, new Set(seen));
-			const own = (helpersOf.get(reviewer.id) ?? []).some(helper => helper.workingFor === key);
-			if (own || (reviewer.workingFor === key && (reviewer.state === 'busy' || reviewer.pendingQuestions > 0))) {
-				items.push(...team);
+			const [line, ...helpers] = withHelpers(reviewer, 'reviewer', 0, key, new Set(seen));
+			if (helpers.length || reviewer.reviews?.includes(key) || reviewer.queuedHelpers?.some(helper => helper.issueKey === key)) {
+				// 리뷰어가 알린 작업과 단계에는 다른 일감의 리뷰가 섞여 있다. 이 일감의 것만 적는다.
+				const count = helpers.filter(helper => helper.depth === 1).length;
+				items.push({ ...line, doing: count ? `이 일감의 리뷰를 도우미 ${count}명이 보는 중` : '이 일감의 리뷰를 보는 중', steps: 0, stepsDone: 0,
+					// 리뷰어의 질문 하나를 보고 있는 일감마다 세지 않는다. 마지막으로 받은 요청의 카드에만 보인다.
+					questions: reviewer.workingFor === key ? line.questions : 0 }, ...helpers);
 			}
 		}
 		cards.push({
 			id: key, issueKey: key, title: task.title || key, status: task.status, progress: task.progress,
 			createdAt: task.createdAt, updatedAt: Math.max(task.updatedAt, ...items.map(item => item.lastActivityAt)),
 			workMs: task.workMs, changes: task.changes.length,
-			mainId: main?.id, folder: main ? main.mainFolder ?? main.cwd : undefined, ...summary(items),
+			mainId: main?.id, folder: main ? main.mainFolder ?? main.cwd : undefined, ...summary(items, key),
 		});
 	}
 

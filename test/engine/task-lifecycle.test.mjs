@@ -740,6 +740,10 @@ describe('일감의 일생 (세션 허브)', () => {
 			const { stdout } = await promisify(execFile)(process.execPath, [
 				join(repoRoot, 'scripts', 'task-event.mjs'), '--kind', 'status', '--summary', '검토 끝', '--status', 'done', '--progress', '100',
 			], { env: { ...process.env, ENSEMBLE_TASK_DIR: join(hub.dir, 'tasks'), ENSEMBLE_SESSION_ID: session.id, ENSEMBLE_ISSUE_KEY: '', ENSEMBLE_HELPER_OF: '' } });
+			// 기록은 바로 검토지만, 담당이 아직 일하는 동안은 진행으로 보이고 차례를 마치면 검토로 보인다.
+			await until(() => core.journal.statusOf('AI-1') === 'review', '스크립트로 검토 기록');
+			assert.equal((await core.getTasks()).find(item => item.issueKey === 'AI-1').status, 'doing');
+			await hub.agentFor(session.id).reply('다 고침');
 			const done = await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1' && item.status === 'review'), '스크립트로 검토');
 			assert.deepStrictEqual([stdout.startsWith('기록했습니다: AI-1 status'), done.progress], [true, 100]);
 		} finally {

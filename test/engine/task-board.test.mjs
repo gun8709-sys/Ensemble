@@ -37,8 +37,8 @@ test('끝난 일감과 쉬는 세션은 나오지 않고, 일감이 생기기 �
 test('리뷰어는 이 일감을 보는 동안에만 카드에 나온다', () => {
 	const reviewer = more => session('리뷰어', { reviewer: { role: '검토', scope: '커밋 전' }, ...more });
 	const board = more => rows(taskBoard([task('AI-1', 'doing', ['담당'])], [session('담당', { issueKey: 'AI-1' }), reviewer(more), session('[리뷰] 결제', { helperOf: '리뷰어', workingFor: more.workingFor })])[0]);
-	assert.deepEqual(board({ workingFor: 'AI-1', state: 'busy' }), [['담당', 'main', 0], ['리뷰어', 'reviewer', 0], ['[리뷰] 결제', 'helper', 1]]);
-	assert.deepEqual(board({ workingFor: 'AI-9', state: 'busy' }), [['담당', 'main', 0]]);
+	assert.deepEqual(board({ workingFor: 'AI-1', reviews: ['AI-1'], state: 'busy' }), [['담당', 'main', 0], ['리뷰어', 'reviewer', 0], ['[리뷰] 결제', 'helper', 1]]);
+	assert.deepEqual(board({ workingFor: 'AI-9', reviews: ['AI-9'], state: 'busy' }), [['담당', 'main', 0]]);
 });
 
 test('답을 기다리는 카드가 맨 앞이고 만든 순서에서는 자리를 지키며, 거르기와 찾기는 세션의 하는 일까지 본다', () => {

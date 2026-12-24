@@ -28,7 +28,7 @@ export class ProgressReportModule extends HubModule {
 		await this.hub.journal.ensureLoaded();
 		this.hub.journal.syncFromDisk();
 		const key = id.trim();
-		const status = this.hub.journal.statusOf(key);
+		const status = this.hub.taskStatus(key);
 		if (status === 'review' || status === 'done') {
 			throw new Error(`${key} 일감은 ${status === 'review' ? '일을 마치고 검토 중입니다' : '이미 완료되었습니다'}. 완료 보고를 확인하세요.`);
 		}
@@ -74,7 +74,7 @@ export class ProgressReportModule extends HubModule {
 			const cards = taskBoard(await this.hub.getTasks(), this.hub.snapshot().sessions);
 			const latest = cards.find(item => item.id === card.id) ?? (card.issueKey ? undefined : cards.find(item => item.mainId === asked.record.id));
 			const issueKey = latest?.issueKey ?? card.issueKey;
-			const status = issueKey && this.hub.journal.statusOf(issueKey);
+			const status = issueKey && this.hub.taskStatus(issueKey);
 			return { latest, issueKey, finished: status === 'review' || status === 'done', deleted: !!issueKey && this.hub.journal.isDeleted(issueKey) };
 		};
 		let runtime = asked;
