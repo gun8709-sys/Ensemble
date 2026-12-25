@@ -298,6 +298,8 @@ export interface IQuestionPick {
 	readonly id: string;
 	readonly values: readonly string[];
 	readonly text?: string;
+	/** 직접 쓴 답에 붙인 첨부. 보낼 때만 쓰고, 엔진이 저장한 경로를 text 끝에 적어 넘긴다. */
+	readonly attachments?: readonly ISessionAttachment[];
 }
 
 interface IEntryBase {

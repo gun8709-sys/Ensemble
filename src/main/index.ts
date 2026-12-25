@@ -626,12 +626,49 @@ function start(): void {
 				watchRenderer(window, code);
 			}
 		});
-		// 창 안의 링크는 기본 브라우저로 연다.
-		window.webContents.setWindowOpenHandler(({ url }) => {
+		// 창 안의 링크는 기본 브라우저로 연다. 화면이 스스로 그리는 첨부 편집 창(빈 창)만 띄워 준다.
+		window.webContents.setWindowOpenHandler(({ url, frameName }) => {
+			if (url === 'about:blank' && frameName.startsWith('ensemble-attachment-')) {
+				return {
+					action: 'allow',
+					overrideBrowserWindowOptions: {
+						parent: window,
+						title: '첨부 편집',
+						icon: appIcon(code.root),
+						backgroundColor: '#101218',
+						autoHideMenuBar: true,
+						minWidth: 520,
+						minHeight: 420,
+						// 본 창에 딸린 창은 작업 표시줄 단추가 없어, 최소화하면 되돌릴 곳이 없다.
+						minimizable: false,
+						// 새 창은 샌드박스가 기본이라 본 창(샌드박스 없음)과 프로세스가 갈려 내용을 그릴 수 없다.
+						webPreferences: { sandbox: false, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+					},
+				};
+			}
 			if (/^https?:/i.test(url)) {
 				void shell.openExternal(url);
 			}
 			return { action: 'deny' };
+		});
+		window.webContents.on('did-create-window', child => {
+			child.removeMenu();
+			// 편집 창에서는 다른 곳으로 가거나 창을 더 띄우지 않는다.
+			child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+			child.webContents.on('will-navigate', event => event.preventDefault());
+			// 화면이 죽으면 편집 창도 내용이 사라진다. 빈 창만 남지 않게 닫는다.
+			child.webContents.on('render-process-gone', () => child.destroy());
+			// 본 창을 트레이로 숨기면 함께 숨고, 다시 열면 함께 보인다.
+			const hide = () => child.hide();
+			const show = () => child.showInactive();
+			window.on('hide', hide);
+			window.on('show', show);
+			child.once('closed', () => {
+				if (!window.isDestroyed()) {
+					window.off('hide', hide);
+					window.off('show', show);
+				}
+			});
 		});
 		window.webContents.on('will-navigate', (event, url) => {
 			const own = isDev ? url.startsWith(process.env['ELECTRON_RENDERER_URL']!) : url.startsWith('file:');

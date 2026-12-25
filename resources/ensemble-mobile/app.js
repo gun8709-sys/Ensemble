@@ -2105,8 +2105,43 @@
 		return { many: kept.many === true, picks };
 	}
 
+	/** 질문의 직접 답하기 칸에 붙인 첨부 ('질문 카드:질문' → 목록). 크기가 커서 기기에 남기지 않는다. */
+	const answerFiles = new Map();
+	function filesOf(entryId, itemId) {
+		const key = entryId + ':' + itemId;
+		if (!answerFiles.has(key)) {
+			answerFiles.set(key, []);
+		}
+		return answerFiles.get(key);
+	}
+
+	/** 그린 것을 붙일 목록. 답을 기다리던 질문이 그리는 사이 닫혔으면 그 대화의 입력칸이다 (PC 와 같다). */
+	function openFiles(list) {
+		const key = [...answerFiles.keys()].find(each => answerFiles.get(each) === list);
+		const mine = entry => key.startsWith(entry.id + ':');
+		const shown = key && (state.entries || []).find(mine);
+		if (!key || (shown ? shown.answer === undefined : ((state.snapshot && state.snapshot.questions) || []).some(question => mine(question.entry)))) {
+			return list;
+		}
+		if (!shown) {
+			throw new Error('질문이 이미 닫혀 붙일 곳이 없습니다. 그 세션의 대화에 다시 첨부해 주세요.');
+		}
+		return state.attachments;
+	}
+
 	/** 에이전트가 다시 물어 닫힌 앞 카드에서 고르다 만 답을 새 카드로 옮긴다. */
 	function carryAnswer(entry, items) {
+		if (entry.answer === undefined) {
+			for (const item of items.filter(each => each.before)) {
+				const from = item.before.join(':');
+				const to = entry.id + ':' + item.id;
+				// 목록을 통째로 넘긴다. 앞 카드에서 열어 둔 그리기 창과 읽던 파일도 새 카드에 붙는다.
+				if (answerFiles.has(from) && !answerFiles.has(to)) {
+					answerFiles.set(to, answerFiles.get(from));
+					answerFiles.delete(from);
+				}
+			}
+		}
 		const carried = items.filter(item => item.before && state.answers.has(item.before[0]));
 		if (entry.answer !== undefined || !carried.length) {
 			return;
@@ -2157,16 +2192,38 @@
 		const lines = questionsClosedBy(sessionId, text).flatMap(entry => {
 			const items = questionItems(entry);
 			const { picks } = answerDraft(entry.id, items);
-			const answers = items.map(item => pickText(item, { values: picks[item.id].values, text: picks[item.id].text.trim() }, ' / '));
+			const answers = items.map(item => [pickText(item, { values: picks[item.id].values, text: picks[item.id].text.trim() }, ' / '),
+				filesOf(entry.id, item.id).length ? '첨부: ' + filesOf(entry.id, item.id).map(file => file.name).join(', ') : ''].filter(Boolean).join(' / '));
 			return answers.some(Boolean) ? items.map((item, index) => '- ' + item.title + ' → ' + (answers[index] || '아직 답하지 않음')) : [];
 		});
 		return lines.length ? [text, ['[질문 답변 · 고르던 것까지]', ...lines].join('\n')].filter(Boolean).join('\n\n') : text;
 	}
 
-	/** 글을 보내 닫힌 질문은 고르던 답과 함께 치운다. */
+	/** 글을 보내면 닫히는 질문에 붙여 둔 첨부를 그 글의 첨부 뒤에 더한다. 한 번에 보낼 수 있는 만큼을 넘으면 보내지 않고 알린다. */
+	function withPickFiles(sessionId, text, files) {
+		const all = files.concat(questionsClosedBy(sessionId, text).flatMap(entry => questionItems(entry).flatMap(item => filesOf(entry.id, item.id))));
+		if (all.length > files.length && (all.length > ATTACH_MAX || all.reduce((sum, file) => sum + (file.size || 0), 0) > ATTACH_BYTES)) {
+			throw new Error('질문에 붙인 첨부까지 ' + ATTACH_MAX + '개, 9MB 를 넘습니다. 첨부를 빼거나 질문에 먼저 답해 주세요.');
+		}
+		return all;
+	}
+
+	/** 답했거나 닫힌 질문에 붙인 첨부를 치운다. */
+	function dropAnswerFiles(entry) {
+		for (const item of questionItems(entry)) {
+			const files = filesOf(entry.id, item.id);
+			if (files.length) {
+				releaseAttachments(files);
+			}
+			answerFiles.delete(entry.id + ':' + item.id);
+		}
+	}
+
+	/** 글을 보내 닫힌 질문은 고르던 답·첨부와 함께 치운다. */
 	function closeQuestions(sessionId, text) {
 		for (const entry of questionsClosedBy(sessionId, text)) {
 			keepAnswer(entry.id);
+			dropAnswerFiles(entry);
 			forgetQuestion(entry.id);
 		}
 	}
@@ -2381,7 +2438,7 @@
 			node.classList.add('sending');
 			node.querySelectorAll('button, input').forEach(control => { control.disabled = true; });
 			try {
-				await api('/api/answer', { sessionId, questionId: entry.id, ...payload });
+				await api('/api/answer', { sessionId, questionId: entry.id, ...payload }, uploadTimeout((payload.picks || []).flatMap(pick => pick.attachments || [])));
 			} catch (error) {
 				const lost = error instanceof NetworkError;
 				toast(lost ? 'PC가 답을 받았는지 확인하지 못했습니다. 질문이 남아 있으면 다시 눌러 주세요.' : error.message || '답을 보내지 못했습니다.');
@@ -2394,6 +2451,7 @@
 				return;
 			}
 			keepAnswer(entry.id);
+			dropAnswerFiles(entry);
 			forgetQuestion(entry.id);
 			if (owner) {
 				owner.answered();
@@ -2401,21 +2459,31 @@
 				loadHistory().catch(() => undefined); // 답은 이미 갔다. 이어지면 다시 받는다
 			}
 		};
-		const filled = item => draft.picks[item.id].values.length > 0 || !!draft.picks[item.id].text.trim();
+		const filled = item => draft.picks[item.id].values.length > 0 || !!draft.picks[item.id].text.trim() || filesOf(entry.id, item.id).length > 0;
+		/** 질문 하나의 답. 붙인 첨부는 PC 가 저장해 그 경로를 답에 적는다. */
+		const pickFor = (item, values) => {
+			const files = filesOf(entry.id, item.id);
+			return { id: item.id, values, text: draft.picks[item.id].text.trim() || undefined, ...(files.length ? { attachments: attachmentPayload(files) } : {}) };
+		};
 		const sendAll = () => {
 			if (!items.every(filled)) {
 				return;
 			}
-			const picks = items.map(item => ({ id: item.id, values: draft.picks[item.id].values, text: draft.picks[item.id].text.trim() || undefined }));
+			const files = items.flatMap(item => filesOf(entry.id, item.id));
+			if (files.reduce((sum, file) => sum + (file.size || 0), 0) > ATTACH_BYTES) {
+				toast('첨부는 모두 합쳐 9MB 까지 보낼 수 있습니다.');
+				return;
+			}
+			const picks = items.map(item => pickFor(item, draft.picks[item.id].values));
 			// 옛 PC 는 여러 개를 고른 답을 몰라 글로 보낸다.
-			send(entry.items ? { picks } : { answer: pickText(items[0], picks[0]) });
+			send(entry.items || files.length ? { picks } : { answer: pickText(items[0], picks[0]) });
 		};
 		/** 선택지를 누름: 바로 보내거나, 고르고 푼다. */
 		const choose = (item, option) => {
 			const pick = draft.picks[item.id];
 			if (!deferred()) {
-				const text = pick.text.trim();
-				send(entry.items && text ? { picks: [{ id: item.id, values: [option.value], text }] } : { answer: option.value });
+				const files = filesOf(entry.id, item.id).length > 0;
+				send(files || (entry.items && pick.text.trim()) ? { picks: [pickFor(item, [option.value])] } : { answer: option.value });
 				return;
 			}
 			const on = pick.values.includes(option.value);
@@ -2498,7 +2566,19 @@
 					keepAnswer(entry.id, draft);
 					refresh();
 				});
-				form.appendChild(input);
+				const previews = el('div', 'previews');
+				const files = filesOf(entry.id, item.id);
+				const showPreviews = () => {
+					drawAttachmentPreviews(previews, files, showPreviews);
+					refresh();
+				};
+				// 옛 PC 는 답에 붙인 첨부를 말없이 버린다. 화면 패치가 PC 보다 먼저 오면 이 화면이 옛 PC 에 붙을 수 있다.
+				if (entry.attachable) {
+					const { picker, attach } = attachPicker(() => files, showPreviews, input);
+					drawAttachmentPreviews(previews, files, showPreviews);
+					form.append(picker, attach);
+				}
+				form.append(input);
 				section.submit = el('button', 'primary', '보내기');
 				section.submit.type = 'submit';
 				form.appendChild(section.submit);
@@ -2508,11 +2588,13 @@
 						input.blur();
 					} else if (deferred()) {
 						sendAll();
+					} else if (files.length) {
+						send({ picks: [pickFor(item, [])] });
 					} else if (input.value.trim()) {
 						send({ answer: input.value });
 					}
 				});
-				part.appendChild(form);
+				part.append(form, previews);
 			}
 		}
 		const foot = el('div', 'qsend');
@@ -2593,7 +2675,7 @@
 		if (session) recipient.appendChild(new Option('받는 세션 · ' + session.name, 'current'));
 		recipient.appendChild(new Option('새 세션으로 피드백', 'new'));
 		if (item.report?.kind === 'done') recipient.value = 'new';
-		head.append(recipient, cancel);
+		head.append(item.draw ? el('div', 'viewer-caption', '그리기 · ' + source) : recipient, cancel);
 		const area = el('div', 'feedback-area');
 		const base = el('canvas');
 		const canvas = el('canvas');
@@ -2651,10 +2733,13 @@
 			}
 			undo.disabled = !strokes.length;
 		};
+		/** 획이 바뀔 때마다 부른다. 첨부에 그릴 때는 그리던 것을 적어 둔다 (아래 item.draw). */
+		let keep = () => { };
 		const undo = button('viewer-close', '되돌리기', () => {
 			if (active) return;
 			strokes.pop();
 			redraw();
+			keep();
 		});
 		undo.disabled = true;
 		tools.append(size, undo);
@@ -2687,6 +2772,8 @@
 			transform();
 		});
 		tools.appendChild(reset);
+		// 획을 긋던 손을 그대로 떼면 브라우저가 관성 스크롤로 보고 바로 뒤의 단추 누름을 삼킨다. 손짓 처리를 끈다.
+		area.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
 		area.addEventListener('pointerdown', event => {
 			if (event.button !== 0 || fingers.size >= 2) return;
 			area.setPointerCapture(event.pointerId);
@@ -2725,18 +2812,46 @@
 		const release = event => {
 			if (!fingers.delete(event.pointerId)) return;
 			pinch = null;
-			if (active && active.id === event.pointerId) active = null;
+			if (active && active.id === event.pointerId) {
+				active = null;
+				keep();
+			}
 		};
 		for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 			area.addEventListener(type, release);
 		}
 		new ResizeObserver(transform).observe(area);
 		const row = el('div', 'feedback-input');
+		const status = el('div', 'feedback-status', item.draw ? '' : source);
+		status.setAttribute('role', 'status');
+		if (item.draw) {
+			const time = video ? target.currentTime : undefined;
+			keep = () => item.draw.keep([...strokes], time); // 적용하지 않고 닫아도 다시 열면 이어서 그린다
+			strokes.push(...item.draw.strokes(time));
+			redraw();
+			const applyButton = button('primary wide', video ? '이 장면을 채팅에 붙이기' : '채팅에 적용', () => {
+				if (fingers.size) return;
+				let moved;
+				try {
+					moved = item.draw.apply(canvas, base, [...strokes], video ? target.currentTime : undefined);
+				} catch (error) {
+					status.textContent = error.message || '적용하지 못했습니다.';
+					return;
+				}
+				if (video) {
+					leave();
+					if (!moved) toast('그린 장면을 첨부했습니다.');
+				} else {
+					close();
+				}
+			});
+			row.append(applyButton);
+			panel.append(head, area, tools, status, row);
+			return panel;
+		}
 		const input = el('textarea');
 		input.placeholder = '수정 지시 입력';
 		input.rows = 2;
-		const status = el('div', 'feedback-status', source);
-		status.setAttribute('role', 'status');
 		const send = button('primary', '전송', async () => {
 			const instruction = input.value.trim();
 			if (!instruction) {
@@ -2758,16 +2873,7 @@
 			busy(true);
 			status.textContent = '전송 중…';
 			try {
-				let url = canvas.toDataURL('image/png');
-				if (url.length > ATTACH_BYTES * 4 / 3) {
-					url = canvas.toDataURL('image/jpeg', 0.9);
-				}
-				const [header, data] = url.split(',');
-				if (!data || data.length > ATTACH_BYTES * 4 / 3) {
-					throw new Error('화면을 첨부할 수 없습니다.');
-				}
-				const jpeg = header.includes('image/jpeg');
-				const attachments = [{ name: 'feedback-' + Date.now() + (jpeg ? '.jpg' : '.png'), mimeType: jpeg ? 'image/jpeg' : 'image/png', data }];
+				const shots = [canvasAttachment(canvas, 'feedback-' + Date.now())];
 				const text = '[화면 피드백] ' + source + '\n' + instruction;
 				if (fresh) {
 					const opened = await openFeedbackDraft({
@@ -2775,7 +2881,7 @@
 						name: ('피드백 · ' + source).slice(0, 80),
 						message: [item.report?.kind === 'done' && reportContext(item.report), text].filter(Boolean).join('\n\n'),
 						cwd: item.report?.feedbackCwd || session?.cwd || '',
-					}, attachments, panel.parentElement);
+					}, shots, panel.parentElement);
 					if (opened) close(true);
 					else { busy(false); status.textContent = source; }
 					return;
@@ -2784,6 +2890,7 @@
 				if (sessionOf(sessionId)?.issueKey !== issueKey) throw new Error('담당 일감이 변경되었습니다.');
 				const review = issueKey && (await api('/api/tasks')).tasks.some(task => task.issueKey === issueKey && task.status === 'review');
 				const message = withPicks(sessionId, text);
+				const attachments = attachmentPayload(withPickFiles(sessionId, text, shots));
 				if (review) {
 					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId, message, attachments }, uploadTimeout(attachments));
 				} else {
@@ -2808,6 +2915,28 @@
 		return panel;
 	}
 
+	/** 그린 캔버스를 첨부로 만든다. PNG 로 담고 pngLimit(바이트)을 넘으면 JPEG 로 줄인다. */
+	function canvasAttachment(canvas, name, limit = ATTACH_BYTES, pngLimit = limit) {
+		let url = canvas.toDataURL('image/png');
+		if (url.length > pngLimit * 4 / 3) {
+			// JPEG 는 투명한 곳을 검게 채우므로 흰 바탕에 옮긴다.
+			const paper = el('canvas');
+			paper.width = canvas.width;
+			paper.height = canvas.height;
+			const context = paper.getContext('2d');
+			context.fillStyle = '#fff';
+			context.fillRect(0, 0, paper.width, paper.height);
+			context.drawImage(canvas, 0, 0);
+			url = paper.toDataURL('image/jpeg', 0.9);
+		}
+		const [header, data] = url.split(',');
+		if (!data || data.length > limit * 4 / 3) {
+			throw new Error('화면을 첨부할 수 없습니다.');
+		}
+		const jpeg = header.includes('image/jpeg');
+		return { name: name + (jpeg ? '.jpg' : '.png'), mimeType: jpeg ? 'image/jpeg' : 'image/png', data, size: Math.ceil(data.length * 3 / 4), preview: url };
+	}
+
 	/** 크게 볼 때 두 번 톡 치면 이 배율로 키운다. */
 	const DOUBLE_TAP_ZOOM = 2.5;
 	const MAX_ZOOM = 8;
@@ -2827,7 +2956,9 @@
 	 * - 영상: 한 번 톡 치면 틀고 멈춘다. 아래 막대로 원하는 곳으로 옮긴다.
 	 * - 그림이 여럿이면 옆으로 밀어 넘긴다.
 	 * - "가로로 돌려 보기" 는 창 전체를 돌린다. 화면 회전을 잠가 둔 휴대폰에서도 가로로 크게 본다.
-	 * items: [{ kind: 'image'|'video', src, label, value? }]
+	 * items: [{ kind: 'image'|'video', src, label, value?, draw? }]
+	 *   draw: { strokes(time), keep(strokes, time), apply(canvas, base, strokes, time), time } 가 있으면 입력창 첨부다. 피드백 대신 그린 것을 첨부에 적용한다.
+	 *   그림은 열자마자 그리고, 영상은 그리던 장면(time)이 있으면 그 장면으로 옮겨 이어 그린다.
 	 * opts: { caption(item, index), pick: { label(item, index), run(index) }, time, onClose(time), outside(item) }
 	 */
 	function mediaViewer(items, start, opts) {
@@ -2963,6 +3094,11 @@
 				video.pause();
 			}
 			const leave = () => {
+				// 첨부 그림은 열자마자 그리므로, 그리기를 그만두면 창도 닫는다.
+				if (items[index].draw && !video) {
+					close();
+					return;
+				}
 				editor.remove();
 				editor = null;
 				body.inert = false;
@@ -3066,7 +3202,8 @@
 		const show = i => {
 			index = (i + items.length) % items.length;
 			const item = items[index];
-			feedback.hidden = !item.sessionId && !item.report;
+			feedback.hidden = !item.sessionId && !item.report && !item.draw;
+			feedback.textContent = item.draw ? '그리기' : '피드백';
 			dropVideo();
 			frame.textContent = '';
 			target = null;
@@ -3099,12 +3236,27 @@
 				target = player;
 				video = player;
 				drawPlayState();
-				player.play().catch(() => { /* 사용자가 직접 누른다 */ });
+				if (item.draw && item.draw.time !== undefined) {
+					player.addEventListener('loadeddata', () => {
+						player.addEventListener('seeked', () => !closed && !editor && moduleOn('media-feedback') && feedback.click(), { once: true });
+						player.currentTime = item.draw.time;
+					}, { once: true });
+				} else {
+					player.play().catch(() => { /* 사용자가 직접 누른다 */ });
+				}
 			} else {
 				const image = el('img', 'viewer-image');
 				image.alt = item.label || '';
 				image.draggable = false;
 				image.decoding = 'async';
+				if (item.draw) {
+					image.addEventListener('load', () => {
+						if (!closed && !editor && moduleOn('media-feedback')) {
+							feedback.click();
+						}
+					}, { once: true });
+					image.addEventListener('error', () => { caption.textContent = '그림을 열지 못했습니다.'; });
+				}
 				image.src = item.src;
 				frame.appendChild(image);
 				target = image;
@@ -3693,7 +3845,10 @@
 		const canvas = document.createElement('canvas');
 		canvas.width = Math.max(1, Math.round(bitmap.width * scale));
 		canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-		canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		const context = canvas.getContext('2d');
+		context.fillStyle = '#fff'; // JPEG 는 투명한 곳을 검게 채운다
+		context.fillRect(0, 0, canvas.width, canvas.height);
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
 		const url = canvas.toDataURL('image/jpeg', 0.85);
 		return { name: (file.name || 'image').replace(/\.[^.]*$/, '') + '.jpg', mimeType: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), preview: url };
 	}
@@ -3730,7 +3885,9 @@
 		}
 		const data = await fileBase64(file);
 		const mimeType = AI_IMAGE.test(file.type) ? file.type : imageLike ? 'application/octet-stream' : (file.type || 'application/octet-stream');
-		return { name, mimeType, data, size: file.size, preview: AI_IMAGE.test(mimeType) ? 'data:' + mimeType + ';base64,' + data : undefined };
+		// 화면 정책(CSP)은 영상에 blob 주소만 허락한다. 첨부를 치울 때 releaseAttachments 로 놓아준다.
+		const video = /^video\//.test(file.type) || /\.(mp4|webm|mov|m4v)$/i.test(name) ? URL.createObjectURL(file) : undefined;
+		return { name, mimeType, data, size: file.size, video, preview: AI_IMAGE.test(mimeType) ? 'data:' + mimeType + ';base64,' + data : undefined };
 	}
 
 	/** 고른 파일들을 첨부 목록에 더한다. 수·크기 상한을 넘는 것은 알리고 뺀다. */
@@ -3765,22 +3922,114 @@
 		return list.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
 	}
 
-	/** 첨부 미리 보기 줄. 그림은 작은 그림, 파일은 이름 칩. × 로 뺀다. */
+	/** 보냈거나 뺀 첨부의 영상 주소를 놓아준다. */
+	function releaseAttachments(list) {
+		list.forEach(item => item.video && URL.revokeObjectURL(item.video));
+	}
+
+	/** 그린 그림은 AI 가 그림으로 받을 수 있는 크기(base64 로 약 5MB)를 넘기지 않는다. */
+	const DRAWN_BYTES = 3.6 * 1024 * 1024;
+	/** 사진은 PNG 로 담으면 몇 배로 커져 몇 장만 그려도 9MB 를 넘는다. 이보다 크면 JPEG 로 담는다. */
+	const DRAWN_PNG_BYTES = 700 * 1024;
+
+	/** 첨부에 그리다 적용하지 않은 것 (첨부 → { strokes, time }). 뒤로 가기로 닫혀도 다시 열면 이어서 그린다. */
+	const unapplied = new WeakMap();
+
+	/**
+	 * 입력창에 붙인 그림·영상을 팝업으로 열어 그리게 한다. 그림은 그린 그림으로 바꾸고, 영상은 그린 장면을 그 뒤에 더한다.
+	 * source 에 원본과 획을 남겨, 다시 열면 고쳐 그리거나 모두 지워 처음 첨부로 돌릴 수 있다.
+	 */
+	function openAttachment(list, attachment, changed) {
+		const video = !!attachment.video;
+		const source = attachment.source || { src: attachment.preview, strokes: [], base: attachment };
+		mediaViewer([{
+			kind: video ? 'video' : 'image',
+			src: video ? attachment.video : source.src,
+			label: attachment.name,
+			draw: {
+				time: unapplied.get(attachment)?.time,
+				strokes(time) {
+					const kept = unapplied.get(attachment);
+					return kept && (!video || Math.abs(kept.time - time) < 0.02) ? kept.strokes : video ? [] : source.strokes;
+				},
+				keep(strokes, time) {
+					const same = video ? !strokes.length : strokes.length === source.strokes.length && strokes.every((stroke, index) => stroke === source.strokes[index]);
+					if (same) {
+						unapplied.delete(attachment);
+					} else {
+						unapplied.set(attachment, { strokes, time });
+					}
+				},
+				apply(canvas, base, strokes, time) {
+					const to = openFiles(list);
+					const title = attachment.name.replace(/\.[^.]*$/, '');
+					let next = source.base;
+					if (video || strokes.length || !next) {
+						next = canvasAttachment(canvas, video ? title + ' ' + time.toFixed(1) + '초' : title.replace(/( 표시)?$/, ' 표시'), DRAWN_BYTES, DRAWN_PNG_BYTES);
+						next.source = { src: video ? base.toDataURL('image/jpeg', 0.92) : source.src, strokes, base: video ? undefined : source.base };
+					}
+					const at = to.indexOf(attachment);
+					const rest = video || at < 0 ? to : to.filter(item => item !== attachment);
+					if (rest.length >= ATTACH_MAX) {
+						throw new Error('첨부는 한 번에 ' + ATTACH_MAX + '개까지 보낼 수 있습니다.');
+					}
+					if (rest.reduce((sum, item) => sum + (item.size || 0), 0) + (next.size || 0) > ATTACH_BYTES) {
+						throw new Error('첨부는 모두 합쳐 9MB 까지 보낼 수 있습니다.');
+					}
+					to.splice(at < 0 ? to.length : video ? at + 1 : at, video || at < 0 ? 0 : 1, next);
+					unapplied.delete(attachment);
+					(previewRefresh.get(to) || changed)();
+					if (to !== list) {
+						toast('질문이 이미 닫혀 그린 그림을 이 대화의 입력칸에 붙였습니다.');
+						return true;
+					}
+				},
+			},
+		}], 0, {
+			onClose: () => unapplied.has(attachment) && toast('그린 것을 적용하지 않고 닫았습니다. 다시 열면 이어서 그릴 수 있습니다.'),
+		});
+	}
+
+	/** 첨부 목록을 지금 화면에 다시 그리는 함수. 그리거나 파일을 읽는 사이 화면이 새로 만들어져도(회전·접기) 새 화면의 줄을 고친다. */
+	const previewRefresh = new WeakMap();
+
+	/** 첨부 미리 보기 줄. 그림·영상은 썸네일(누르면 팝업에서 그린다), 파일은 이름 칩. × 로 뺀다. */
 	function drawAttachmentPreviews(box, list, changed) {
+		previewRefresh.set(list, changed);
 		box.textContent = '';
-		list.forEach((attachment, index) => {
-			const item = el('div', 'preview' + (attachment.preview ? '' : ' file'));
-			if (attachment.preview) {
-				const image = el('img');
-				image.src = attachment.preview;
-				image.alt = attachment.name;
-				item.appendChild(image);
+		list.forEach(attachment => {
+			const media = attachment.preview || attachment.video;
+			const item = el('div', 'preview' + (media ? '' : ' file'));
+			if (media) {
+				const open = button('preview-open' + (attachment.video ? ' video' : ''), '', () => {
+					if (!state.sending) {
+						openAttachment(list, attachment, changed);
+					}
+				});
+				open.setAttribute('aria-label', attachment.name + ' 크게 보고 그리기');
+				const image = el(attachment.video ? 'video' : 'img');
+				if (attachment.video) {
+					image.muted = true;
+					image.preload = 'metadata';
+					image.setAttribute('playsinline', '');
+					image.src = attachment.video + '#t=0.1';
+				} else {
+					image.src = attachment.preview;
+					image.alt = '';
+				}
+				open.appendChild(image);
+				item.appendChild(open);
 			} else {
 				item.appendChild(svgIcon('file'));
 				item.appendChild(el('span', 'preview-name', attachment.name));
 			}
 			const remove = button('preview-remove', '×', () => {
-				list.splice(index, 1);
+				const at = list.indexOf(attachment);
+				if (state.sending || at < 0) {
+					return;
+				}
+				list.splice(at, 1);
+				releaseAttachments([attachment]);
 				changed();
 			});
 			remove.setAttribute('aria-label', attachment.name + ' 빼기');
@@ -3789,18 +4038,29 @@
 		});
 	}
 
-	/** 첨부 단추와 숨은 파일 고르기. 사진·파일 모두 고를 수 있다 (앱은 휴대폰의 파일 고르기 창을 연다). */
-	function attachPicker(listOf, changed) {
+	/** 첨부 단추와 숨은 파일 고르기. 사진·파일 모두 고를 수 있다 (앱은 휴대폰의 파일 고르기 창을 연다). input 을 주면 그 칸에 붙여넣은 그림도 받는다. */
+	function attachPicker(listOf, changed, input) {
 		const picker = el('input');
 		picker.type = 'file';
 		picker.multiple = true;
 		picker.hidden = true;
 		const attach = iconButton('attach', '사진·파일 첨부', () => picker.click());
-		picker.addEventListener('change', async () => {
+		const add = async files => {
+			const list = listOf();
+			await addAttachments(list, files);
+			(previewRefresh.get(list) || changed)();
+		};
+		picker.addEventListener('change', () => {
 			const files = Array.from(picker.files || []);
 			picker.value = '';
-			await addAttachments(listOf(), files);
-			changed();
+			return add(files);
+		});
+		input?.addEventListener('paste', event => {
+			const files = Array.from(event.clipboardData?.files || []);
+			if (files.length && !state.sending) {
+				event.preventDefault();
+				add(files);
+			}
 		});
 		return { picker, attach };
 	}
@@ -3819,8 +4079,8 @@
 		const box = el('footer', 'composer');
 		const previews = el('div', 'previews');
 		const line = el('div', 'composer-line');
-		const { picker, attach } = attachPicker(() => state.attachments, () => showPreviews());
 		const input = el('textarea');
+		const { picker, attach } = attachPicker(() => state.attachments, () => showPreviews(), input);
 		input.rows = 1;
 		input.placeholder = '메시지';
 		input.setAttribute('aria-label', '메시지');
@@ -3884,7 +4144,7 @@
 			refresh();
 			const sentText = input.value;
 			try {
-				const attachments = attachmentPayload(state.attachments);
+				const attachments = attachmentPayload(withPickFiles(sessionId, text, state.attachments));
 				const message = withPicks(sessionId, text);
 				if (reviewKey) {
 					await api('/api/review-feedback', { issueKey: reviewKey, previous: 'review', sessionId, message, attachments }, uploadTimeout(attachments));
@@ -3896,6 +4156,7 @@
 				saveDrafts(true);
 				if (composer?.input !== input || input.value !== sentText) return;
 				input.value = '';
+				releaseAttachments(state.attachments);
 				state.attachments = [];
 				showPreviews();
 				grow();
@@ -4382,7 +4643,9 @@
 			}
 		};
 		const onKey = event => {
-			if (event.key === 'Escape') {
+			// 판 위에 그림을 크게 열어 두었으면 그 창이 받을 키다.
+			const viewer = document.querySelector('body > .viewer');
+			if (event.key === 'Escape' && (!viewer || viewer.contains(overlay))) {
 				close();
 			}
 		};
@@ -5917,7 +6180,7 @@
 			drawAttachmentPreviews(previews, state.commandAttachments, showPreviews);
 			refresh();
 		};
-		const { picker, attach } = attachPicker(() => state.commandAttachments, showPreviews);
+		const { picker, attach } = attachPicker(() => state.commandAttachments, showPreviews, input);
 		const refresh = () => {
 			const hasText = !!input.value.trim();
 			const busy = quickTargets();
@@ -6200,6 +6463,7 @@
 		state.commandDraft = '';
 		saveDrafts(true);
 		manage.command.grow();
+		releaseAttachments(state.commandAttachments);
 		state.commandAttachments = [];
 		manage.command.showPreviews();
 	}
@@ -7698,6 +7962,7 @@
 			return false;
 		}
 		if (creatingSession || location.hash !== from || state.newDraft !== draft || (viewer && !viewer.isConnected)) return false;
+		releaseAttachments(newAttachments);
 		newAttachments = attachments;
 		state.newDraft = { ...draft, reportFile: undefined, ...fields, hadScreen: !!attachments.length };
 		saveDrafts(true);
@@ -8552,22 +8817,30 @@
 			input.placeholder = owner.name + '에게 피드백';
 			input.setAttribute('aria-label', input.placeholder);
 			input.maxLength = 20000;
+			const files = [];
+			const previews = el('div', 'previews');
+			const showPreviews = () => drawAttachmentPreviews(previews, files, showPreviews);
+			const { picker, attach } = attachPicker(() => files, showPreviews, input);
 			const send = button('primary', '피드백 보내기', async () => {
 				const message = input.value;
 				if (!message.trim() || send.disabled) { return; }
-				send.disabled = input.readOnly = true;
+				send.disabled = input.readOnly = previews.inert = attach.disabled = true;
 				try {
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message: withPicks(owner.id, message) });
+					const attachments = attachmentPayload(withPickFiles(owner.id, message, files));
+					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message: withPicks(owner.id, message), attachments }, uploadTimeout(attachments));
+					releaseAttachments(files);
 					closeQuestions(owner.id, message);
 					close();
 					toast('검토 피드백 전송 완료');
 					refreshTask();
 				} catch (error) {
 					toast(error.message || '피드백 전송 실패');
-					send.disabled = input.readOnly = false;
+					send.disabled = input.readOnly = previews.inert = attach.disabled = false;
 				}
 			});
-			body.append(input, send);
+			const line = el('div', 'attach-line');
+			line.append(picker, attach, previews);
+			body.append(input, line, send);
 			input.focus();
 		});
 	}
@@ -8877,10 +9150,22 @@
 		if (state.newDraft.reportFile) {
 			form.appendChild(el('div', 'label', '피드백 대상 원본 · ' + state.newDraft.reportFile.name));
 		}
-		if (state.newDraft.hadScreen) {
-			const screen = el('div', 'label', newAttachments.length ? '화면 1장 첨부 · 새로고침 시 사라집니다.' : '첨부 화면이 사라졌습니다. 원본에서 다시 첨부하거나 첨부 없이 진행하세요.');
-			screen.appendChild(button('chip-button', newAttachments.length ? '첨부 삭제' : '첨부 없이 진행', () => {
-				newAttachments = [];
+		const attachLine = el('div', 'attach-line');
+		const previews = el('div', 'previews');
+		const showPreviews = () => {
+			// 첨부는 새로고침하면 사라진다. 사라졌는지 알 수 있게 있었다는 것만 남긴다.
+			state.newDraft.hadScreen = newAttachments.length > 0;
+			saveDrafts(true);
+			form.querySelector('.lost-attachments')?.remove();
+			drawAttachmentPreviews(previews, newAttachments, showPreviews);
+		};
+		const { picker, attach } = attachPicker(() => newAttachments, showPreviews, message);
+		attachLine.append(picker, attach, previews);
+		form.appendChild(attachLine);
+		drawAttachmentPreviews(previews, newAttachments, showPreviews);
+		if (state.newDraft.hadScreen && !newAttachments.length) {
+			const screen = el('div', 'label lost-attachments', '첨부가 사라졌습니다. 다시 첨부하거나 첨부 없이 진행하세요.');
+			screen.appendChild(button('chip-button', '첨부 없이 진행', () => {
 				state.newDraft.hadScreen = false;
 				saveDrafts(true);
 				screen.remove();
@@ -8914,8 +9199,9 @@
 				const selection = picked?.kind === chosen ? picked : state.newDraft.settings;
 				const settings = selection?.kind === chosen ? { model: selection.model, effort: selection.effort, permissionMode: selection.permissionMode } : {};
 				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, reportFile: draft.reportFile, cwd: folder.value.trim(), ...settings,
-					...(newAttachments.length ? { attachments: newAttachments } : {}) }, uploadTimeout(newAttachments));
+					...(newAttachments.length ? { attachments: attachmentPayload(newAttachments) } : {}) }, uploadTimeout(newAttachments));
 				if (state.newDraft !== draft) { toast('세션을 만들었습니다.'); return; }
+				releaseAttachments(newAttachments);
 				newAttachments = [];
 				state.newDraft = { name: '', message: '', kind: '' };
 				saveDrafts(true);
@@ -9922,7 +10208,7 @@
 		const row = el('div', 'notify-row');
 		panel.appendChild(row);
 		function tasks(body) {
-			let items = [], removed = false, pending = false;
+			let items = [], attachable = false, removed = false, pending = false;
 			const query = sheetSearch(body, '일감 번호 · 제목 · 목적 · 세션 검색', draw);
 			const toggle = button('chip-button', '', () => { removed = !removed; draw(); });
 			const list = el('div');
@@ -9932,7 +10218,9 @@
 				pending = true;
 				list.textContent = '일감 불러오는 중…';
 				try {
-					items = (await api('/api/tasks')).tasks;
+					const result = await api('/api/tasks');
+					items = result.tasks;
+					attachable = result.attachable === true; // 옛 PC 는 진행 중 일감 피드백의 첨부를 말없이 버린다
 				} catch (error) {
 					items = [];
 					toast(error.message || '일감 조회 실패');
@@ -9962,17 +10250,18 @@
 			function controls(item, task) {
 				const issueKey = task.issueKey;
 				let saving = false;
-				async function change(path, patch, label, input, text) {
+				async function change(path, patch, label, input, text, sent) {
 					if (saving) { return; }
 					saving = true;
 					try {
 						if (!input && !await ask(label, issueKey + ' · ' + (task.title || ''), label)) { return; }
 						if (!item.isConnected) { return; }
-						await api(path, { issueKey, previous: task.status, ...patch });
+						await api(path, { issueKey, previous: task.status, ...patch }, uploadTimeout(patch.attachments || []));
 						toast(label + ' 완료');
 						if (input) {
 							closeQuestions(patch.sessionId, text);
 							if (input.value.trim() === text) { input.value = ''; }
+							sent();
 						} else {
 							state.tasks = null;
 							await reload();
@@ -10003,11 +10292,30 @@
 					input.placeholder = owner.name + '에게 피드백';
 					input.setAttribute('aria-label', input.placeholder);
 					input.maxLength = 20000;
-					item.append(input, button('secondary', '피드백 보내기', () => {
+					const files = [];
+					const line = el('div', 'attach-line');
+					const previews = el('div', 'previews');
+					const showPreviews = () => drawAttachmentPreviews(previews, files, showPreviews);
+					if (attachable) {
+						const { picker, attach } = attachPicker(() => files, showPreviews, input);
+						line.append(picker, attach, previews);
+					}
+					item.append(input, line, button('secondary', '피드백 보내기', () => {
 						const text = input.value.trim();
-						if (text) {
-							change('/api/board/feedback', { sessionId: owner.id, message: withPicks(owner.id, text) }, '피드백 전송', input, text);
+						if (!text) {
+							if (files.length) { toast('첨부와 함께 피드백을 적으세요.'); }
+							return;
 						}
+						const mine = [...files];
+						try {
+							const attachments = attachmentPayload(withPickFiles(owner.id, text, mine));
+							change('/api/board/feedback', { sessionId: owner.id, message: withPicks(owner.id, text), attachments }, '피드백 전송', input, text, () => {
+								// 보내는 사이 새로 붙이거나 그린 것은 남긴다.
+								files.splice(0, files.length, ...files.filter(file => !mine.includes(file)));
+								releaseAttachments(mine);
+								showPreviews();
+							});
+						} catch (error) { toast(error.message); }
 					}));
 				}
 			}
@@ -10975,6 +11283,7 @@
 				state.seek = null;
 			}
 			state.rev = 0;
+			releaseAttachments(state.attachments);
 			state.attachments = [];
 			restartWait();
 		}

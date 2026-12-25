@@ -443,4 +443,35 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 		phone.closeQuestions('a', '색은 나중에');
 		assert.deepEqual([closed, [...state.answers.keys()]], [['q1', 'q4', 'q7'], ['q6', 'q3', 'q5']]);
 	});
+
+	test('질문에 붙인 첨부는 질문을 닫는 글과 다시 물은 카드를 따라간다', () => {
+		const ask = (id, items, more) => ({ sessionId: 'a', cards: 1, entry: { id, questionKind: 'question', title: '질문', options: [], items, ...more } });
+		const state = { snapshot: { questions: [ask('q1', [{ id: '1', title: '상자는?', options: [] }]), ask('q2', [{ id: '1', title: '나무는?', options: [] }], { questionKind: 'question' })] }, answers: new Map() }, released = [];
+		const phone = phoneCode('	function questionItems(', '	/** 그 세션의 대화를 열고', ['withPicks', 'withPickFiles', 'closeQuestions', 'carryAnswer', 'filesOf', 'openFiles'],
+			{ state, saveDrafts: () => { }, forgetQuestion: () => { }, releaseAttachments: list => released.push(...list.map(file => file.name)), ATTACH_MAX: 3, ATTACH_BYTES: 100 });
+		const files = phone.filesOf('q1', '1');
+		files.push({ name: '표시.jpg', size: 10 });
+		const typed = [{ name: '글.png', size: 10 }];
+		assert.equal(phone.withPicks('a', '이대로'), '이대로\n\n[질문 답변 · 고르던 것까지]\n- 상자는? → 첨부: 표시.jpg');
+		assert.deepEqual(phone.withPickFiles('a', '이대로', typed).map(file => file.name), ['글.png', '표시.jpg']);
+		assert.deepEqual([phone.withPickFiles('a', '/compact', typed), phone.withPickFiles('b', '안녕', typed)], [typed, typed]);
+		assert.throws(() => phone.withPickFiles('a', '이대로', [...typed, ...typed, ...typed]), /질문에 붙인 첨부/);
+		// 다시 물은 카드: 같은 목록이 그대로 옮겨 가야 열어 둔 그리기 창의 «적용» 이 새 카드에 붙는다.
+		phone.carryAnswer({ id: 'q3' }, [{ id: '2', before: ['q1', '1'] }]);
+		assert.equal(phone.filesOf('q3', '2'), files);
+		assert.deepEqual(phone.filesOf('q1', '1'), []);
+		phone.filesOf('q2', '1').push({ name: '나무.png', size: 1 });
+		phone.closeQuestions('a', '이대로');
+		assert.deepEqual([released, phone.filesOf('q2', '1')], [['나무.png'], []]);
+		// 그리는 사이 다른 기기에서 답해 닫힌 질문: 보고 있는 대화의 입력칸에 붙이고, 대화가 없으면 알린다.
+		Object.assign(state, { attachments: [], entries: [{ id: 'q3' }] });
+		assert.equal(phone.openFiles(files), files);
+		state.entries = [{ id: 'q3', answer: '2' }];
+		assert.equal(phone.openFiles(files), state.attachments);
+		assert.equal(phone.openFiles(typed), typed);
+		state.entries = null;
+		assert.throws(() => phone.openFiles(files), /질문이 이미 닫혀/);
+		state.snapshot.questions = [ask('q3', [{ id: '2', title: '상자는?', options: [] }])];
+		assert.equal(phone.openFiles(files), files);
+	});
 });

@@ -1,6 +1,7 @@
 import { ExternalLink, FolderOpen, PencilLine, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { captureFrame } from '../lib/captureFrame';
 import { native } from '../lib/engine';
 import { localVideoUrl, openLocalFile } from '../lib/localFiles';
 import { toast } from '../lib/store';
@@ -65,21 +66,12 @@ function Viewer({ src, path, sessionId, reportText }: VideoSource) {
 			return;
 		}
 		video.pause();
-		if (video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
-			toast('프레임을 불러온 뒤 다시 시도하세요', 'info');
-			return;
-		}
 		try {
-			const canvas = document.createElement('canvas');
-			canvas.width = video.videoWidth;
-			canvas.height = video.videoHeight;
-			const context = canvas.getContext('2d');
-			if (!context) {
-				throw new Error('캔버스 초기화 실패');
+			const canvas = captureFrame(video);
+			if (!canvas) {
+				toast('프레임을 불러온 뒤 다시 시도하세요', 'info');
+				return;
 			}
-			context.drawImage(video, 0, 0);
-			// 다른 출처의 영상으로 캔버스 읽기가 막히면 편집 전에 알린다.
-			context.getImageData(0, 0, 1, 1);
 			openMediaFeedback(canvas, path, sessionId, video.currentTime, reportText);
 		} catch {
 			toast('현재 영상 프레임을 캡처하지 못했습니다', 'error');

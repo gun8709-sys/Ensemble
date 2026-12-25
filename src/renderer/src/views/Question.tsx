@@ -6,15 +6,17 @@ import { Check, CheckCircle2, ListChecks, MessageCircleQuestion, MessageSquareQu
 import { useMemo, useState } from 'react';
 import type { IPendingQuestion, IQuestionEntry, IQuestionItem, IQuestionOption, IQuestionPick } from '@core/sessionHub';
 import { optionImages, pickText, questionItems } from '@core/sessionQuestion';
+import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Markdown } from '../components/Markdown';
 import { CONTEXT_PLACE, type IQuestionPictures, optionPlace, Pictures, useQuestionPictures } from '../components/QuestionPictures';
 import { Chip, EASE, IconButton } from '../components/ui';
+import { clearSentAttachments, useAllAttachments } from '../lib/attachments';
 import { useDraft } from '../lib/drafts';
 import { hub } from '../lib/engine';
 import { cx } from '../lib/format';
 import { openChat } from '../lib/nav';
 import { carryDraft } from '../lib/openPicks';
-import { hasAnswer, type IDraftAnswer, type IDraftPick, questionDraftKey, readDraft } from '../lib/questionDraft';
+import { hasAnswer, type IDraftAnswer, type IDraftPick, questionDraftKey, questionFilesKey, readDraft } from '../lib/questionDraft';
 import { attempt, toast, useStore } from '../lib/store';
 
 /** 카드를 넓게 보여야 하는 질문: 질문이 여럿이거나 그림·미리 보기를 견주어 고른다. */
@@ -99,6 +101,35 @@ function waitNote(question: IPendingQuestion | undefined): string | undefined {
 	return !question?.cards ? undefined : question.cards > 1 ? `이 세션의 질문 카드 ${question.cards}장에 모두 답하면 이어서 진행합니다` : question.answered ? `먼저 답한 카드 ${question.answered}장과 함께 넘깁니다` : undefined;
 }
 
+/** 질문 하나에 직접 답하는 칸. 그림·파일도 붙인다. */
+function FreeAnswer({ place, label, text, disabled, joined, onText, onEnter, onSend }: { place: string; label: string; text: string; disabled: boolean; joined: boolean; onText: (text: string) => void; onEnter: () => void; onSend?: () => void }) {
+	const { attachments, remove, open, pick, onPaste, dropProps, dragging } = useAttachments(place);
+	return (
+		<div {...(disabled ? {} : dropProps)} className={cx('mt-2 rounded-xl border bg-panel p-1 focus-within:border-accent', dragging ? 'border-accent' : 'border-line')}>
+			<AttachmentStrip attachments={attachments} onOpen={open} onRemove={attachment => { if (!disabled) { remove(attachment); } }} className="px-2 pb-1 pt-2" />
+			<div className="flex items-end gap-1">
+				<AttachButton onPick={() => { if (!disabled) { pick(); } }} />
+				<textarea
+					rows={1}
+					value={text}
+					aria-label={label}
+					onPaste={disabled ? undefined : onPaste}
+					onChange={event => onText(event.target.value)}
+					onKeyDown={event => {
+						if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+							event.preventDefault();
+							onEnter();
+						}
+					}}
+					placeholder={joined ? '직접 답하기 · 고른 것에 덧붙이기' : '직접 답하기'}
+					className="max-h-32 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none [field-sizing:content] placeholder:text-faint"
+				/>
+				{onSend && <IconButton icon={Send} label="답 보내기" tone="accent" disabled={(!text.trim() && !attachments.length) || disabled} onClick={onSend} />}
+			</div>
+		</div>
+	);
+}
+
 /** compact: 관리창처럼 대화 밖에서 보일 때. 대화의 이 질문 자리로 가는 단추를 둔다. */
 export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessionId: string; sessionName?: string; entry: IQuestionEntry; compact?: boolean }) {
 	useState(() => carryDraft(sessionId, entry));
@@ -117,7 +148,11 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 	const many = canPickMany && !!saved.many;
 	/** 고르기만 하고 나중에 보낸다. 아니면 선택지를 누르는 즉시 보낸다. */
 	const picking = !permission && (!single || !!items[0].multiple || many);
-	const done = items.filter(item => hasAnswer(pickOf(item))).length;
+	const attached = useAllAttachments();
+	const placeOf = (item: IQuestionItem) => questionFilesKey(sessionId, entry.id, item.id);
+	const filesOf = (item: IQuestionItem) => attached.get(placeOf(item)) ?? [];
+	const filled = (item: IQuestionItem) => hasAnswer(pickOf(item)) || filesOf(item).length > 0;
+	const done = items.filter(filled).length;
 	const complete = done === items.length;
 
 	const save = (next: IDraftAnswer) => setDraft(next.many || Object.values(next.picks).some(pick => pick.values.length || pick.text) ? JSON.stringify(next) : '');
@@ -132,9 +167,10 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 		setSending(false);
 		if (ok) {
 			clear();
+			items.forEach(item => clearSentAttachments(placeOf(item), filesOf(item)));
 		}
 	};
-	const toPick = (item: IQuestionItem, pick: IDraftPick): IQuestionPick => ({ id: item.id, values: pick.values, ...(pick.text.trim() && { text: pick.text.trim() }) });
+	const toPick = (item: IQuestionItem, pick: IDraftPick): IQuestionPick => ({ id: item.id, values: pick.values, ...(pick.text.trim() && { text: pick.text.trim() }), ...(filesOf(item).length && { attachments: filesOf(item) }) });
 	const send = () => {
 		if (complete) {
 			void answer(items.map(item => toPick(item, pickOf(item))));
@@ -146,7 +182,7 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 		const pick = pickOf(item);
 		if (!picking) {
 			// 쓰던 글이 있으면 고른 것과 함께 보낸다.
-			void answer(permission || !pick.text.trim() ? value : [toPick(item, { ...pick, values: [value] })]);
+			void answer(permission || (!pick.text.trim() && !filesOf(item).length) ? value : [toPick(item, { ...pick, values: [value] })]);
 		} else if (pick.values.includes(value)) {
 			change(item, { values: pick.values.filter(other => other !== value) });
 		} else {
@@ -191,7 +227,7 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 					return (
 						<div key={item.id} role="group" aria-label={item.title} className={cx('min-w-0', !single && 'mt-2 rounded-xl border border-line bg-panel/50 p-2.5')}>
 							<div className={cx('flex items-start gap-1.5 text-[13px] font-medium', single && 'mt-1.5')}>
-								{!single && <span className={cx('mt-px flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 text-[11px] font-semibold tabular-nums', hasAnswer(pick) ? 'bg-accent text-white' : 'bg-sunken text-muted')}>{hasAnswer(pick) ? <Check size={11} strokeWidth={3} aria-label="답함" /> : index + 1}</span>}
+								{!single && <span className={cx('mt-px flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 text-[11px] font-semibold tabular-nums', filled(item) ? 'bg-accent text-white' : 'bg-sunken text-muted')}>{filled(item) ? <Check size={11} strokeWidth={3} aria-label="답함" /> : index + 1}</span>}
 								{/* 권한 요청의 제목에는 실행할 명령이 들어 있다. 마크다운으로 그리면 *·_ 가 사라져 다른 명령으로 보이고, 명령 속 그림 주소를 저절로 읽는다. */}
 								<div className="min-w-0 flex-1">{permission ? <span className="selectable [overflow-wrap:anywhere]">{item.title}</span> : <Markdown sessionId={sessionId} text={item.title} />}</div>
 								{!answered && multiple && <Chip tone="accent" className="shrink-0"><ListChecks size={11} />여러 개</Chip>}
@@ -210,27 +246,16 @@ export function QuestionCard({ sessionId, sessionName, entry, compact }: { sessi
 										</div>
 									)}
 									{entry.allowFreeText && (
-										<div className="mt-2 flex items-end gap-1 rounded-xl border border-line bg-panel p-1 focus-within:border-accent">
-											<textarea
-												rows={1}
-												value={pick.text}
-												aria-label={`${item.title} 직접 답하기`}
-												onChange={event => change(item, { text: event.target.value })}
-												onKeyDown={event => {
-													if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-														event.preventDefault();
-														if (picking) {
-															send();
-														} else if (pick.text.trim()) {
-															void answer(pick.text.trim());
-														}
-													}
-												}}
-												placeholder={picking && item.options.length ? '직접 답하기 · 고른 것에 덧붙이기' : '직접 답하기'}
-												className="max-h-32 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none [field-sizing:content] placeholder:text-faint"
-											/>
-											{!picking && <IconButton icon={Send} label="답 보내기" tone="accent" disabled={!pick.text.trim() || sending} onClick={() => void answer(pick.text.trim())} />}
-										</div>
+										<FreeAnswer place={placeOf(item)} label={`${item.title} 직접 답하기`} text={pick.text} disabled={sending} joined={picking && item.options.length > 0}
+											onText={text => change(item, { text })}
+											onEnter={() => {
+												if (picking) {
+													send();
+												} else if (filled(item)) {
+													void answer(filesOf(item).length ? [toPick(item, pick)] : pick.text.trim());
+												}
+											}}
+											onSend={picking ? undefined : () => void answer(filesOf(item).length ? [toPick(item, pick)] : pick.text.trim())} />
 									)}
 								</>
 							)}

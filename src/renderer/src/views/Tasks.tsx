@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
 import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor, taskWorkSession } from '@core/taskFlow';
 import { taskReports } from '@core/taskReport';
+import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { ApproveButton } from '../components/ApproveTask';
 import { Tip } from '../components/Floating';
 import { confirmAction } from '../components/Prompt';
@@ -23,7 +24,8 @@ import { cx, formatAgo, formatClock, formatDuration, oneLine } from '../lib/form
 import { useModule } from '../lib/modules';
 import { FIND_KEY, useFindKey } from '../lib/hooks';
 import { navigate, openChat } from '../lib/nav';
-import { withPicks } from '../lib/openPicks';
+import { dropAttachments } from '../lib/attachments';
+import { pickedFiles, withPicks } from '../lib/openPicks';
 import { attempt, toast, useStore } from '../lib/store';
 import { useDetailZoom } from '../components/useDetailZoom';
 import { usePanelWidth } from '../components/usePanelWidth';
@@ -319,7 +321,10 @@ function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITas
 }
 
 function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTaskTeam> }) {
-	const [text, setText, clear] = useDraft(`feedback:${task.issueKey}:${team.owner?.id}`);
+	const place = `feedback:${task.issueKey}:${team.owner?.id}`;
+	const [text, setText, clear] = useDraft(place);
+	const { attachments, remove, open, pick, onPaste, dropProps, dragging } = useAttachments(place);
+	const [sending, setSending] = useState(false);
 	const work = useWorkSession(task);
 	const review = task.status === 'review';
 	const session = review ? (work?.working ? work.session : undefined) : team.owner?.session;
@@ -330,25 +335,40 @@ function Feedback({ task, team }: { task: ITask; team: ReturnType<typeof useTask
 	}
 	const send = async () => {
 		const value = [review && draft?.message, text.trim()].filter(Boolean).join('\n');
-		if (!value) {
+		if (sending) {
 			return;
 		}
-		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, withPicks(session.id, review ? value : `[${task.issueKey}] 피드백: ${value}`), review ? task.issueKey : undefined, review && draft ? [draft.file] : undefined).then(() => true), '보내지 못했습니다');
+		if (!value) {
+			if (attachments.length) {
+				toast('첨부와 함께 피드백을 적으세요', 'error');
+			}
+			return;
+		}
+		setSending(true);
+		const message = review ? value : `[${task.issueKey}] 피드백: ${value}`;
+		const files = [...attachments, ...pickedFiles(session.id, message)];
+		const ok = await attempt(hub.sendBetweenSessions(undefined, session.id, withPicks(session.id, message), review ? task.issueKey : undefined, [...(review && draft ? [draft.file] : []), ...files]).then(() => true), '보내지 못했습니다');
+		setSending(false);
 		if (ok) {
 			clear();
+			dropAttachments(files);
 			if (review && draft) clearMediaDraft(draftKey);
 			toast(`${session.name}에게 피드백을 보냈습니다`, 'ok');
 		}
 	};
 	return (
-		<div className="flex items-end gap-1 rounded-xl border border-line bg-sunken p-1 focus-within:border-accent">
+		<div {...(sending ? {} : dropProps)} className={cx('rounded-xl border bg-sunken p-1 focus-within:border-accent', dragging ? 'border-accent' : 'border-line')}>
+			<AttachmentStrip attachments={attachments} onOpen={open} onRemove={attachment => { if (!sending) { remove(attachment); } }} className="px-2 pb-1 pt-2" />
+			<div className="flex items-end gap-1">
+			<AttachButton onPick={() => { if (!sending) { pick(); } }} />
 			{review && draft && <button type="button" className="max-w-[35%] text-left" title="화면 피드백 첨부 제거" onClick={() => clearMediaDraft(draftKey)}>
 				<img className="h-14 rounded" alt="화면 피드백" src={'data:' + draft.file.mimeType + ';base64,' + draft.file.data} />
 				<span className="block max-h-24 overflow-auto whitespace-pre-wrap break-all text-xs">{draft.message}</span>× 제거
 			</button>}
 			<span className="max-w-[35%] truncate px-1.5 py-1.5 text-[11px] font-medium text-accent" title={session.name}>받는 세션 · {session.name}</span>
-			<textarea rows={1} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={review ? '검토 피드백 입력' : '피드백 입력'} className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
-			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={!text.trim() && !(review && draft)} onClick={() => void send()} />
+			<textarea rows={1} value={text} readOnly={sending} onPaste={sending ? undefined : onPaste} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={review ? '검토 피드백 입력' : '피드백 입력'} className="max-h-28 min-h-8 flex-1 resize-none bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-faint" />
+			<IconButton icon={Send} label="피드백 보내기" tone="accent" disabled={sending || (!text.trim() && !(review && draft))} onClick={() => void send()} />
+			</div>
 		</div>
 	);
 }

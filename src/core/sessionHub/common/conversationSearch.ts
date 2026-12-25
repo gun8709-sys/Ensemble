@@ -4,6 +4,7 @@
 
 import { withoutImageMarkdown } from './reportFiles.js';
 import type { ITaskEvent, SessionEntry } from './sessionHub.js';
+import { withoutAnswerPaths } from './sessionQuestion.js';
 
 /** 검색어를 낱말로 나눈다. */
 export function searchWords(query: string): string[] {
@@ -20,8 +21,8 @@ export function entryText(entry: SessionEntry): string | undefined {
 	switch (entry.type) {
 		case 'assistant': return entry.text;
 		// 합쳐진 도우미 대화의 끝에는 도우미의 마지막 답이 한 번 더 적혀 있다.
-		case 'user': return /^helper:[^:]+:end$/.test(entry.id) ? undefined : entry.text;
-		case 'question': return [entry.title, entry.detail, ...entry.options.map(option => option.label), entry.answer].filter(Boolean).join('\n');
+		case 'user': return /^helper:[^:]+:end$/.test(entry.id) ? undefined : withoutAnswerPaths(entry.text);
+		case 'question': return [entry.title, entry.detail, ...entry.options.map(option => option.label), entry.answer && withoutAnswerPaths(entry.answer)].filter(Boolean).join('\n');
 		default: return undefined;
 	}
 }

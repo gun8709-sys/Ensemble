@@ -20,6 +20,11 @@ export function questionDraftKey(sessionId: string, entryId: string): string {
 	return `q:${sessionId}:${entryId}`;
 }
 
+/** 질문 하나의 직접 답하기 칸에 붙인 첨부의 자리 (lib/attachments). */
+export function questionFilesKey(sessionId: string, entryId: string, itemId: string): string {
+	return `${questionDraftKey(sessionId, entryId)}:${itemId}`;
+}
+
 /** 저장해 둔 답. 예전에는 직접 쓰던 글만 저장했으므로, 그 글은 첫 질문의 것으로 읽는다. 모양이 맞지 않는 값과 없는 선택지는 버린다. */
 export function readDraft(draft: string, items: readonly IQuestionItem[]): IDraftAnswer {
 	let saved: { many?: unknown; picks?: Record<string, { values?: unknown; text?: unknown } | null> } | null | undefined;

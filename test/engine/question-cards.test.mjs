@@ -1,8 +1,8 @@
 // 인수 시나리오: 한 카드에서 여러 질문과 여러 개 고르기, 선택지 그림을 빠뜨리지 않기.
 
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { compiled, openHub, parseAgentQuestion, removeDir, until, untilSettled } from './helpers.mjs';
 
@@ -284,6 +284,30 @@ describe('질문 카드에 답하기', () => {
 		assert.deepEqual(answered.picks, [{ id: '1', values: ['1'] }, { id: '2', values: ['1', '3'], text: '키 작은 것으로' }]);
 		assert.deepEqual(await core.getPendingQuestions(), []);
 		await agent.reply('꾸몄습니다.');
+		await untilSettled(core, session.id);
+	});
+
+	test('답에 붙인 그림은 저장해 그 경로를 답 끝에 적고, 그림만 붙여도 답이 된다', async () => {
+		const { core } = hub;
+		const session = await core.createSession({ kind: 'claude', name: '그림 답' });
+		await core.sendMessage(session.id, '화면을 고쳐 주세요', []);
+		const agent = hub.agentFor(session.id);
+		const attachments = [{ name: '표시한 화면.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }];
+		for (const [pick, expected] of [
+			[{ id: '1', values: ['2'], text: '여기 ' }, /^2\. 목록\n덧붙임: 여기\n첨부 파일: (.+\.png)$/],
+			[{ id: '1', values: [] }, /^첨부 파일: (.+\.png)$/],
+		]) {
+			await agent.reply('질문: 어떤 화면으로 할까요?\n1. 카드\n2. 목록');
+			await untilSettled(core, session.id);
+			await core.answerQuestion(session.id, (await cardOf(session)).id, [{ ...pick, attachments }]);
+			const [, file] = agent.sent.at(-1).text.match(expected) ?? assert.fail(agent.sent.at(-1).text);
+			assert.equal((await readFile(file)).toString('base64'), attachments[0].data);
+			assert.equal(JSON.stringify((await cardOf(session)).picks).includes(attachments[0].data), false, '그림 내용은 기록에 남기지 않는다');
+			const kept = await readdir(dirname(file));
+			await core.answerQuestion(session.id, (await cardOf(session)).id, [{ ...pick, attachments }]);
+			assert.deepEqual(await readdir(dirname(file)), kept, '이미 답한 질문에 다시 보낸 첨부는 저장하지 않는다');
+		}
+		await agent.reply('고쳤습니다.');
 		await untilSettled(core, session.id);
 	});
 

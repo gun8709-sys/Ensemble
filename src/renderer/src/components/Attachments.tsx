@@ -1,15 +1,18 @@
-// 입력창 첨부 (세션 대화 입력창과 관리창 지시 입력창이 함께 쓴다).
+// 입력창 첨부 (대화·관리창 지시·일감 피드백·질문 답·새 세션 피드백의 입력창이 함께 쓴다).
 // 이미지는 붙여넣기·끌어 놓기로, 아무 파일은 클립 단추·끌어 놓기로 붙인다.
+// 붙인 그림·영상은 썸네일로 보이고, 누르면 별도 창에서 크게 보며 펜으로 그려 첨부에 바로 적용한다 (AttachmentEditor).
 // 경로를 아는 파일은 경로만, 경로가 없는 그림(붙여넣은 캡처 등)은 base64 로 보낸다. 엔진이 받아 세션에 같은 길로 넘긴다.
 
-import { Image as ImageIcon, Paperclip, X } from 'lucide-react';
+import { Film, Paperclip, Play, X } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { trustedMimeType } from '@core/attachmentTypes';
 import type { ISessionAttachment } from '@core/sessionHub';
+import { clearSentAttachments, updateAttachments, useAttachmentList } from '../lib/attachments';
 import { native } from '../lib/engine';
-import { basename } from '../lib/format';
-import { attachmentImage, type IViewerImage, ZoomableImage } from './ImageViewer';
+import { basename, cx } from '../lib/format';
 import { toast } from '../lib/store';
+import { attachmentMedia, openAttachment } from './AttachmentEditor';
+import { Tip } from './Floating';
 import { IconButton } from './ui';
 
 /** PC 경로의 파일 첨부. 에이전트가 그림으로 받는 PNG·JPEG·GIF·WebP 만 그림으로 적고 나머지는 일반 파일이다. */
@@ -30,9 +33,9 @@ export function readImage(file: File): Promise<ISessionAttachment> {
 	});
 }
 
-/** 입력창 첨부 상태와 붙이기 동작 (클립 단추·붙여넣기·끌어 놓기). */
-export function useAttachments() {
-	const [attachments, setAttachments] = useState<ISessionAttachment[]>([]);
+/** 입력창 첨부 상태와 붙이기 동작 (클립 단추·붙여넣기·끌어 놓기). place 는 입력창의 자리 (쓰다 만 글의 자리와 같다). */
+export function useAttachments(place: string) {
+	const attachments = useAttachmentList(place);
 	const [dragging, setDragging] = useState(false);
 
 	const addFiles = useCallback(async (files: readonly File[]) => {
@@ -40,11 +43,11 @@ export function useAttachments() {
 		for (const file of files) {
 			const path = native?.pathForFile?.(file) ?? '';
 			if (path) {
-				setAttachments(current => [...current, attachmentFromPath(path)]);
+				updateAttachments(place, current => [...current, attachmentFromPath(path)]);
 			} else if (file.type.startsWith('image/')) {
 				const attachment = await readImage(file).catch(() => undefined);
 				if (attachment) {
-					setAttachments(current => [...current, { ...attachment, name: attachment.name || `붙여넣은 그림 ${current.length + 1}.png` }]);
+					updateAttachments(place, current => [...current, { ...attachment, name: attachment.name || `붙여넣은 그림 ${current.length + 1}.png` }]);
 				}
 			} else {
 				skipped++;
@@ -53,11 +56,11 @@ export function useAttachments() {
 		if (skipped) {
 			toast(`경로를 알 수 없는 파일 ${skipped}개는 붙이지 못했습니다. 클립 단추로 골라 주세요`, 'error');
 		}
-	}, []);
+	}, [place]);
 
 	const pick = useCallback(() => {
-		void native?.pickFiles().then(paths => setAttachments(current => [...current, ...paths.map(attachmentFromPath)]));
-	}, []);
+		void native?.pickFiles().then(paths => updateAttachments(place, current => [...current, ...paths.map(attachmentFromPath)]));
+	}, [place]);
 
 	/** 그림·파일을 붙여넣으면 첨부로 받는다. 글만 붙여넣으면 그대로 둔다. */
 	const onPaste = useCallback((event: React.ClipboardEvent) => {
@@ -96,9 +99,10 @@ export function useAttachments() {
 
 	return {
 		attachments,
-		setAttachments,
-		remove: (index: number) => setAttachments(current => current.filter((_, i) => i !== index)),
-		clear: () => setAttachments([]),
+		remove: (attachment: ISessionAttachment) => updateAttachments(place, current => current.filter(item => item !== attachment)),
+		/** 보낸 첨부를 비운다. */
+		clear: (sent: readonly ISessionAttachment[]) => clearSentAttachments(place, sent),
+		open: (attachment: ISessionAttachment) => openAttachment(place, attachment),
 		pick,
 		onPaste,
 		dropProps,
@@ -106,22 +110,43 @@ export function useAttachments() {
 	};
 }
 
-/** 붙인 첨부 목록. 이미지는 작은 그림, 파일은 이름으로 보이고 X 로 뺀다. */
-export function AttachmentStrip({ attachments, onRemove, sessionId }: { sessionId?: string; attachments: readonly ISessionAttachment[]; onRemove: (index: number) => void }) {
+/** 그림·영상 첨부의 썸네일. 화면에 그릴 수 없는 파일이면 이름 칩으로 바꾼다. */
+function Thumbnail({ attachment, onOpen, onFail }: { attachment: ISessionAttachment; onOpen: () => void; onFail: () => void }) {
+	const { kind, src } = attachmentMedia(attachment)!;
+	const label = `${attachment.name} · 눌러서 크게 보고 그리기`;
+	return (
+		<Tip label={label}>
+			<button type="button" onClick={onOpen} className="relative block h-16 min-w-16 max-w-32 overflow-hidden rounded-xl border border-line bg-sunken transition-[filter,border-color] hover:border-accent hover:brightness-105">
+				{kind === 'image'
+					? <img src={src} alt="" draggable={false} onError={onFail} className="h-full w-full object-cover" />
+					: <video src={src} muted preload="metadata" onError={onFail} className="pointer-events-none h-full w-full object-cover" />}
+				{kind === 'video' && <span className="absolute inset-0 flex items-center justify-center"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white"><Play size={13} fill="currentColor" /></span></span>}
+			</button>
+		</Tip>
+	);
+}
+
+/** 붙인 첨부 목록. 그림·영상은 썸네일, 파일은 이름으로 보이고 X 로 뺀다. */
+export function AttachmentStrip({ attachments, onRemove, onOpen, className = 'px-3 pt-2.5' }: { attachments: readonly ISessionAttachment[]; onRemove: (attachment: ISessionAttachment) => void; onOpen: (attachment: ISessionAttachment) => void; className?: string }) {
+	const [failed, setFailed] = useState<readonly ISessionAttachment[]>([]);
 	if (!attachments.length) {
 		return null;
 	}
 	return (
-		<div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-			{attachments.map((attachment, index) => (
-				<span key={index} className="group/att relative inline-flex items-center gap-1 rounded-lg bg-sunken py-1 pl-1.5 pr-6 text-[11.5px] text-muted">
-					{attachmentImage(attachment)
-						? <ZoomableImage sessionId={sessionId} image={attachmentImage(attachment)!} gallery={attachments.map(attachmentImage).filter((item): item is IViewerImage => !!item)} alt="" className="h-8 w-8 rounded object-cover" />
-						: attachment.mimeType.startsWith('image/') ? <ImageIcon size={12} /> : <Paperclip size={12} />}
-					<span className="max-w-40 truncate">{attachment.name}</span>
-					<button type="button" onClick={() => onRemove(index)} className="absolute right-1 text-faint hover:text-fg" aria-label="빼기"><X size={12} /></button>
-				</span>
-			))}
+		<div className={cx('flex flex-wrap items-end gap-2', className)}>
+			{attachments.map((attachment, index) => {
+				const media = attachmentMedia(attachment);
+				return (
+					<span key={index} className="relative inline-flex">
+						{media && !failed.includes(attachment)
+							? <Thumbnail attachment={attachment} onOpen={() => onOpen(attachment)} onFail={() => setFailed(current => [...current, attachment])} />
+							: <span title={attachment.path ?? attachment.name} className="inline-flex h-8 items-center gap-1 rounded-lg bg-sunken pl-2 pr-4 text-[11.5px] text-muted">
+								{media?.kind === 'video' ? <Film size={12} className="shrink-0" /> : <Paperclip size={12} className="shrink-0" />}<span className="max-w-40 truncate">{attachment.name}</span>
+							</span>}
+						<button type="button" onClick={() => onRemove(attachment)} aria-label={`${attachment.name} 빼기`} title="빼기" className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-sm hover:text-bad"><X size={11} /></button>
+					</span>
+				);
+			})}
 		</div>
 	);
 }

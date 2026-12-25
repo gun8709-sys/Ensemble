@@ -2166,7 +2166,45 @@ textarea {
 	flex: none;
 }
 
-.preview img {
+/* 누르면 팝업에서 크게 보고 그린다. */
+.preview-open {
+	position: relative;
+	display: block;
+	padding: 0;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+}
+
+.preview-open.video::after {
+	content: '▶';
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	margin: auto;
+	border-radius: 50%;
+	background: rgb(0 0 0 / .55);
+	color: #fff;
+	font-size: 12px;
+}
+
+.attach-line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 8px 0;
+}
+
+.attach-line .previews, .free + .previews:not(:empty) {
+	flex: 1;
+	min-width: 0;
+	padding-top: 8px;
+}
+
+.preview :is(img, video) {
 	display: block;
 	width: 64px;
 	height: 64px;

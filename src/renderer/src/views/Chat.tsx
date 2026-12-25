@@ -29,7 +29,8 @@ import { wordRanges } from '../lib/foundWords';
 import { FIND_KEY, useFindKey, useNow, useSession, useSessions } from '../lib/hooks';
 import { effortsFor, sessionModelChoices } from '../lib/models';
 import { clearFound, foundIn, navigate, openChat } from '../lib/nav';
-import { withPicks } from '../lib/openPicks';
+import { dropAttachments } from '../lib/attachments';
+import { pickedFiles, withPicks } from '../lib/openPicks';
 import { useListChoice } from '../components/useListChoice';
 import { isHelperSession, keepReason, kindLabels, sessionSections, sortLabels } from '../lib/sessionListSort';
 import { changeSessionSetting, settingPending } from '../lib/sessionSettings';
@@ -319,7 +320,7 @@ function Composer({ session, options, review, locked, autoFocus }: { review: ITa
 	const reviewKey = review?.issueKey;
 	const [text, setText, clear] = useDraft('chat:' + session.id);
 	const [sending, setSending] = useState(false);
-	const { attachments, setAttachments, remove: removeAttachment, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments();
+	const { attachments, remove: removeAttachment, open: openAttachment, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments('chat:' + session.id);
 	const [slashIndex, setSlashIndex] = useState(0);
 	const input = useRef<HTMLTextAreaElement>(null);
 	const busy = session.state === 'busy';
@@ -327,7 +328,6 @@ function Composer({ session, options, review, locked, autoFocus }: { review: ITa
 	const blocked = provider && (!provider.installed || provider.loggedIn === false);
 
 	useEffect(() => {
-		setAttachments([]);
 		if (autoFocus) {
 			input.current?.focus();
 		}
@@ -356,12 +356,13 @@ function Composer({ session, options, review, locked, autoFocus }: { review: ITa
 		}
 		setSending(true);
 		const body = withPicks(session.id, value);
-		const request = reviewKey ? hub.sendBetweenSessions(undefined, session.id, body, reviewKey, attachments)
-			: hub.sendMessage(session.id, body, attachments);
+		const files = [...attachments, ...pickedFiles(session.id, value)];
+		const request = reviewKey ? hub.sendBetweenSessions(undefined, session.id, body, reviewKey, files)
+			: hub.sendMessage(session.id, body, files);
 		const ok = await attempt(request.then(() => true), reviewKey ? '피드백을 보내지 못했습니다' : '보내지 못했습니다');
 		if (ok) {
 			clear();
-			setAttachments([]);
+			dropAttachments(files);
 		}
 		setSending(false);
 	};
@@ -392,7 +393,7 @@ function Composer({ session, options, review, locked, autoFocus }: { review: ITa
 					{locked && busy && <IconButton icon={Square} label="멈추기" tone="danger" onClick={() => void attempt(hub.interrupt(session.id))} />}
 				</div>}
 				<fieldset hidden={locked} disabled={locked} {...(sending ? {} : dropProps)} className={cx('min-w-0 grad-focus glass rounded-2xl border bg-panel shadow-lg shadow-black/[0.03]', dragging ? 'border-accent' : 'border-line')}>
-					<AttachmentStrip sessionId={session.id} attachments={attachments} onRemove={index => { if (!sending) removeAttachment(index); }} />
+					<AttachmentStrip attachments={attachments} onOpen={openAttachment} onRemove={attachment => { if (!sending) removeAttachment(attachment); }} />
 					<div className="flex items-end gap-1.5 p-2">
 						<AttachButton onPick={() => { if (!sending) pickAttachments(); }} />
 						<textarea readOnly={sending}

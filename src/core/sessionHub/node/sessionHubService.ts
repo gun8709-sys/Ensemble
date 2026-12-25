@@ -13,7 +13,7 @@ import { IContextOptimization, ICreateSessionOptions, ISessionDefaults, IDispatc
 import { trustedMimeType } from '../common/attachmentTypes.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, IReportFile, looksSecret, MAX_REPORT_FILES, reportFileKind } from '../common/reportFiles.js';
-import { agentQuestionInstructions, answerText, askedQuestions, joinedAnswers, looksLikeQuestion, parseAgentQuestion, pickText, questionItems, questionTitle, readPicks } from '../common/sessionQuestion.js';
+import { agentQuestionInstructions, answerText, askedQuestions, joinedAnswers, looksLikeQuestion, parseAgentQuestion, pickText, questionItems, questionTitle, readPicks, withoutAnswerPaths } from '../common/sessionQuestion.js';
 import { asksReview, blockedBy, DUTY_RULES, freshStartText, isResultFile, MAX_BORROWED_FILES, problemFirst, reportRules } from '../common/taskDuty.js';
 import { givesVerdict, IReviewRequest, openReview } from '../common/taskReview.js';
 import { instructionSummary, isProgressDots, isWorkStatusTool, ISessionWork, IWorkStep, parseTodoWrite, parseWorkStatus } from '../common/sessionWork.js';
@@ -3270,13 +3270,25 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		this.changed(false);
 	}
 
-	async answerQuestion(sessionId: string, questionId: string, answer: string | readonly IQuestionPick[]): Promise<void> {
+	/** 답에 붙인 첨부를 저장하고 그 경로를 답 글 끝에 적는다. 답은 질문 도구에도 글로 넘어가므로 그림도 경로로 알린다. */
+	private async withAnswerFiles(runtime: IRuntime, answer: string | readonly IQuestionPick[]): Promise<string | readonly IQuestionPick[]> {
+		return typeof answer === 'string' ? answer : Promise.all(answer.map(async ({ attachments, ...pick }) => {
+			const files = await this.prepareAttachments(runtime, attachments ?? []);
+			return files.length ? { ...pick, text: [pick.text?.trim(), ...files.map(file => `첨부 파일: ${file.path}`)].filter(Boolean).join('\n') } : pick;
+		}));
+	}
+
+	async answerQuestion(sessionId: string, questionId: string, reply: string | readonly IQuestionPick[]): Promise<void> {
 		await this.ready;
 		const runtime = this.runtime(sessionId);
-		const entries = await this.loadEntries(runtime);
-		const entry = entries.find(candidate => candidate.id === questionId);
-		if (!entry || entry.type !== 'question' || entry.answer !== undefined) {
-			return; // 이미 답했거나 없는 질문이다. 같은 답을 두 번 보내지 않는다.
+		const open = async () => (await this.loadEntries(runtime)).find((candidate): candidate is IQuestionEntry => candidate.id === questionId && candidate.type === 'question' && candidate.answer === undefined);
+		if (!await open()) {
+			return; // 이미 답했거나 없는 질문이다. 같은 답을 두 번 보내지 않고, 다시 보낸 첨부를 또 저장하지 않는다.
+		}
+		const answer = await this.withAnswerFiles(runtime, reply);
+		const entry = await open(); // 저장하는 사이 다른 화면에서 답했을 수 있다.
+		if (!entry) {
+			return;
 		}
 		const items = questionItems(entry);
 		const picks = readPicks(items, answer);
@@ -3308,7 +3320,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			}
 			if (runtime.record.issueKey) {
 				const summary = permission.askInput ? whole ? answer : answerText(items, picks) : answer === 'allow' ? '허용' : '거부';
-				this.appendTaskEvent({ issueKey: runtime.record.issueKey, kind: 'answer', summary: oneLine(summary), sessionId, sessionName: runtime.record.name });
+				this.appendTaskEvent({ issueKey: runtime.record.issueKey, kind: 'answer', summary: oneLine(withoutAnswerPaths(summary)), sessionId, sessionName: runtime.record.name });
 			}
 			this.touch(runtime, '작업 재개');
 			this.changed();
@@ -3326,7 +3338,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		runtime.record.answered = [...runtime.record.answered ?? [], questionId];
 		this.updateEntry(runtime, questionId, current => ({ ...(current as IQuestionEntry), answer: text, picks: chosen, answeredAt: Date.now() }), 'update');
 		if (runtime.record.issueKey) {
-			this.appendTaskEvent({ issueKey: runtime.record.issueKey, kind: 'answer', summary: oneLine(text), sessionId, sessionName: runtime.record.name });
+			this.appendTaskEvent({ issueKey: runtime.record.issueKey, kind: 'answer', summary: oneLine(withoutAnswerPaths(text)), sessionId, sessionName: runtime.record.name });
 		}
 		if (runtime.pendingQuestions.size) { this.touch(runtime, `답변 대기 · 남은 질문 ${runtime.pendingQuestions.size}개`); }
 		this.changed(true, true); // 넘기기 전에 꺼져도 답을 잃지 않는다.
@@ -3452,7 +3464,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			if (to.record.issueKey) {
 				this.appendTaskEvent({ issueKey: to.record.issueKey, kind: 'feedback', summary: oneLine(text), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
 			}
-			await this.sendMessage(toSessionId, text, []);
+			await this.sendMessage(toSessionId, text, feedbackFiles);
 			return;
 		}
 		await this.receiveFromSession(to, { id: from.record.id, name: from.record.name }, text);

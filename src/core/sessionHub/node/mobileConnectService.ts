@@ -18,7 +18,7 @@ import {
 	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IReportRequestResult, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionPick, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
 } from '../common/sessionHub.js';
-import { optionImages, questionImages, questionItems } from '../common/sessionQuestion.js';
+import { optionImages, questionImages, questionItems, withoutAnswerPaths } from '../common/sessionQuestion.js';
 import { layoutTaskFlow, measureTaskWork, taskWorkSession } from '../common/taskFlow.js';
 import { taskBoard } from '../common/taskBoard.js';
 import { taskReportEvents, taskReportId, taskReports } from '../common/taskReport.js';
@@ -328,7 +328,7 @@ function mobileQuestion(sessionId: string, entry: IQuestionEntry): object {
 	return {
 		id: entry.id, ts: entry.ts, type: entry.type, questionKind: entry.questionKind, title: entry.title, detail: clip(entry.detail), allowFreeText: entry.allowFreeText,
 		options: entry.options.length ? items[0].options : [], items: entry.questionKind === 'question' ? items : undefined,
-		context: entry.context && clip(withoutImageMarkdown(entry.context)), images: pictures(entry.images), picks: entry.picks, answer: entry.answer, answeredAt: entry.answeredAt,
+		attachable: true, context: entry.context && clip(withoutImageMarkdown(entry.context)), images: pictures(entry.images), picks: entry.picks?.map(pick => ({ ...pick, text: pick.text && withoutAnswerPaths(pick.text) })), answer: entry.answer && withoutAnswerPaths(entry.answer), answeredAt: entry.answeredAt,
 	};
 }
 
@@ -339,6 +339,7 @@ function phonePicks(value: unknown): IQuestionPick[] | undefined {
 		.map(item => ({
 			id: String(item.id), values: (Array.isArray(item.values) ? item.values : []).filter((one): one is string => typeof one === 'string').slice(0, 100),
 			text: typeof item.text === 'string' && item.text.trim() ? item.text : undefined,
+			attachments: phoneAttachments(item.attachments),
 		})) : undefined;
 }
 
@@ -1268,6 +1269,10 @@ export class MobileConnectCore implements IMobileConnectService {
 			// 그림 선택지 같은 이미지 표기에는 PC 경로가 들어 있다. 그림은 질문 카드에서 보이므로 글에서는 이름만 남긴다.
 			return { ...entry, text: withoutImageMarkdown(entry.text) };
 		}
+		if (entry.type === 'user') {
+			// 질문에 한 답은 사용자 글로도 남는다. 거기에 적힌 첨부 경로도 이름만 보낸다.
+			entry = { ...entry, text: withoutAnswerPaths(entry.text) };
+		}
 		if (entry.type === 'user' && entry.attachments?.length) {
 			// 휴대폰에는 PC 의 파일 경로를 보내지 않는다. 이 세션의 첨부 폴더에 있는 파일만 받을 주소를 준다.
 			const dir = await this.attachmentDirectory(sessionId);
@@ -1770,12 +1775,14 @@ export class MobileConnectCore implements IMobileConnectService {
 						owner.issueKey !== issueKey || taskWorkSession(task.sessionIds, issueKey, sessions)?.id !== owner.id) {
 						throw new RequestError(409, '담당 세션을 다시 확인하세요.');
 					}
+					const files = phoneAttachments(data['attachments']);
 					if (review) {
-						const files = phoneAttachments(data['attachments']);
 						if (files.length) await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey, files);
 						else await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey);
 					} else {
-						await tasksHub.sendBetweenSessions(undefined, owner.id, '[' + issueKey + '] 피드백: ' + message);
+						const text = '[' + issueKey + '] 피드백: ' + message;
+						if (files.length) await tasksHub.sendBetweenSessions(undefined, owner.id, text, undefined, files);
+						else await tasksHub.sendBetweenSessions(undefined, owner.id, text);
 					}
 				}
 				return { ok: true };
@@ -2038,7 +2045,7 @@ export class MobileConnectCore implements IMobileConnectService {
 				const gen = this.gen;
 				const [tasks, snapshot] = await Promise.all([hub.getTasks(), hub.getSnapshot()]);
 				const sessions = new Map(snapshot.sessions.map(session => [session.id, session]));
-				return { gen, tasks: tasks.map(task => mobileTask(task, sessions)) };
+				return { gen, attachable: true, tasks: tasks.map(task => mobileTask(task, sessions)) };
 			}
 			case '/api/task':
 				return this.taskFlow(text('issueKey'));

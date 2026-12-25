@@ -3,11 +3,14 @@
 import { AlertTriangle, FolderOpen, History, Plus } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { IProviderOptions, ITask, SessionKind } from '@core/sessionHub';
+import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Menu } from '../components/Floating';
 import { Dialog, IconButton, KindGlyph, Segmented } from '../components/ui';
 import { LoginGuide, useProvider } from '../components/Usage';
+import { updateAttachments } from '../lib/attachments';
 import { setDraft, useDraft } from '../lib/drafts';
 import { hub, native } from '../lib/engine';
+import { cx } from '../lib/format';
 import { defaultModelLabel, effortsFor } from '../lib/models';
 import { openChat } from '../lib/nav';
 import { attempt, useStore } from '../lib/store';
@@ -55,7 +58,9 @@ export function NewSessionDialog() {
 	const followUp = state?.followUp;
 	const task = followUp && 'task' in followUp ? followUp.task : undefined;
 	const report = followUp && 'reportId' in followUp ? followUp : undefined;
-	const [feedback, setFeedback, clearFeedback] = useDraft('follow-up:' + (report ? 'report:' + report.reportId : task?.issueKey));
+	const place = 'follow-up:' + (report ? 'report:' + report.reportId : task?.issueKey);
+	const [feedback, setFeedback, clearFeedback] = useDraft(place);
+	const { attachments, remove, open, clear: clearAttachments, pick, onPaste, dropProps, dragging } = useAttachments(place);
 	const defaultFolder = useStore(app => app.snapshot?.folderSettings?.defaultFolder);
 	const defaultKind = useStore(app => app.snapshot?.sessionDefaults?.kind);
 	const [selectedKind, setKind] = useState<SessionKind>();
@@ -122,9 +127,13 @@ export function NewSessionDialog() {
 					'참고할 이전 보고서\n' + report?.body,
 					'새 요청\n' + feedback.trim(),
 				].join('\n\n');
-				const sent = await attempt(hub.sendMessage(session.id, message, []).then(() => true), '새 세션에 보내지 못해 입력창에 남겼습니다');
-				if (!sent) setDraft('chat:' + session.id, message);
+				const sent = await attempt(hub.sendMessage(session.id, message, attachments).then(() => true), '새 세션에 보내지 못해 입력창에 남겼습니다');
+				if (!sent) {
+					setDraft('chat:' + session.id, message);
+					updateAttachments('chat:' + session.id, () => attachments);
+				}
 				clearFeedback();
+				clearAttachments(attachments);
 			}
 			setOpen(undefined);
 			setName('');
@@ -144,10 +153,15 @@ export function NewSessionDialog() {
 					<LoginGuide provider={provider} />
 				) : (
 					<>
-						{followUp && <Field label={task ? task.issueKey + ' · ' + task.title : report?.label ?? '보고서 피드백'}>
-							<textarea value={feedback} disabled={creating} autoFocus placeholder="완료한 작업에 대한 피드백 입력"
+						{followUp && <div {...(creating ? {} : dropProps)} className={cx('rounded-lg', dragging && 'ring-2 ring-accent')}><Field label={task ? task.issueKey + ' · ' + task.title : report?.label ?? '보고서 피드백'}>
+							<textarea value={feedback} disabled={creating} autoFocus onPaste={onPaste} placeholder="완료한 작업에 대한 피드백 입력"
 								onChange={event => setFeedback(event.target.value)} className={inputClass + ' min-h-20 py-2'} />
-						</Field>}
+						</Field>
+							<div className="mt-1 flex items-end gap-1">
+								<AttachButton onPick={() => { if (!creating) { pick(); } }} />
+								<AttachmentStrip attachments={attachments} onOpen={open} onRemove={attachment => { if (!creating) { remove(attachment); } }} className="pt-1.5" />
+							</div>
+						</div>}
 						<Field label="이름 (비우면 하는 일에 맞춰 붙습니다)">
 							<input value={name} onChange={event => setName(event.target.value)} placeholder="예: 로그인 화면" className={inputClass} autoFocus={!followUp} />
 						</Field>

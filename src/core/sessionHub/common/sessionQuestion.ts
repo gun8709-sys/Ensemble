@@ -648,6 +648,14 @@ export function pickText(item: IQuestionItem, pick: IQuestionPick, separator = '
 	return chosen && pick.text ? `${chosen}${separator}덧붙임: ${pick.text}` : chosen || pick.text || '';
 }
 
+/**
+ * 답에 적은 첨부의 PC 경로를 이름만 남긴다 (휴대폰·일감 기록·검색에 보이는 글). 엔진이 저장한 파일은 이름 앞의 <시각>-<번호>- 도 뺀다.
+ * 경로는 줄 끝까지이므로 한 줄로 잇거나 줄이기 전의 글에 쓴다.
+ */
+export function withoutAnswerPaths(text: string): string {
+	return text.replace(/첨부 파일: (?:(?:[A-Za-z]:)?\\(?:[^\n]*\\)?|\/(?:[^\n]*\/)?)(?:(?<=[\\/]attachments[\\/][^\\/\n]+[\\/])[a-z0-9]+-[a-z0-9]+-)?/g, '첨부 파일: ');
+}
+
 /** 세션에 보낼 답 글. 질문이 여럿이면 질문마다 한 줄씩 짝지어 쓴다. */
 export function answerText(items: readonly IQuestionItem[], picks: readonly IQuestionPick[]): string {
 	if (items.length === 1) {

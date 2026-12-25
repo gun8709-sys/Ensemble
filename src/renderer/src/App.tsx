@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { Tip } from './components/Floating';
 import { VideoViewerHost } from './components/VideoViewer';
 import { ModuleSlot } from './components/ModuleSlot';
+import { AttachmentEditorHost } from './components/AttachmentEditor';
 import { ImageViewerHost } from './components/ImageViewer';
 import { PromptHost } from './components/Prompt';
 import { StatusBar } from './components/StatusBar';
@@ -239,6 +240,7 @@ export function App() {
 			<PromptHost />
 			<ImageViewerHost />
 			<VideoViewerHost />
+			<AttachmentEditorHost />
 			<ModuleSlot name="Host" />
 		</MotionConfig>
 	);

@@ -106,6 +106,15 @@ describe('일감 완료까지 하기', () => {
 		await untilSettled(core, session.id);
 	});
 
+	test('검토가 아닌 일감의 피드백에 붙인 첨부도 담당에게 전달한다', async () => {
+		const { core } = hub;
+		const { session, key } = await stalledTask('첨부 피드백', '일감 상태 확인', 'codex');
+		await core.sendBetweenSessions(undefined, session.id, '[' + key + '] 피드백: 표시한 곳 수정', undefined, [{ name: 'mark.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }]);
+		assert.equal(hub.agentFor(session.id).sent.at(-1).attachments[0].name, 'mark.png');
+		await hub.agentFor(session.id).reply('수정 완료');
+		await untilSettled(core, session.id);
+	});
+
 	test('검토 중에는 자동 배정과 수동 우회를 막고, 승인하면 대기한 지시를 새 일로 넘긴다', async () => {
 		const { core } = hub;
 		const { session, key } = await stalledTask('검토 게이트', '일감 상태 확인', 'codex');

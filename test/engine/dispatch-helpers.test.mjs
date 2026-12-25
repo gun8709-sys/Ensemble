@@ -852,11 +852,36 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		const partial = await answer([{ id: '1', values: ['1'] }]);
 		assert.equal(partial.status, 400);
 		assert.match(partial.json.error, /1개에 아직 답하지 않았습니다/);
-		assert.equal((await answer([{ id: '1', values: ['1'] }, { id: '2', values: ['1', '2', 7] }])).status, 200);
-		assert.equal(agent.sent.at(-1).text, '[질문 답변]\n- 상자는? → 1. 둥근 상자\n- 나무는? → 1. 소나무, 2. 참나무');
+		assert.equal((await answer([{ id: '1', values: ['1'] }, { id: '2', values: ['1', '2', 7], attachments: [{ name: '나무.png', mimeType: 'image/png', data: PNG.toString('base64') }] }])).status, 200);
+		assert.match(agent.sent.at(-1).text, /^\[질문 답변\]\n- 상자는\? → 1\. 둥근 상자\n- 나무는\? → 1\. 소나무, 2\. 참나무 \/ 덧붙임: 첨부 파일: .+나무\.png$/, '휴대폰에서 붙인 그림의 경로도 답에 적는다');
 		const answered = (await api('/api/history', { sessionId: session.id })).json.entries.find(item => item.id === entry.id);
-		assert.deepEqual(answered.picks, [{ id: '1', values: ['1'] }, { id: '2', values: ['1', '2'] }]);
+		assert.deepEqual(answered.picks, [{ id: '1', values: ['1'] }, { id: '2', values: ['1', '2'], text: '첨부 파일: 나무.png' }], 'PC 경로 대신 이름만 보낸다');
+		assert.equal(answered.answer.includes(hub.dir), false);
 		await agent.reply('정했습니다.');
+		await untilSettled(hub.core, session.id);
+	});
+
+	test('답에 붙인 첨부의 PC 경로는 대화·일감 흐름·검색 어디로도 휴대폰에 보내지 않는다', async () => {
+		const session = await hub.core.createSession({ kind: 'claude', name: '경로 세션', cwd });
+		await hub.core.sendMessage(session.id, '화면을 고쳐 줘', []);
+		const agent = hub.agentFor(session.id);
+		agent.emit({ type: 'tool-start', id: 'path-1', name: 'mcp__session-chat__work_status', title: '화면', rawInput: { task: '화면 고치는 중', alias: '경로 숨기기 확인' } });
+		const issueKey = await until(async () => (await hub.core.getSnapshot()).sessions.find(item => item.id === session.id)?.issueKey, '일감');
+		const picked = join(cwd, '고른 폴더', 'my-shot-1.png');
+		await agent.reply('질문: 어떤 화면으로 할까요?\n1. 카드\n2. 목록');
+		await untilSettled(hub.core, session.id);
+		const card = (await hub.core.getHistory(session.id)).find(entry => entry.type === 'question');
+		await hub.core.answerQuestion(session.id, card.id, [{ id: '1', values: ['2'], attachments: [{ name: '표시.png', mimeType: 'image/png', data: PNG.toString('base64') }, { name: 'my-shot-1.png', mimeType: 'image/png', path: picked }] }]);
+		assert.equal(agent.sent.at(-1).text.includes(picked), true, '에이전트는 경로를 그대로 받는다');
+		const history = (await api('/api/history', { sessionId: session.id })).json;
+		assert.equal(history.entries.at(-1).text, '2. 목록\n덧붙임: 첨부 파일: 표시.png\n첨부 파일: my-shot-1.png');
+		const seen = [history, (await api('/api/task', { issueKey })).json, (await api('/api/tasks')).json, (await api('/api/overview')).json,
+			(await api('/api/conversation-search', { sessionId: session.id, query: 'my-shot' })).json];
+		assert.equal(seen.at(-1).total, 2);
+		for (const json of seen) {
+			assert.doesNotMatch(JSON.stringify(json), /고른 폴더|sessionHub/);
+		}
+		await agent.reply('고쳤습니다.');
 		await untilSettled(hub.core, session.id);
 	});
 

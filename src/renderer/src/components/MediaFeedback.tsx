@@ -3,7 +3,8 @@ import { hub } from '../lib/engine';
 import { useSessions } from '../lib/hooks';
 import { SessionKind } from '@core/sessionHub';
 import { navigate, openChat } from '../lib/nav';
-import { withPicks } from '../lib/openPicks';
+import { dropAttachments } from '../lib/attachments';
+import { pickedFiles, withPicks } from '../lib/openPicks';
 import { closeImageViewer } from './ImageViewer';
 import { setVideo } from './VideoViewer';
 import { toast, useStore } from '../lib/store';
@@ -98,11 +99,13 @@ function Editor({ item }: { item: Frame }) {
 			toast('일감 상세에서 첨부와 지시를 확인하고 보내세요.', 'info');
 			return;
 		}
+		const files = pickedFiles(session.id, message);
 		if (review && session.issueKey) {
-			await hub.sendBetweenSessions(undefined, session.id, withPicks(session.id, message), session.issueKey, [attachment]);
+			await hub.sendBetweenSessions(undefined, session.id, withPicks(session.id, message), session.issueKey, [attachment, ...files]);
 		} else {
-			await hub.sendMessage(session.id, withPicks(session.id, message), [attachment]);
+			await hub.sendMessage(session.id, withPicks(session.id, message), [attachment, ...files]);
 		}
+		dropAttachments(files);
 		update();
 		toast(session.name + '에 피드백을 보냈습니다', 'ok');
 	}} />;

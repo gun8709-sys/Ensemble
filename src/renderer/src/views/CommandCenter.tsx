@@ -165,7 +165,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 	/** 메뉴에서 고른 일감 하나. 카드를 고르면(selected) 그쪽이 앞선다. */
 	const [chosen, setChosen] = useState(kept.chosen);
 	const [sending, setSending] = useState(false);
-	const { attachments, remove: removeAttachment, clear: clearAttachments, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments();
+	const { attachments, remove: removeAttachment, open: openAttachment, clear: clearAttachments, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments('command');
 	const [chosenPick] = usePicks(cards, sessions, chosen, setChosen);
 	const chosenCard = chosenPick?.card;
 	useEffect(() => {
@@ -252,7 +252,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 				const rest = targets.map(pick => pick.card).filter(card => result.failed.some(item => item.id === card.mainId));
 				if (!rest.length) {
 					clear();
-					clearAttachments();
+					clearAttachments(attachments);
 				}
 				(selected.length ? setSelected : setChosen)(rest);
 				// 보내는 사이 다른 화면으로 갔으면 위에서 바꾼 상태는 버려진다. 돌아왔을 때 이미 받은 일감이 다시 골라지지 않게 남겨 둔 것도 바꾼다.
@@ -265,7 +265,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 			const result = await attempt(hub.dispatch(chosenCard ? addressed(chosenCard, sessions, value) : value, chosenCard?.mainId, settings, attachments), '맡기지 못했습니다');
 			if (result) {
 				clear();
-				clearAttachments();
+				clearAttachments(attachments);
 				setNewSettings({});
 				setNewOptions({});
 				setChosen([]);
@@ -316,7 +316,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 						</span>
 					)}
 				</div>
-				<AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
+				<AttachmentStrip attachments={attachments} onOpen={openAttachment} onRemove={removeAttachment} />
 				<div className="flex items-end gap-2 px-2 pb-2">
 					<span className="mb-1"><AttachButton onPick={pickAttachments} /></span>
 					<textarea
