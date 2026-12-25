@@ -8185,7 +8185,7 @@
 		refreshTask();
 	}
 
-	// 넓은 화면(태블릿, PC 모드)의 일감 상세 배율. 두 손가락, Ctrl+휠, 머리줄 단추로 바꾸고 이 기기에 기억한다.
+	// 넓은 화면(태블릿, PC 모드)의 일감 흐름 그래프 배율. 그래프 위 두 손가락·Ctrl+휠과 머리줄 단추로 바꾸고 이 기기에 기억한다.
 	const TASK_ZOOM_KEY = 'ens-task-zoom';
 	const clampTaskZoom = value => Math.max(0.5, Math.min(2.5, value));
 	let taskZoom = 1;
@@ -8196,42 +8196,44 @@
 		const tools = el('div', 'task-zoom-tools');
 		const step = delta => () => setTaskZoom(Math.round(taskZoom * 10 + delta) / 10);
 		const reset = button('task-zoom-reset', Math.round(taskZoom * 100) + '%', () => setTaskZoom(1));
-		tools.append(iconButton('zoomOut', '축소', step(-1)), tip(reset, '배율 ' + reset.textContent + ' · 원래 크기로'), iconButton('zoomIn', '확대', step(1)));
+		tools.append(iconButton('zoomOut', '그래프 축소', step(-1)), tip(reset, '그래프 배율 ' + reset.textContent + ' · 원래 크기로'), iconButton('zoomIn', '그래프 확대', step(1)));
 		return tools;
 	}
 
-	/** 배율을 바꾼다. from 에 있던 내용이 to 자리에 오게 스크롤을 맞춘다 (없으면 화면 가운데를 지킨다). */
+	/** 배율을 바꾼다. from 에 있던 내용이 to 자리에 오게 스크롤을 맞춘다 (없으면 화면에 보이는 그래프의 가운데를 지킨다). */
 	function setTaskZoom(next, from, to) {
 		const view = taskPage;
 		if (!view || !isWide()) {
 			return;
 		}
-		const body = view.page.querySelector('.task-zoom');
-		const box = view.page.getBoundingClientRect();
-		from = from || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+		const wrap = view.page.querySelector('.tflow-wrap');
+		const graph = wrap && wrap.firstElementChild;
+		if (wrap && !from) {
+			const box = view.page.getBoundingClientRect();
+			const area = wrap.getBoundingClientRect();
+			const top = Math.max(box.top, area.top);
+			from = { x: area.left + area.width / 2, y: Math.max(top, (top + Math.min(box.bottom, area.bottom)) / 2) };
+		}
 		to = to || from;
-		const hit = document.elementFromPoint(from.x, from.y);
-		const anchor = body && (body.contains(hit) ? hit : body);
+		const hit = graph && document.elementFromPoint(from.x, from.y);
+		const anchor = graph && (graph.contains(hit) ? hit : graph);
 		const old = anchor && anchor.getBoundingClientRect();
 		taskZoom = clampTaskZoom(next);
 		const reset = view.bar.querySelector('.task-zoom-reset');
 		reset.textContent = Math.round(taskZoom * 100) + '%';
-		reset.setAttribute('aria-label', '배율 ' + reset.textContent + ' · 원래 크기로');
+		reset.setAttribute('aria-label', '그래프 배율 ' + reset.textContent + ' · 원래 크기로');
 		// 벌리는 동안 움직일 때마다 저장하지 않고 멈춘 뒤 한 번만 저장한다.
 		clearTimeout(taskZoomSave);
 		taskZoomSave = setTimeout(() => {
 			try { localStorage.setItem(TASK_ZOOM_KEY, String(taskZoom)); } catch { /* 이번 실행에만 적용 */ }
 		}, 300);
-		if (!body) {
+		if (!graph) {
 			return;
 		}
-		body.style.zoom = String(taskZoom);
+		graph.style.zoom = String(taskZoom);
 		const now = anchor.getBoundingClientRect();
 		view.page.scrollTop += now.top + (from.y - old.top) / (old.height || 1) * now.height - to.y;
-		const wrap = body.querySelector('.tflow-wrap');
-		if (wrap && wrap.contains(anchor)) {
-			wrap.scrollLeft += (now.left + (from.x - old.left) / (old.width || 1) * now.width - to.x) / taskZoom;
-		}
+		wrap.scrollLeft += now.left + (from.x - old.left) / (old.width || 1) * now.width - to.x;
 		scheduleTaskEdges(view);
 	}
 
@@ -8242,12 +8244,15 @@
 		}
 		const page = view.page;
 		let pinch = null;
+		// 그래프 밖에서는 아무것도 바꾸지 않는다. 다시 그리면 그래프가 새로 생기므로 그때그때 찾는다.
+		// 한 손가락을 댄 사이 다시 그리면 그 손가락의 요소는 떨어져 나간다. 그것까지 밖으로 보면 둘째 손가락을 대도 벌어지지 않는다.
+		const inGraph = target => target?.isConnected === false || !!page.querySelector('.tflow-wrap')?.contains(target);
 		const read = touches => {
 			const [a, b] = touches;
 			return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1 };
 		};
 		const start = event => {
-			pinch = event.touches.length === 2 ? { ...read(event.touches), zoom: taskZoom } : null;
+			pinch = event.touches.length === 2 && inGraph(event.touches[0].target) && inGraph(event.touches[1].target) ? { ...read(event.touches), zoom: taskZoom } : null;
 			view.pinching = !!pinch;
 			if (!pinch && view.redraw && taskPage === view) {
 				view.redraw = false;
@@ -8278,7 +8283,9 @@
 				return;
 			}
 			event.preventDefault();
-			setTaskZoom(taskZoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) / 1000), { x: event.clientX, y: event.clientY });
+			if (inGraph(event.target)) {
+				setTaskZoom(taskZoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) / 1000), { x: event.clientX, y: event.clientY });
+			}
 		}, { passive: false });
 	}
 
@@ -8362,12 +8369,9 @@
 			view.observer = null;
 		}
 		page.textContent = '';
-		const body = el('div', 'task-zoom');
-		body.style.zoom = isWide() ? String(taskZoom) : '';
-		page.appendChild(body);
-		body.appendChild(taskHero(task, data.events.length));
+		page.appendChild(taskHero(task, data.events.length));
 		if (!data.events.length) {
-			body.appendChild(el('p', 'section-empty', '아직 기록된 일이 없습니다. 에이전트가 이 일감의 일을 시작하면 사건이 카드로 쌓입니다.'));
+			page.appendChild(el('p', 'section-empty', '아직 기록된 일이 없습니다. 에이전트가 이 일감의 일을 시작하면 사건이 카드로 쌓입니다.'));
 			return;
 		}
 
@@ -8393,12 +8397,13 @@
 		const wrap = el('div', 'tflow-wrap');
 		const graph = el('div', 'tflow');
 		graph.style.setProperty('--cols', String(Math.max(1, data.flow.columns)));
+		graph.style.zoom = isWide() ? String(taskZoom) : '';
 		const edges = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		edges.setAttribute('class', 'tflow-edges');
 		edges.setAttribute('aria-hidden', 'true');
 		graph.appendChild(edges);
 		wrap.appendChild(graph);
-		body.appendChild(wrap);
+		page.appendChild(wrap);
 
 		const cards = new Map();
 		const nodes = data.flow.nodes.filter(node => events.has(node.id)).sort((a, b) => a.row - b.row || a.column - b.column);

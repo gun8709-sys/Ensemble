@@ -5,7 +5,7 @@ import {
 	Archive, ArrowRightLeft, ArrowUpRight, Bot, CheckCheck, CheckCircle2, ChevronDown, CircleDot, ClipboardList, Clock, FileText, GitBranch, GitCommitHorizontal, GitMerge, KanbanSquare,
 	MessageSquareReply, Search, Send, Trash2, Undo2, User, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import type { ISessionReport, ITask, ITaskEvent, TaskStatus } from '@core/sessionHub';
 import { ITaskWorkUnit, layoutTaskFlow, measureTaskWork, taskEventActor, taskWorkSession } from '@core/taskFlow';
 import { taskReports } from '@core/taskReport';
@@ -235,7 +235,7 @@ function flowTarget(lane: string, sessions: readonly { id: string; name: string;
 	return own ? { id: own.id, name: own.name } : fallback;
 }
 
-function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITaskEvent[]; units: ReadonlyMap<string, ITaskWorkUnit> }) {
+function FlowGraph({ task, events, units, zoom, wrapRef, graphRef }: { task: ITask; events: readonly ITaskEvent[]; units: ReadonlyMap<string, ITaskWorkUnit>; zoom: number; wrapRef: RefObject<HTMLDivElement | null>; graphRef: RefObject<HTMLDivElement | null> }) {
 	const layout = useMemo(() => layoutTaskFlow(events), [events]);
 	const sessions = useStore(state => state.snapshot?.sessions);
 	const work = useWorkSession(task);
@@ -247,8 +247,8 @@ function FlowGraph({ task, events, units }: { task: ITask; events: readonly ITas
 		return <div className="py-6 text-center text-[12px] text-faint">흐름이 없습니다</div>;
 	}
 	return (
-		<div data-zoom-scroll className="overflow-auto pb-2">
-			<div className="relative" style={{ width, height: height + 24 }}>
+		<div ref={wrapRef} className="overflow-auto pb-2">
+			<div ref={graphRef} className="relative" style={{ width, height: height + 24, zoom }}>
 				<div className="absolute left-0 right-0 top-0 flex">
 					{layout.lanes.map(lane => (
 						<div key={lane.id} className="absolute truncate text-[10.5px] font-semibold text-faint" style={{ left: lane.column * (NODE_W + GAP_X), width: NODE_W, top: 0 }}>{lane.name ?? '일감'}</div>
@@ -555,7 +555,9 @@ function TaskDetail({ task }: { task: ITask }) {
 	const units = useMemo(() => new Map((work?.units ?? []).map(unit => [unit.headId, unit])), [work]);
 	const team = useTaskTeam(task, events);
 	const previous = team.rows.find(row => !row.helper && row.session)?.session;
-	const { zoom, setZoom, stepZoom, pageRef, bodyRef } = useDetailZoom();
+	const { zoom, setZoom, stepZoom, releaseHeight, pageRef, wrapRef, graphRef } = useDetailZoom();
+	// 흐름 그래프와 작업마다 걸린 시간은 접어 두고, 눌렀을 때만 펼친다.
+	const [showFlow, setShowFlow] = useState(false);
 	const canSearch = useModule('search');
 	const canPush = useModule('task-push');
 	const [wantSearch, setSearching] = useState(() => searchLeft(task.issueKey));
@@ -566,17 +568,12 @@ function TaskDetail({ task }: { task: ITask }) {
 			<div className="drag flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
 				<span className="font-mono text-[12px] text-muted">{task.issueKey}</span>
 				<div className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{task.title}</div>
-				<div className="flex shrink-0 items-center">
-					<IconButton icon={ZoomOut} label="축소 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(-1)} />
-					<button type="button" title="원래 크기" className="no-drag w-10 text-center text-[11px] tabular-nums text-muted hover:text-fg" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
-					<IconButton icon={ZoomIn} label="확대 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(1)} />
-				</div>
 				{canSearch && <IconButton icon={Search} label={`대화 내용 검색 (${FIND_KEY})`} active={searching} onClick={() => setSearching(!searching)} />}
 				<IconButton icon={X} label="닫기" onClick={() => navigate({ name: 'tasks' })} />
 			</div>
 			<div className="relative flex min-h-0 flex-1 flex-col">
 			<div ref={pageRef} className={cx('min-h-0 flex-1 touch-pan-x touch-pan-y overflow-y-auto p-4 pb-20', searching && 'invisible')}>
-			<div ref={bodyRef} className="space-y-4" style={{ zoom }}>
+			<div className="space-y-4">
 				{task.purpose && <div className="rounded-xl bg-sunken px-3 py-2 text-[12.5px]"><div className="mb-0.5 text-[11px] font-medium text-faint">목적</div><Markdown text={task.purpose} /></div>}
 				<div className="flex flex-wrap items-center gap-2">
 					<select aria-label="일감 상태" value={task.status} onChange={event => moveTask(task, event.target.value as TaskStatus)} className="h-7 rounded-lg border border-line bg-sunken px-2 text-[12px] outline-none">
@@ -610,13 +607,22 @@ function TaskDetail({ task }: { task: ITask }) {
 					</div>
 				) : <Feedback key={team.owner?.id} task={task} team={team} />}
 				<div>
-					<div className="mb-2 flex items-center gap-2">
-						<div className="text-[12px] font-semibold">작업 흐름</div>
+					<div className="flex min-h-7 items-center gap-2">
+						<button type="button" aria-expanded={showFlow} onClick={() => { releaseHeight(); setShowFlow(!showFlow); }} className="-ml-1 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] font-semibold hover:bg-sunken">
+							<ChevronDown size={13} className={cx('transition-transform', showFlow && 'rotate-180')} />{showFlow ? '흐름 그래프 접기' : '흐름 그래프 표시'}
+						</button>
 						<span className="flex-1" />
+						{showFlow && (
+							<div className="flex shrink-0 items-center">
+								<IconButton icon={ZoomOut} label="그래프 축소 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(-1)} />
+								<button type="button" title="원래 크기" className="w-10 text-center text-[11px] tabular-nums text-muted hover:text-fg" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+								<IconButton icon={ZoomIn} label="그래프 확대 · Ctrl+휠 또는 두 손가락" onClick={() => stepZoom(1)} />
+							</div>
+						)}
 					</div>
-					{events ? <FlowGraph task={task} events={events} units={units} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}
+					{showFlow && <div className="mt-2">{events ? <FlowGraph task={task} events={events} units={units} zoom={zoom} wrapRef={wrapRef} graphRef={graphRef} /> : <div className="py-6 text-center text-[12px] text-faint">불러오는 중</div>}</div>}
 				</div>
-				{work && work.units.length > 0 && (
+				{showFlow && work && work.units.length > 0 && (
 					<div>
 						<div className="mb-1.5 text-[12px] font-semibold">작업마다 걸린 시간</div>
 						<div className="space-y-1">
