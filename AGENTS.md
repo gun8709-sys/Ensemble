@@ -38,6 +38,24 @@
 메인 프로세스(`src/main`)나 Electron·`node_modules` 가 바뀐 패치는 끄지 않고 적용할 수 없습니다.
 이때는 패치를 만든 뒤 사용자에게 **"설정 › 앙상블 업데이트 › 다시 시작"** 을 일하는 세션이 없을 때 눌러 달라고 말합니다. 직접 끄지 않습니다.
 
+### 패치로 할 수 없을 때: 설치 파일을 항상 만든다
+
+패치로 넣을 수 없을 만큼 큰 변화면 **설치 파일(`EnsembleSetup.exe`)까지 만들어야 일이 끝난 것입니다** (사용자 지시, 묻지 않고 만듦). 패치만 만들고 끝내지 않습니다.
+
+- **설치 파일이 필요한 변화**: Electron 버전, 패치에 들지 않는 실행 파일·`node_modules`·동봉 파일(Node, 세션 채팅 서버, `resources/icons`), exe 아이콘·정보, 설치 화면(`setup.iss`), 옛 설치본에서 새 코드가 돌지 않는 변화. 이런 변화는 `--bump reinstall` 로 올립니다.
+- **필요 없는 변화**: 패치에 드는 것(`out/`, 휴대폰 화면, `scripts` 의 일부)만 바뀐 때. `src/main` 이 바뀌어 다시 시작해야 하는 패치와 `--bump feature` 도 여기에 듭니다.
+- 가르기 어려우면 설치 파일도 만듭니다.
+
+만드는 차례 (도구는 저장소 밖 `C:\WorkHub\WorkFlow\EnsembleInstaller` 의 `prepare.mjs`·`setup.iss`):
+
+1. `pnpm pc:patch build --bump reinstall` 로 패치를 만들고, 같은 코드에서 `pnpm pc:exe` 와 `pnpm test` 를 돌립니다. 준비 도구가 `package.json`·exe·패치의 버전이 모두 같은지와 `.test-out` 을 봅니다. rcedit 을 못 찾으면 `RCEDIT` 에 `C:\WorkHub\_tools\rcedit\bin\rcedit.exe` 를 줍니다.
+2. `node prepare.mjs` 로 준비 폴더 `stage-<빌드 번호>` 를 만듭니다. 이 도구의 `repo` 는 `C:/WorkHub/ensemble` 로 고정돼 있습니다. 별도 작업 트리에서 빌드했으면 도구 폴더의 사본에서 `repo` 는 그 작업 트리로, `hubRoot` 는 `C:/WorkHub` 로 바꿔 씁니다.
+3. Inno Setup 6 의 `ISCC.exe "/DStage=<준비 폴더 절대 경로>" setup.iss` 로 `EnsembleSetup.exe` 를 만들고, 파일 속성의 버전이 패치와 같은지 봅니다. 사본에서 만들었으면 `C:\WorkHub\WorkFlow\EnsembleInstaller\EnsembleSetup.exe` 로 옮깁니다.
+4. 설치 파일이 준비된 **뒤에** NAS 에 패치를 게시합니다. `reinstall` 패치는 옛 설치본이 받지 못하고 다시 설치하라고만 알리기 때문입니다.
+5. 완료 보고에 설치 파일 경로와 버전, 다시 설치해야 하는 까닭을 적습니다.
+
+설치 파일에는 NAS 중계 주소가 들어 있습니다. 공개 저장소나 GitHub Releases 에 올리지 않습니다. 앙상블이 돌고 있는 이 PC 에서 에이전트가 직접 설치하지도 않습니다.
+
 ## 시험으로 띄우기
 
 ```powershell
