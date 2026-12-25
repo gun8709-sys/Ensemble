@@ -163,6 +163,7 @@ PC 앱도 다시 설치하지 않고 NAS 에서 새 코드를 받습니다. 받�
 
 ```powershell
 pnpm pc:exe                          # 설치 없이 쓰는 PC 앱을 만든다 (.build/pc-app/Ensemble/Ensemble.exe, 버전은 exe 속성·앱 설정에 보인다)
+pnpm pc:brand                        # 소스에서 돌리는 앙상블이 작업 관리자에 앙상블 이름·아이콘으로 보이게 할 실행 파일을 만든다 (다음에 켜질 때 바꿔 끼운다)
 pnpm pc:patch build                   # 일반 패치. 0.0.1 → 0.0.2
 pnpm pc:patch build --bump feature    # 큰 업데이트. 0.0.2 → 0.1.0
 pnpm pc:patch build --bump reinstall  # 재설치 세대 변경. 0.1.0 → 1.0.0

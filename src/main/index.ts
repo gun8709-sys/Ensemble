@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { choosePatch, confirmPatch, markBad, markTrying, preloadHash, readPatchDir, readPatchState, shellHash } from '../core/sessionHub/node/pcPatch';
+import { restoreOriginalExe, swapInPreparedExe } from '../core/sessionHub/node/brandedExe';
 import type { EngineRequest } from '../shared/protocol';
 import { serveVideo, isVideoPath } from './video';
 import { appIcon, trayIcon } from './appIcon';
@@ -106,6 +107,43 @@ const ENGINE_STOP_TIMEOUT_MS = 15_000;
 /** 패치한 코드로 창을 읽은 뒤 이만큼 지나도 화면(#root)이 비어 있으면 망가진 화면으로 본다. */
 const RENDER_CHECK_MS = 20_000;
 
+/** 이름·아이콘을 앙상블 것으로 바꾼 실행 파일이 준비돼 있으면 끼우고 다시 켠다. 그랬으면 true. 아직 창도 엔진도 없을 때 부른다. */
+function renewExe(boot: IBootInfo): boolean {
+	if (process.platform !== 'win32' || app.isPackaged || isDev) {
+		return false;
+	}
+	try {
+		if (!swapInPreparedExe(app.getAppPath(), process.versions.electron, process.execPath)) {
+			return false;
+		}
+	} catch (error) {
+		console.log(`[메인] 실행 파일을 바꿔 끼우지 못해 하던 것으로 시작합니다: ${error}`);
+		return false;
+	}
+	// 새 실행 파일이 뜨지 못하면(백신이 막음 등) false 를 준다. 그대로 끝내면 앙상블이 꺼진 채 남으므로 하던 것으로 되돌리고 이어서 켠다.
+	const relaunched: unknown = app.relaunch();
+	if (relaunched === false) {
+		try {
+			restoreOriginalExe(app.getAppPath(), process.versions.electron, process.execPath);
+			console.log('[메인] 바꿔 끼운 실행 파일이 켜지지 않아 하던 것으로 되돌렸습니다.');
+		} catch (error) {
+			console.log(`[메인] 바꿔 끼운 실행 파일이 켜지지 않는데 되돌리지 못했습니다: ${error}`);
+		}
+		return false;
+	}
+	console.log('[메인] 실행 파일을 앙상블 이름으로 바꿔 끼우고 다시 켭니다.');
+	if (boot.patched) {
+		try {
+			// 창을 띄우지 않고 다시 켜는 것이라, 이 패치가 망가진 것으로 적히지 않게 한다.
+			confirmPatch(boot.patchesDir, boot.build);
+		} catch (error) {
+			console.log(`[메인] 패치 상태를 적지 못했습니다: ${error}`);
+		}
+	}
+	app.exit(0);
+	return true;
+}
+
 function start(): void {
 	const boot: IBootInfo = globalThis.__ensembleBoot ?? {
 		root: app.getAppPath(),
@@ -131,6 +169,9 @@ function start(): void {
 	if (!app.requestSingleInstanceLock()) {
 		app.quit();
 		process.exit(0);
+	}
+	if (renewExe(boot)) {
+		return;
 	}
 	setTaskbarIdentity();
 

@@ -56,6 +56,14 @@
 
 설치 파일에는 NAS 중계 주소가 들어 있습니다. 공개 저장소나 GitHub Releases 에 올리지 않습니다. 앙상블이 돌고 있는 이 PC 에서 에이전트가 직접 설치하지도 않습니다.
 
+### 작업 관리자에 보이는 이름
+
+소스에서 도는 앙상블은 `node_modules` 의 `electron.exe` 로 돌아, 그대로 두면 작업 관리자에 `Electron` 으로 보입니다.
+`pnpm pc:brand` 가 이름·아이콘을 바꾼 사본을 `.build/electron` 에 만들고, 앙상블이 다음에 켜질 때 스스로 바꿔 끼웁니다(경로는 그대로라 방화벽 허용과 자동 실행이 유지됩니다).
+Electron 을 다시 설치하거나 버전을 올리면 이름이 돌아가므로 `pnpm pc:brand` 를 한 번 더 돌립니다. 돌고 있는 `electron.exe` 를 손으로 바꾸지 않습니다.
+`node_modules` 를 교차점으로 빌려 쓰는 작업 트리에서는 돌지 않습니다. 실제 폴더에서 돌리거나 `node scripts/pc-brand.mjs --root C:\WorkHub\ensemble` 로 돌립니다.
+바꿔 끼운 뒤 앙상블이 켜지지 않으면 `.build\electron\electron-<버전>-original.exe` 를 `node_modules\electron\dist\electron.exe` 로 베껴 되돌립니다.
+
 ## 시험으로 띄우기
 
 ```powershell

@@ -17,6 +17,7 @@
 		"test:engine": "tsc -p tsconfig.test.json && node scripts/build-engine-test.mjs && node --test --test-concurrency=1 \"test/engine/*.test.mjs\"",
 		"pc:patch": "node scripts/pc-patch.mjs",
 		"pc:exe": "node scripts/pc-exe.mjs",
+		"pc:brand": "node scripts/pc-brand.mjs",
 		"mobile:patch": "node mobile/scripts/mobile-patch.mjs",
 		"mobile:relay": "node mobile/scripts/publish-relay.mjs",
 		"mobile:apk": "node mobile/scripts/build-android.mjs"

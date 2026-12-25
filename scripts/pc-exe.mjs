@@ -4,12 +4,13 @@
 //
 // 배포 파일 이름에는 버전을 넣지 않는다. 버전(package.json)은 exe 속성의 [자세히] 탭과 앱 안 설정 → 앙상블 업데이트에 보인다.
 // exe 의 아이콘·버전 정보는 rcedit 으로 넣는다. rcedit.exe 는 RCEDIT 환경 변수, node_modules/rcedit,
-// 또는 옆 폴더 code-oss 의 node_modules/rcedit 에서 찾는다.
+// 또는 옆 폴더 _tools/rcedit 에서 찾는다 (rcedit.mjs).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { findRcedit } from './rcedit.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -17,19 +18,6 @@ const NAME = 'Ensemble';
 const appDir = path.join(repoRoot, '.build', 'pc-app', NAME);
 const resourcesDir = path.join(appDir, 'resources');
 const codeDir = path.join(resourcesDir, 'app');
-
-function rcedit() {
-	const candidates = [
-		process.env.RCEDIT,
-		path.join(repoRoot, 'node_modules', 'rcedit', 'bin', 'rcedit.exe'),
-		path.join(repoRoot, '..', 'code-oss', 'node_modules', 'rcedit', 'bin', 'rcedit.exe'),
-	];
-	const found = candidates.find(file => file && fs.existsSync(file));
-	if (!found) {
-		throw new Error('rcedit.exe 를 찾지 못했습니다. RCEDIT 환경 변수에 경로를 주세요.');
-	}
-	return found;
-}
 
 /** Windows 파일 버전은 숫자 네 칸이다 (3.0.0 → 3.0.0.0). */
 function fileVersion(version) {
@@ -52,13 +40,17 @@ if (existing && (!existing.isDirectory() || fs.readdirSync(appDir).some(name => 
 	throw new Error(`세션 자료가 있거나 실제 폴더가 아니어서 빌드를 중단했습니다. 설치본과 빌드 폴더를 분리하세요. ${appDir}`);
 }
 
-const tool = rcedit();
+const tool = findRcedit(repoRoot);
 const seq = Date.now();
 
 // 1. Electron 실행 폴더를 통째로 옮기고 실행 파일 이름을 Ensemble.exe 로 바꾼다.
 fs.rmSync(appDir, { recursive: true, force: true });
 fs.mkdirSync(path.dirname(appDir), { recursive: true });
-fs.cpSync(path.join(repoRoot, 'node_modules', 'electron', 'dist'), appDir, { recursive: true });
+fs.cpSync(path.join(repoRoot, 'node_modules', 'electron', 'dist'), appDir, {
+	recursive: true,
+	// pc-brand.mjs 가 도중에 꺼져 남긴 임시 실행 파일은 싣지 않는다.
+	filter: source => !/^electron-brand-\d+\.exe$/.test(path.basename(source)),
+});
 fs.rmSync(path.join(resourcesDir, 'default_app.asar'), { force: true });
 fs.renameSync(path.join(appDir, 'electron.exe'), path.join(appDir, `${NAME}.exe`));
 
