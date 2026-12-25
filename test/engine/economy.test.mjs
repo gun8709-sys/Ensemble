@@ -69,18 +69,3 @@ test('다른 모델의 생각 깊이만 일괄 변경하거나 긴축으로 지�
 		assert.equal(await hub.core.applyBulkSettings('codex', { model: 'first', effort: 'high' }), 2);
 	} finally { await hub.close(); await removeDir(hub.dir); }
 });
-
-test('오랜 작업 직후에는 새 일을 막고 단순히 깨운 빈 세션은 바로 쓴다', async () => {
-	const hub = await openHub();
-	try {
-		const core = hub.core;
-		const a = await core.createSession({ kind: 'claude', cwd: hub.dir });
-		const record = core.runtimes.get(a.id).record;
-		const old = Date.now() - 7 * 3600_000;
-		Object.assign(record, { lastActivityAt: old, work: { instruction: '도면', instructionAt: old, reportAt: Date.now() } });
-		assert.equal((await core.planDispatch('날씨 지도 만들기')).route, 'new');
-		const b = await core.createSession({ kind: 'claude', cwd: hub.dir });
-		await core.wake(b.id);
-		assert.equal((await core.planDispatch('날씨 지도 만들기')).sessionId, b.id);
-	} finally { await hub.close(); await removeDir(hub.dir); }
-});

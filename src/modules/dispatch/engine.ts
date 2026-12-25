@@ -1,8 +1,8 @@
-// 관리창의 지시를 알맞은 세션에 맡긴다.
+// 관리창의 지시를 새 세션에 맡긴다. 일감 키나 이름으로 콕 집은 세션이 있으면 그 세션에 맡긴다.
 
 import * as fs from 'fs';
 import { basename } from 'path';
-import { aliasFromText, IDispatchPlan, requestedSettings, withoutSettingRequests, planDispatch, withoutKindRequest, DispatchRoute, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder } from '../../core/sessionHub/common/sessionDispatch.js';
+import { aliasFromText, IDispatchPlan, requestedSettings, withoutSettingRequests, planDispatch, withoutKindRequest, IFolderSettings, normalizeFolderSettings, sameFolder, topicFolder } from '../../core/sessionHub/common/sessionDispatch.js';
 import { carryClaudeConversation } from '../../core/sessionHub/node/agentFolders.js';
 import { IDispatchResult, IDispatchSettings, ISessionAttachment, SessionKind } from '../../core/sessionHub/common/sessionHub.js';
 import { IRuntime, IStoredState, unreadSettingsNote, describeSettings, excerpt } from '../../core/sessionHub/node/hubShared.js';
@@ -64,17 +64,11 @@ export class DispatchModule extends HubModule {
 	}
 
 	/**
-	 * 주제 폴더로 옮겨도 되는 세션인지. 하던 일·답 기다림이 있거나, 하던 일로 골라졌으면(일감 한가운데서 다른 저장소로 가면 안 된다) 옮기지 않는다.
-	 * 남는 세션을 데려온 경우(idle)는 옮기고, 직접 고른 세션은 끝나지 않은 일감에 묶여 있지 않을 때만 옮긴다.
+	 * 주제 폴더로 옮겨도 되는 세션인지. 하던 일·답 기다림이 있거나, 지시 글에서 콕 집었으면(일감 한가운데서 다른 저장소로 가면 안 된다) 옮기지 않는다.
+	 * 화면에서 직접 고른 세션만, 끝나지 않은 일감에 묶여 있지 않을 때 옮긴다.
 	 */
-	private canMoveFolder(runtime: IRuntime, route: DispatchRoute | 'chosen'): boolean {
-		if (runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size) {
-			return false;
-		}
-		if (route === 'idle') {
-			return true;
-		}
-		if (route !== 'chosen') {
+	private canMoveFolder(runtime: IRuntime, chosen: boolean): boolean {
+		if (!chosen || runtime.state === 'busy' || runtime.pendingPermissions.size || runtime.pendingQuestions.size) {
 			return false;
 		}
 		const key = runtime.record.issueKey;
@@ -100,7 +94,7 @@ export class DispatchModule extends HubModule {
 	async planDispatch(text: string): Promise<IDispatchPlan> {
 		await this.hub.ready;
 		const topic = await this.topicFolderFor(text);
-		const plan = planDispatch(text.trim(), this.hub.dispatchCandidates(), this.hub.use('usage-routing')?.usagePreference() ?? { avoid: [] }, topic?.folder, this.hub.sessionDefaults.kind);
+		const plan = planDispatch(text.trim(), this.hub.dispatchCandidates(), this.hub.use('usage-routing')?.usagePreference() ?? { avoid: [] }, this.hub.sessionDefaults.kind);
 		// 지시 글에 적은 설정을 미리 보인다 (받을 세션의 AI 가 받는 값만).
 		const kind = plan.sessionId ? this.hub.runtimes.get(plan.sessionId)?.record.kind : plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 		const options = kind ? await this.hub.getProviderOptions(kind) : undefined;
@@ -109,12 +103,16 @@ export class DispatchModule extends HubModule {
 		const reason = [plan.reason, settings, unread].filter(Boolean).join(' · ');
 		if (plan.route === 'new') {
 			const folder = topic?.folder ?? await this.defaultFolder();
-			return { ...plan, reason: `${reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}${topic ? ` (주제 "${topic.word}")` : ''}` };
+			await this.hub.journal.ensureLoaded();
+			const key = this.hub.mentionedTask(undefined, text);
+			if (key && this.hub.reviewing(key)) {
+				return { ...plan, reason: `${key} 일감은 검토 중이라 맡길 수 없음 (피드백으로 보내거나 완료 뒤에)` };
+			}
+			return { ...plan, reason: `${key ? `${key} 대화를 이을 세션이 없어 빈 대화로 ` : ''}${reason} · 폴더 ${folder ? basename(folder) : '세션 전용 폴더'}${topic ? ` (주제 "${topic.word}")` : ''}` };
 		}
 		const target = plan.sessionId ? this.hub.runtimes.get(plan.sessionId) : undefined;
 		if (topic && target && !sameFolder(target.record.cwd, topic.folder)) {
-			await this.hub.journal.ensureLoaded();
-			return { ...plan, reason: this.canMoveFolder(target, plan.route) ? `${reason} · 폴더를 ${basename(topic.folder)} 로 옮김 (주제 "${topic.word}")` : `${reason} · 하던 일이 있어 폴더는 그대로` };
+			return { ...plan, reason: `${reason} · 하던 일이 있어 폴더는 그대로` };
 		}
 		return { ...plan, reason };
 	}
@@ -146,10 +144,13 @@ export class DispatchModule extends HubModule {
 			}
 			plan = { route: 'continue', sessionId, sessionName: runtime.record.name, reason: '직접 고른 세션' };
 		} else {
-			plan = planDispatch(body, this.hub.dispatchCandidates(), this.hub.use('usage-routing')?.usagePreference() ?? { avoid: [] }, topic?.folder, this.hub.sessionDefaults.kind);
+			plan = planDispatch(body, this.hub.dispatchCandidates(), this.hub.use('usage-routing')?.usagePreference() ?? { avoid: [] }, this.hub.sessionDefaults.kind);
 			if (plan.sessionId && this.hub.runtimes.has(plan.sessionId)) {
 				runtime = this.hub.runtime(plan.sessionId);
 			} else {
+				// 검토 중인 일감을 적었으면 세션을 만들기 전에 거절한다. 만든 뒤에 거절하면 빈 세션이 남는다.
+				await this.hub.journal.ensureLoaded();
+				this.hub.assertAvailable(this.hub.mentionedTask(undefined, body));
 				// 지시에서 말한 AI 로 만든다 (코덱스로 → Codex). 고른 설정은 그 AI 가 받는 값만 쓴다.
 				const kind = plan.kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 				// 지시 글에 적은 모델·생각 깊이·권한이 관리창에서 고른 설정보다 앞선다.
@@ -176,14 +177,16 @@ export class DispatchModule extends HubModule {
 			}
 		}
 		const adopt = !addressed || this.hub.mentionedTask(runtime, body) === addressed;
+		await this.hub.journal.ensureLoaded();
+		/** 일감 키로 고른 세션은 그 일감을 이어서 한다. 글에 적힌 다른 일감은 참고다. */
+		const adoptKey = plan.issueKey && this.hub.journal.statusOf(plan.issueKey) !== undefined ? plan.issueKey : undefined;
 		if (!created) {
 			// 이미 있던 세션에 맡겨도 지시 글에 적은 설정은 그 세션에 적용한다 (하던 일 중이면 되는 것은 바로, 나머지는 차례가 끝난 뒤).
 			settingsNote = await this.applyRequestedSettings(runtime, body);
-			// 남는 세션을 데려왔으면 주제 폴더로 옮긴다. 하던 일이 있는 세션은 그대로 두고 알리기만 한다.
+			// 직접 고른 세션은 주제 폴더로 옮긴다. 하던 일이 있는 세션은 그대로 두고 알리기만 한다.
 			if (topic && !sameFolder(runtime.record.cwd, topic.folder)) {
-				await this.hub.journal.ensureLoaded();
-				const leaves = !!this.hub.turnTarget(runtime, body, { origin: 'dispatch', adopt, fresh: plan.route === 'idle' }).conversation;
-				folderNote = this.canMoveFolder(runtime, sessionId ? 'chosen' : plan.route)
+				const leaves = !!this.hub.turnTarget(runtime, body, { origin: 'dispatch', adopt, adoptKey }).conversation;
+				folderNote = this.canMoveFolder(runtime, !!sessionId)
 					? await this.moveSessionFolder(runtime, topic.folder, topic.word, leaves)
 					: `하던 일이 있어 작업 폴더는 그대로 (주제 "${topic.word}" 폴더: ${basename(topic.folder)})`;
 			}
@@ -191,9 +194,8 @@ export class DispatchModule extends HubModule {
 		// 설정처럼 적었는데 읽지 못한 말이 있으면 알린다 (모델·생각 깊이가 바뀌지 않은 것을 바로 알게).
 		const unreadNote = unreadSettingsNote(body, await this.hub.getProviderOptions(runtime.record.kind), runtime.record.kind);
 		settingsNote = [settingsNote, folderNote, unreadNote].filter(Boolean).join(' · ') || undefined;
-		await this.hub.journal.ensureLoaded();
-		// 일감 키를 말했으면 그 일감을 따르고, 끝난 일감에 묶인 세션은 새 일감으로 한다. 남는 세션을 데려왔으면 대화를 비운다.
-		await this.hub.submit(runtime, body, attachments, { broadcast: true, adopt, fresh: plan.route === 'idle' });
+		// 일감 키를 말했으면 그 일감을 따르고, 끝난 일감에 묶인 세션은 새 일감으로 한다.
+		await this.hub.submit(runtime, body, attachments, { broadcast: true, adopt, adoptKey });
 		const result: IDispatchResult = { ...plan, sessionId: runtime.record.id, sessionName: runtime.record.name, settingsNote };
 		this.hub.addReport({ kind: 'instruction', text: excerpt(body), targets: [runtime.record.name], route: sessionId ? 'chosen' : plan.route, reason: settingsNote ? `${plan.reason} · ${settingsNote}` : plan.reason });
 		return result;

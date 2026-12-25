@@ -767,7 +767,7 @@ export interface ISessionHubService {
 	 * attachments 는 sendMessage 와 같은 첨부(이미지 data·파일 path). 다른 앱의 세션에는 저장한 경로를 글 끝에 적어 전한다.
 	 */
 	broadcast(sessionIds: readonly string[], text: string, attachments?: readonly ISessionAttachment[]): Promise<IBroadcastResult>;
-	/** 지시를 누가 받을지 미리 본다 (그 일을 하던 세션 → 남는 세션 → 새 세션). */
+	/** 지시를 누가 받을지 미리 본다 (일감 키나 이름으로 콕 집은 세션, 없으면 새 세션). */
 	planDispatch(text: string): Promise<IDispatchPlan>;
 	/** 지시를 알아서 맡긴다. sessionId 를 주면 그 세션에 맡긴다. 새 세션을 만들게 되면 settings 의 모델·생각 깊이·권한으로 만든다. attachments 는 맡긴 세션이 sendMessage 처럼 받는다. */
 	dispatch(text: string, sessionId?: string, settings?: IDispatchSettings, attachments?: readonly ISessionAttachment[]): Promise<IDispatchResult>;

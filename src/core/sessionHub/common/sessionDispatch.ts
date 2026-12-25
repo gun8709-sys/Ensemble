@@ -1,12 +1,11 @@
-import { ISessionWork } from './sessionWork.js';
+import { mentionedTaskKeys } from './taskFlow.js';
 
 // 관리창의 "알아서 맡기기"와 세션 운영 규칙.
 //
-// 지시를 누가 받을지는 아래 순서로 정한다.
-//   1. 그 일을 하던 세션: 지시에 일감 키나 세션 이름이 나오거나, 그 세션의 작업과 낱말이 많이 겹친다.
-//   2. 남는 세션: 작업 중이 아니고 답을 기다리지 않는 세션. 깨어 있는 것, 대화가 가벼운 것 먼저.
-//   3. 둘 다 없으면 새 세션을 만든다.
-// 지시에 "코덱스로", "GPT 로", "클로드에게" 처럼 맡길 AI 를 말하면 그 AI 의 세션만 고르고, 새 세션도 그 AI 로 만든다.
+// 관리창에 시킨 일은 새 세션이 받는다. 낱말이 비슷한 일을 하던 세션이나 쉬는 세션에는 맡기지 않는다
+// (끝난 일감의 세션은 빈 대화로 시작해서, 앞 일을 모른다며 멈춘다).
+// 사용자가 콕 집었을 때만 있던 세션이 받는다: 지시에 일감 키를 적었거나("AI-12 이어서 해줘"), 세션을 이름으로 불렀다("결제 문서 정리" 세션은 …).
+// 지시에 "코덱스로", "GPT 로", "클로드에게" 처럼 맡길 AI 를 말하면 그 AI 로 새 세션을 만든다.
 // 말하지 않았으면 남은 사용량이 많은 AI 쪽에 더 준다 (아래 "남은 사용량에 따라 AI 고르기").
 //
 // 일감을 받은 세션은 대화를 비우고 시작하고, 이름은 그 일감이 끝날 때까지 일감 이름과 같다 (사용자가 지은 이름은 그대로 둔다).
@@ -15,6 +14,7 @@ import { ISessionWork } from './sessionWork.js';
 // 일을 나눠야 하면 에이전트가 request_helpers 로 도우미 세션을 받는다.
 // 오래 쉰 세션은 정리하되, 항상 깨어 있게 한 세션은 남긴다.
 
+/** continue: 콕 집은 세션, new: 새 세션. idle(남는 세션)은 이제 고르지 않고, 예전 보고 기록에만 있다. */
 export type DispatchRoute = 'continue' | 'idle' | 'new';
 /** 지시를 받을 AI. 세션 허브의 SessionKind 값과 같다. */
 type DispatchKind = 'claude' | 'codex';
@@ -26,25 +26,21 @@ export interface IDispatchCandidate {
 	readonly kind?: string;
 	readonly baseName?: string;
 	readonly issueKey?: string;
-	/** 작업 폴더. */
-	readonly cwd?: string;
-	/** 맡은 일감이 끝났다. 끝난 일감의 세션은 남는 세션으로 쓸 수 있다. */
-	readonly taskDone?: boolean;
+	/** 지금은 떠났지만 그 일감의 대화를 아직 갖고 있는 일감들. 끝나지 않은 다른 일감을 맡고 있으면 없다. */
+	readonly pastKeys?: readonly string[];
 	readonly state: 'busy' | 'awake' | 'idle' | 'error';
 	readonly pendingQuestions: number;
 	readonly keepAwake: boolean;
 	readonly hidden: boolean;
-	readonly contextTokens?: number;
 	readonly lastActivityAt: number;
-	/** 마지막으로 일한 시각(밀리초). 단순한 세션 활동은 제외한다. */
-	readonly lastWorkAt?: number;
-	readonly work?: ISessionWork;
 }
 
 export interface IDispatchPlan {
 	readonly route: DispatchRoute;
-	/** continue·idle: 받을 세션. new: 없음. */
+	/** continue: 받을 세션. new: 없음. */
 	readonly sessionId?: string;
+	/** 지시에 적은 일감 키로 골랐으면 그 일감. 글에 다른 일감도 적혀 있어도 이 일감을 이어서 한다. */
+	readonly issueKey?: string;
 	/** 받을 세션의 이름. new 는 새 세션에 붙일 이름. */
 	readonly sessionName: string;
 	/** 사람에게 보일 까닭 (한 줄). */
@@ -103,7 +99,6 @@ export const MAX_ACTIVE_HELPERS = 32;
 const MAX_ALIAS = 60;
 /** 지시에서 지은 임시 이름의 최대 글자 수. */
 const MAX_DRAFT_ALIAS = 24;
-const ISSUE_KEY = /\b([A-Z][A-Z0-9_]+-\d+)\b/g;
 
 // 맡길 AI 를 말하는 말: "코덱스로", "GPT-5 로", "지피티한테 맡겨", "codex 세션으로", "use codex", "클로드에게".
 // "GPT가 만든 코드" 처럼 그 AI 를 일의 내용으로 말한 것은 맡길 AI 로 보지 않는다.
@@ -126,14 +121,6 @@ export function requestedKind(text: string): DispatchKind | undefined {
 export function withoutKindRequest(text: string): string {
 	return text.replace(KIND_REQUEST, ' ').replace(/[ \t]{2,}/g, ' ').trim();
 }
-const PARTICLES = ['에서는', '으로는', '에서', '으로', '에게', '한테', '까지', '부터', '처럼', '보다', '이랑', '하고', '이나', '이고', '은', '는', '이', '가', '을', '를', '에', '의', '도', '만', '로', '와', '과', '랑', '나'];
-const ENDINGS = ['해주세요', '해줄래', '해주라', '해줘', '하세요', '해봐', '해라', '주세요', '줄래', '줘', '해요', '합니다', '해'];
-const STOPWORDS = new Set(['다시', '지금', '이번', '그리고', '그거', '이거', '저거', '그것', '이것', '좀', '더', '빨리', '부탁', '세션', '에이전트', '관리창', '작업', '일', '것', '거', '수', '등', '및', '해서', '하고', '하는', '하기', '해주세요', '주세요', '줘', '있는', '없는', '같이', '계속', '먼저', '그냥', '정말', '모두', '전부', '한번', 'the', 'and', 'for', 'to', 'of',
-	// 어느 일에나 붙는 동작과 흔한 낱말: 이것만 겹쳐서는 같은 일이라 보지 않는다.
-	'수정', '고쳐', '고치기', '제작', '만들어', '만들기', '정리', '확인', '검토', '변경', '바꿔', '추가', '작성', '조사', '분석', '구현', '개선', '실행', '점검', '삭제', '지워',
-	'찾기', '찾아', '찾아서', '설계', '번역', '요약', '살펴봐', '알려', '보고', '진행', '처리', '해결', '준비', '마무리', '시작', '어떻게', '됐어', '됐나',
-	'화면', '파일', '코드', '기능', '문서', '버그', '오류', '에러', '결과', '내용', '부분', '문제', '테스트', '페이지', '폴더', '경로', '그림', '이미지', '사진', '선택지',
-	'고치지', '보여', '주고', '하지', '말고', '물어봐', '물어', '골라', '고르기', '알려줘', '써줘', '만들고', '보고서', '나에게', '나한테', '우리']);
 /** 별칭에서 뺄 군말. */
 const FILLERS = new Set(['좀', '다시', '빨리', '한번', '어서', '얼른', '제발', '더']);
 /** 별칭 낱말 끝에서 뗄 조사. 두 글자 낱말은 건드리지 않는다. */
@@ -168,20 +155,6 @@ function stripEnd(word: string, suffixes: readonly string[]): string {
 		}
 	}
 	return word;
-}
-
-/** 지시를 비교할 낱말로 나눈다. 조사·명령형 어미·흔한 말은 뺀다. */
-function dispatchTerms(text: string): string[] {
-	const terms = new Set<string>();
-	// 경로와 웹 주소의 폴더 이름(users, appdata 등)은 일의 내용이 아니다.
-	const plain = text.replace(/https?:\/\/\S+|(?:[A-Za-z]:)?(?:[\\/][^\s\\/]+){2,}[\\/]?/g, ' ');
-	for (const raw of plain.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u)) {
-		const word = stripEnd(stripEnd(raw.replace(/^[.-]+|[.-]+$/g, ''), ENDINGS), PARTICLES);
-		if (word.length >= 2 && !STOPWORDS.has(word) && !/^\d+$/.test(word)) {
-			terms.add(word);
-		}
-	}
-	return [...terms];
 }
 
 /** 에이전트가 정한 이름을 다듬는다. 따옴표와 줄바꿈을 없애고 너무 길면 자른다. */
@@ -232,43 +205,13 @@ export function aliasFromText(text: string): string {
 	return normalizeAlias(value.replace(/[\s:：;,·\-–—]+$/, ''), MAX_DRAFT_ALIAS);
 }
 
-/** 하던 일을 견줄 때 보는 단계 수. 단계가 많은 세션은 어떤 지시와도 낱말이 겹쳐 엉뚱한 일을 떠안는다. */
-const MATCH_STEPS = 20;
-
-function contextOf(candidate: IDispatchCandidate): { name: string; rest: string } {
-	const work = candidate.work;
-	return {
-		name: [candidate.name, candidate.baseName].filter(Boolean).join('\n').toLowerCase(),
-		rest: [candidate.issueKey, work?.instruction, work?.task, work?.steps?.slice(0, MATCH_STEPS).map(step => step.text).join('\n'), work?.report?.slice(0, 400)]
-			.filter(Boolean).join('\n').toLowerCase(),
-	};
-}
-
-function relevance(terms: readonly string[], candidate: IDispatchCandidate): { score: number; matched: string[] } {
-	const { name, rest } = contextOf(candidate);
-	let score = 0;
-	const matched: string[] = [];
-	for (const term of terms) {
-		const stem = term.length >= 3 ? term.slice(0, -1) : term;
-		if (name.includes(term) || name.includes(stem)) {
-			score += 2;
-			matched.push(term);
-		} else if (rest.includes(term) || rest.includes(stem)) {
-			score += 1;
-			matched.push(term);
-		}
-	}
-	// 이름에 나온 낱말이 하나도 없으면, 지난 일과 낱말이 셋은 겹쳐야 같은 일로 본다.
-	return { score: score >= 2 && score === matched.length && matched.length < 3 ? 0 : score, matched };
-}
-
 // ---- 남은 사용량에 따라 AI 고르기 ----
 //
 // 지시에서 AI 를 말하지 않았으면, 남은 사용량이 많이 남은 AI 쪽에 일을 더 준다 (설정에서 끄고 켜고 기준을 고른다).
 //   - 남은 양: 5시간·1주 창 가운데 가장 적게 남은 것 (모델별 1주 창은 보지 않는다). 다시 채워질 때가 지난 창은 다 남은 것으로 본다.
-//   - 아낌 기준(reserve) 아래로 남은 AI 는 다른 AI 가 쓸 수 있으면 피한다 (하던 일을 이어 받는 것도).
-//   - 둘 다 넉넉하면 차이가 margin(%p) 이상일 때만 많이 남은 쪽을 먼저 고른다. 하던 일·이름·일감 키로 콕 집은 세션은 그대로다.
-//   - 설정에서 뺀 AI(excluded)는 사용량과 상관없이(사용량 따라 고르기를 꺼도) 알아서 맡기지 않는다. 하던 일도 다른 AI 에 맡긴다.
+//   - 아낌 기준(reserve) 아래로 남은 AI 는 다른 AI 가 쓸 수 있으면 피한다.
+//   - 둘 다 넉넉하면 차이가 margin(%p) 이상일 때만 많이 남은 쪽을 먼저 고른다. 이름·일감 키로 콕 집은 세션은 그대로다.
+//   - 설정에서 뺀 AI(excluded)는 사용량과 상관없이(사용량 따라 고르기를 꺼도) 알아서 맡기지 않는다.
 //     지시에서 그 AI 를 말하거나 세션을 콕 집으면 그대로 따른다. 남은 AI 가 로그인되지 않아도 제외한 AI 로 돌아가지 않는다.
 
 /** 사용량에 따라 나누기 설정. */
@@ -318,7 +261,6 @@ export interface IUsagePreference {
 	readonly prefer?: DispatchKind;
 	/** 피할 AI (남은 양이 아낌 기준 아래). */
 	readonly avoid: readonly DispatchKind[];
-	readonly excluded?: readonly DispatchKind[];
 	/** 사람에게 보일 까닭. */
 	readonly note?: string;
 }
@@ -346,7 +288,7 @@ export function usagePreference(usages: readonly IKindUsage[], routing: IUsageRo
 		const prefer = excluded[0] === 'claude' ? 'codex' : 'claude';
 		const ready = usages.some(usage => usage.kind === prefer && usage.available);
 		const note = `설정에서 ${KIND_LABEL[excluded[0]]} 빼 둠`;
-		return { prefer, avoid: excluded, excluded, note: ready ? note : `${note} · ${KIND_LABEL[prefer]} 설치와 로그인을 확인하세요` };
+		return { prefer, avoid: excluded, note: ready ? note : `${note} · ${KIND_LABEL[prefer]} 설치와 로그인을 확인하세요` };
 	}
 	return byRemaining(usages, routing);
 }
@@ -380,8 +322,8 @@ function byRemaining(usages: readonly IKindUsage[], routing: IUsageRouting): IUs
 // ---- 작업 폴더 ----
 //
 // 설정에서 앙상블이 만드는 에이전트의 기본 폴더와, 주제(낱말)별 작업 폴더를 정한다.
-// 관리창 지시에 주제 낱말이 나오면 그 폴더에서 일하게 한다: 새 세션은 그 폴더로 만들고, 남는 세션은 그 폴더의 세션을 먼저 고르며,
-// 다른 폴더의 세션이 받으면 그 세션의 작업 폴더를 옮긴다. 주제가 없으면 새 세션은 기본 폴더(없으면 최근 폴더·세션 전용 폴더)로 만든다.
+// 관리창 지시에 주제 낱말이 나오면 그 폴더에서 일하게 한다: 새 세션은 그 폴더로 만들고,
+// 직접 고른 세션이 다른 폴더에 있으면 그 세션의 작업 폴더를 옮긴다. 주제가 없으면 새 세션은 기본 폴더(없으면 최근 폴더·세션 전용 폴더)로 만든다.
 
 /** 주제별 작업 폴더 하나. topic 은 쉼표로 나눈 낱말 (하나라도 지시에 나오면 맞음). */
 export interface IFolderRule {
@@ -448,79 +390,79 @@ export function sameFolder(a: string | undefined, b: string | undefined): boolea
 	return !!a && !!b && key(a) === key(b);
 }
 
-/** 지시를 받을 세션을 정한다. usage 를 주면 AI 를 말하지 않은 지시를 남은 사용량에 따라 나눈다. folder 를 주면 그 폴더의 남는 세션을 먼저 고른다. */
-export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference, folder?: string, defaultKind: DispatchKind = 'claude'): IDispatchPlan {
-	const visible = candidates.filter(candidate => !candidate.hidden);
-	const lower = text.toLowerCase();
-	// 맡길 AI 를 말했으면, 콕 집은 세션이 아닌 한 그 AI 의 세션만 고른다.
-	const asked = requestedKind(text);
-	const kindOf = (candidate: IDispatchCandidate): DispatchKind => candidate.kind === 'codex' ? 'codex' : 'claude';
-	// AI 를 말하지 않았을 때만 사용량을 따른다. 피할 AI 의 세션은 고르지 않고, 먼저 고를 AI 의 세션을 앞에 둔다.
-	const avoid = !asked ? usage?.avoid ?? [] : [];
-	const prefer = !asked ? usage?.prefer : undefined;
-	const fits = (candidate: IDispatchCandidate) => (!asked || kindOf(candidate) === asked) && !avoid.includes(kindOf(candidate));
-	const preferred = (candidate: IDispatchCandidate) => prefer && kindOf(candidate) === prefer ? 0 : 1;
-	const inFolder = (candidate: IDispatchCandidate) => folder && !sameFolder(candidate.cwd, folder) ? 1 : 0;
-	const because = (reason: string, kind: DispatchKind) => usage?.note && kind === prefer ? `${reason} · ${usage.note}` : reason;
+// 이름 뒤에 붙어 그 세션을 부르는 말. "맡겨진 토큰", "보내는 값", "전달되는 값" 처럼 일의 내용을 꾸미는 말과 "말고" 는 부르는 말이 아니다.
+const NOT_CALL = String.raw`(?!\s*(?:보[이여]|[^\n.]{0,8}(?:말고|지\s*말)))`;
+/** "에게", "한테" 처럼 받을 사람에게만 붙는 말. */
+const CALL_TO = new RegExp(String.raw`^(?:에게|한테|더러|보고|께)(?![\p{L}\p{N}])${NOT_CALL}`, 'u');
+const CALLS = [
+	/^(?:에다?|으로)\s*(?:(?:전달|요청)\s*(?:해|부탁|$)|(?:맡겨|보내|넘겨|시켜)(?![는진지질])|맡기[고세]|전해)/,
+	/^(?:에다?|으로)\s(?!관한|관해|대한|대해|있는|든\s|들어)[^\n]*(?:맡겨|시켜)\s*(?:줘|주세요|줄래|라)?[.!?~]*[ \t]*(?:\n|$)/,
+	/^(?:에서|이|은|는)?\s*(?:(?:이어서|이어|마저)\s*(?:해|하[자라세]|진행|작업|부탁|[.!~]*[ \t]*(?:\n|$))|하던\s*(?:거|것|일|작업))/,
+	/^(?:이|에서)\s*(?:(?:다시|직접|마저|이어서|좀|맡아서?)\s*)*(?:봐|해|고쳐|맡아|진행해|처리해)\s*(?:줘|주세요|줄래|라)/,
+	/^\s*[:：]/,
+];
 
-	// 지시에 일감 키가 나오면 그 일감을 맡은 세션.
-	for (const match of text.matchAll(ISSUE_KEY)) {
-		const owner = visible.filter(candidate => candidate.issueKey === match[1]).sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
-		if (owner) {
-			return { route: 'continue', sessionId: owner.id, sessionName: owner.name, reason: `${match[1]} 을(를) 맡은 세션`, kind: kindOf(owner) };
+/** 지시가 이 이름의 세션을 받을 곳으로 부르는지 본다. 이름이 일의 내용으로 나온 것("로그인 세션 만료 오류")은 치지 않는다. */
+function callsSession(lower: string, name: string): boolean {
+	const key = name.toLowerCase();
+	for (let at = lower.indexOf(key); at >= 0; at = lower.indexOf(key, at + 1)) {
+		// 붙여 넣은 긴 글에서도 빠르게, 이름 앞뒤의 가까운 글만 본다.
+		const before = lower.slice(Math.max(0, at - 2), at);
+		const after = lower.slice(at + key.length, at + key.length + 300);
+		const close = /(?:^|[\s,(])["'“‘「『`[]$/.test(before) ? /^["'”’」』`\]]\s*/.exec(after) : null;
+		if (!close && !/(?:^|[\s,(])$/.test(before)) {
+			continue;
+		}
+		const rest = after.slice(close?.[0].length ?? 0);
+		// 이름이 "시안 세션" 처럼 "세션" 으로 끝나면 뒤에 "세션" 을 또 적지 않는다.
+		const said = key.endsWith('세션') ? rest : /^\s*세션(?<tail>[^]*)$/.exec(rest)?.groups!.tail;
+		if (said !== undefined && (CALL_TO.test(said) || CALLS.some(call => call.test(said)) || (close && /^[은는](?![\p{L}\p{N}])/u.test(said)))) {
+			return true;
+		}
+		// 따옴표로 묶었거나 "Claude 2" 처럼 번호로 끝나는 이름은 "세션" 없이 "에게" 만 붙여도 부른 것이다.
+		if (said === undefined && (close || /\p{L}\s*\d+$/u.test(key)) && CALL_TO.test(rest)) {
+			return true;
 		}
 	}
-	// 지시에 세션 이름이 나오면 그 세션. 긴 이름부터 맞춰 본다.
+	return false;
+}
+
+/** 지시에 나온 일감 키. 이어 하라고 한 키가 먼저다 ("AI-3 결과를 참고해서 AI-1 이어서 해줘"). */
+function orderedTaskKeys(text: string): string[] {
+	const keys = mentionedTaskKeys(text);
+	const next = String.raw`(?![A-Za-z0-9_-])(?:(?![A-Za-z][A-Za-z0-9_]*-\d)[^\n.]){0,12}(?:이어|마저|계속)`;
+	const wanted = keys.length > 1 ? keys.find(key => new RegExp(key + next, 'i').test(text)) : undefined;
+	return wanted ? [wanted, ...keys.filter(key => key !== wanted)] : keys;
+}
+
+/** 지시를 받을 세션을 정한다. 일감 키나 이름으로 콕 집은 세션이 없으면 새 세션이다. usage 를 주면 AI 를 말하지 않은 새 세션의 AI 를 남은 사용량에 따라 고른다. */
+export function planDispatch(text: string, candidates: readonly IDispatchCandidate[], usage?: IUsagePreference, defaultKind: DispatchKind = 'claude'): IDispatchPlan {
+	const visible = candidates.filter(candidate => !candidate.hidden);
+	const kindOf = (candidate: IDispatchCandidate): DispatchKind => candidate.kind === 'codex' ? 'codex' : 'claude';
+
+	// 지시에 일감 키가 나오면 그 일감을 맡은 세션. 없으면 그 일감의 대화를 갖고 쉬는 세션 (그때의 대화로 돌아가 이어 한다).
+	const recent = (list: readonly IDispatchCandidate[]) => [...list].sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+	for (const key of orderedTaskKeys(text)) {
+		const holder = recent(visible.filter(candidate => candidate.issueKey === key));
+		const owner = holder ?? recent(visible.filter(candidate => candidate.pastKeys?.includes(key) && candidate.state !== 'busy' && !candidate.pendingQuestions));
+		if (owner) {
+			return { route: 'continue', sessionId: owner.id, issueKey: key, sessionName: owner.name, reason: holder ? `${key} 을(를) 맡은 세션` : `${key} 을(를) 하던 세션`, kind: kindOf(owner) };
+		}
+	}
+	// 지시에서 이름으로 부른 세션. 긴 이름부터 맞춰 본다.
+	const lower = text.toLowerCase();
 	const named = visible.flatMap(candidate => [candidate.name, candidate.baseName].filter((name): name is string => !!name && name.length >= 2).map(name => ({ candidate, name })))
-		.sort((a, b) => b.name.length - a.name.length)
-		.find(({ candidate, name }) => {
-			const key = name.toLowerCase();
-			if (!usage?.excluded?.includes(kindOf(candidate)) || asked === kindOf(candidate)) {
-				return lower.includes(key);
-			}
-			// 제외한 AI는 이름이 일반 문장에 우연히 나온 것만으로 선택하지 않는다.
-			for (let i = lower.indexOf(key); i >= 0; i = lower.indexOf(key, i + 1)) {
-				const before = lower.slice(0, i);
-				const after = lower.slice(i + key.length);
-				const quoted = /(?:^|[\s,])["'“‘]$/.test(before) && /^["'”’]\s*세션/.test(after);
-				const recipient = !asked && /(?:^|[\s,])$/.test(before) && /^\s*세션(?:에|에게|한테|으로)\s*(?:전달|맡|보내|넘겨|요청|시켜)/.test(after);
-				if (quoted || recipient) {
-					return true;
-				}
-			}
-			return false;
-		});
+		.sort((a, b) => b.name.length - a.name.length || b.candidate.lastActivityAt - a.candidate.lastActivityAt)
+		.find(({ name }) => callsSession(lower, name))?.candidate;
 	if (named) {
-		return { route: 'continue', sessionId: named.candidate.id, sessionName: named.candidate.name, reason: `지시에 이름이 나온 세션`, kind: kindOf(named.candidate) };
+		return { route: 'continue', sessionId: named.id, sessionName: named.name, reason: '지시에서 이름으로 부른 세션', kind: kindOf(named) };
 	}
-	// 하던 일과 낱말이 겹치는 세션. 바쁜 세션은 낱말만 겹쳐서는 고르지 않는다 (상관없는 일이 줄 서 기다리지 않게).
-	// 이름이나 일감 키를 콕 집은 지시만 바쁜 세션 뒤에 줄 선다.
-	const terms = dispatchTerms(asked ? withoutKindRequest(text) : text);
-	const scored = visible.filter(candidate => fits(candidate) && candidate.state !== 'busy' && candidate.pendingQuestions === 0).map(candidate => ({ candidate, ...relevance(terms, candidate) }))
-		.filter(item => item.score >= 2)
-		.sort((a, b) => b.score - a.score || b.candidate.lastActivityAt - a.candidate.lastActivityAt);
-	if (scored.length) {
-		const best = scored[0];
-		return { route: 'continue', sessionId: best.candidate.id, sessionName: best.candidate.name, reason: `"${best.matched.slice(0, 3).join(', ')}" 일을 하던 세션`, kind: kindOf(best.candidate) };
-	}
-	// 남는 세션. 아직 끝나지 않은 일감에 묶인 세션은 그 일감 몫이라 쓰지 않는다.
-	const order = { awake: 0, idle: 1, error: 2, busy: 3 };
-	// 하던 일과 직접 지정은 위에서 처리했다. 새 일은 마지막 작업 후 6시간이 지나야 맡긴다.
-	const cutoff = Date.now() - 6 * 60 * 60 * 1000;
-	const free = visible.filter(candidate => (candidate.lastWorkAt === undefined || candidate.lastWorkAt <= cutoff)
-		&& fits(candidate) && candidate.state !== 'busy' && candidate.pendingQuestions === 0 && (!candidate.issueKey || candidate.taskDone))
-		.sort((a, b) => preferred(a) - preferred(b) || inFolder(a) - inFolder(b) || order[a.state] - order[b.state] || (a.contextTokens ?? 0) - (b.contextTokens ?? 0) || a.lastActivityAt - b.lastActivityAt);
-	// 먼저 고를 AI 의 남는 세션이 없으면, 다른 AI 의 남는 세션보다 먼저 고를 AI 로 새 세션을 만든다.
-	if (free.length && (!prefer || kindOf(free[0]) === prefer)) {
-		const chosen = free[0];
-		return { route: 'idle', sessionId: chosen.id, sessionName: chosen.name, reason: because(chosen.state === 'awake' ? '지시를 기다리던 세션' : '쉬고 있던 세션 (깨워서 맡김)', kindOf(chosen)), kind: kindOf(chosen) };
-	}
-	const kind = asked ?? prefer ?? defaultKind;
+	const asked = requestedKind(text);
+	const reason = asked ? `지시대로 ${KIND_LABEL[asked]}로 새로 만듦` : '새로 만듦';
 	return {
 		route: 'new', sessionName: aliasFromText(asked ? withoutKindRequest(text) : text) || '새 세션',
-		reason: asked ? `남는 ${KIND_LABEL[asked]} 세션이 없어 ${KIND_LABEL[asked]}로 새로 만듦`
-			: prefer ? because(`남는 ${KIND_LABEL[prefer]} 세션이 없어 ${KIND_LABEL[prefer]}로 새로 만듦`, prefer) : '남는 세션이 없어 새로 만듦',
-		kind,
+		reason: !asked && usage?.prefer && usage.note ? `${reason} · ${usage.note}` : reason,
+		kind: asked ?? usage?.prefer ?? defaultKind,
 	};
 }
 

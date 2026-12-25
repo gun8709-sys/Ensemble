@@ -152,7 +152,7 @@ async function instruct(cards: readonly ITaskBoardCard[], sessions: readonly ISe
 	return { sent: results.reduce((sum, result) => sum + result.sent, 0), failed: results.flatMap(result => result.failed) };
 }
 
-/** 지시 입력. 고른 일감이 있으면 그 담당들에게, 없으면 알아서 맞는 세션을 찾아 맡긴다. */
+/** 지시 입력. 고른 일감이 있으면 그 담당들에게, 없으면 새 세션에 맡긴다 (글에서 일감이나 세션을 콕 집었으면 그 세션). */
 function CommandBar({ selected, setSelected, cards, input }: { selected: readonly IPick[]; setSelected: (cards: readonly ITaskBoardCard[]) => void; cards: readonly ITaskBoardCard[]; input: React.RefObject<HTMLTextAreaElement | null> }) {
 	const sessions = useSessions();
 	/** 받을 세션을 알아서 고르는 기능. 꺼져 있으면 일감을 골라야 보낼 수 있다. */
@@ -277,7 +277,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 	};
 
 	const pickItems = [
-		...(auto ? [{ icon: Sparkles, label: '알아서 고르기', onSelect: () => setChosen([]) }, 'divider' as const] : []),
+		...(auto ? [{ icon: Sparkles, label: '알아서 맡기기', onSelect: () => setChosen([]) }, 'divider' as const] : []),
 		...cards.filter(canInstruct).slice(0, 30).map(card => ({ icon: TASK_STATUS[card.status].icon, label: [card.issueKey, card.title].filter(Boolean).join(' · '), onSelect: () => { setChosen([card]); input.current?.focus(); } })),
 	];
 	/** 알아서 고른 세션이 하는 일감. 세션 이름 대신 일감으로 보인다. 들고 있지 않은 일감이면 보낸 지시가 새 일감이 되므로 세션 이름을 보인다. */
@@ -304,8 +304,8 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 							<button type="button" aria-label="지시를 받을 일감 고르기" className="inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-muted transition-colors hover:bg-sunken hover:text-fg">
 								<Sparkles size={13} className="shrink-0 text-accent" />
 								{chosenCard ? <><span className="truncate font-medium text-fg">{[chosenCard.issueKey, chosenCard.title].filter(Boolean).join(' · ')}</span>{chosenPick.blocked && <span className="shrink-0 font-medium text-warn">· {chosenPick.blocked}</span>}</>
-									: plan ? <span className="inline-flex min-w-0 items-center gap-1">→ {plan.kind && <KindGlyph kind={plan.kind} size={11} />}<span className="truncate font-medium text-fg">{planCard ? [planCard.issueKey, planCard.title].filter(Boolean).join(' · ') : plan.sessionName}</span> <span className="shrink-0 text-faint @max-[36rem]/bar:hidden">· {oneLine(plan.reason, 60)}</span></span>
-										: <span className="truncate">{auto ? '알아서 맞는 세션에 맡김' : '지시를 받을 일감 고르기'}</span>}
+									: plan ? <span className="inline-flex min-w-0 items-center gap-1">→ {plan.kind && <KindGlyph kind={plan.kind} size={11} />}<span className="truncate font-medium text-fg">{planCard ? [planCard.issueKey, planCard.title].filter(Boolean).join(' · ') : makesNew ? `새 세션 "${plan.sessionName}"` : plan.sessionName}</span> <span className="shrink-0 text-faint @max-[36rem]/bar:hidden">· {oneLine(plan.reason, 60)}</span></span>
+										: <span className="truncate">{auto ? '새 세션에 맡김' : '지시를 받을 일감 고르기'}</span>}
 								<ChevronDown size={12} className="shrink-0" />
 							</button>
 						</Menu>
@@ -460,7 +460,7 @@ export function CommandCenter() {
 						</Empty>
 					) : (
 						<Empty icon={KanbanSquare} title="하고 있는 일감이 없습니다">
-							{auto ? '아래에 할 일을 적으면 알아서 세션을 골라 맡기고, 여기에 일감 카드가 생깁니다.' : '새 세션을 만들어 일을 시키면 여기에 일감 카드가 생깁니다.'}
+							{auto ? '아래에 할 일을 적으면 새 세션이 맡고, 여기에 일감 카드가 생깁니다.' : '새 세션을 만들어 일을 시키면 여기에 일감 카드가 생깁니다.'}
 							{resting > 0 && <><br />쉬는 세션 {resting}개는 <button type="button" className="text-accent underline" onClick={() => navigate({ name: 'chat' })}>대화</button>에서, 끝난 일감은 <button type="button" className="text-accent underline" onClick={() => navigate({ name: 'tasks' })}>AI일감</button>에서 봅니다.</>}
 						</Empty>
 					))}

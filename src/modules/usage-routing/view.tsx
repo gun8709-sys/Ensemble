@@ -53,9 +53,9 @@ function UsageRoutingSetting() {
 				);
 			})}
 			<div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
-				{!routing.enabled && !now.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 기본 도구에 맡깁니다.'
+				{!routing.enabled && !now.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 기본 도구의 새 세션에 맡깁니다.'
 					: !routing.enabled ? `사용량 따라 고르기는 꺼져 있습니다. 지금: ${now.note}`
-					: now.note ? `지금: ${now.note}` : `지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다${usages.some(usage => usage.remaining !== undefined) ? ` (${usages.filter(usage => usage.remaining !== undefined).map(usage => `${usage.label} ${Math.round(usage.remaining!)}%`).join(' · ')})` : ''}.`}
+					: now.note ? `지금: ${now.note}` : `지금: 남은 양 차이가 크지 않아 기본 도구에 맡깁니다${usages.some(usage => usage.remaining !== undefined) ? ` (${usages.filter(usage => usage.remaining !== undefined).map(usage => `${usage.label} ${Math.round(usage.remaining!)}%`).join(' · ')})` : ''}.`}
 				<span className="text-faint"> 지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.</span>
 			</div>
 		</div>

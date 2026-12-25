@@ -1,4 +1,4 @@
-// 관리창에 할 일을 쓰면 알아서 맡긴다: 그 일을 하던 세션 → 남는 세션 → 새 세션.
+// 관리창에 할 일을 쓰면 새 세션에 맡긴다. 일감 키나 이름으로 콕 집은 세션만 이어서 받는다.
 // 일하는 동안 세션 이름은 하는 일로 바뀌고, 일을 나눌 때는 도우미 세션을 받는다.
 // 오래 쉰 세션은 정리하되 항상 깨어 있게 한 세션은 남긴다. 질문 선택지에는 그림이 붙을 수 있다.
 
@@ -68,22 +68,14 @@ describe('알아서 맡기기 규칙', () => {
 		assert.deepEqual(usage(30, undefined), { avoid: [] }, '한쪽 남은 양을 모르면 고르지 않는다');
 		assert.deepEqual(usage(30, 100, { routing: { ...routing, enabled: false } }), { avoid: [] }, '끄면 전처럼');
 
-		const claudeIdle = candidate('a', '세션 1', { kind: 'claude', state: 'awake' });
-		const codexIdle = candidate('b', '세션 2', { kind: 'codex', state: 'idle' });
 		const claudeLogin = candidate('c', '로그인 화면 버그 수정', { kind: 'claude', state: 'idle' });
+		const pick = (text, preference) => (plan => [plan.route, plan.sessionId, plan.kind])(dispatch.planDispatch(text, [claudeLogin], preference));
 		const toCodex = usage(30, 100);
-		const plan = dispatch.planDispatch('배포 스크립트 점검', [claudeIdle, codexIdle], toCodex);
-		assert.deepEqual([plan.route, plan.sessionId, plan.kind], ['idle', 'b', 'codex'], '깨어 있는 Claude 보다 쉬던 Codex 세션');
-		assert.match(plan.reason, /Codex 사용량이 더 많이 남음/);
-		const fresh = dispatch.planDispatch('배포 스크립트 점검', [claudeIdle], toCodex);
-		assert.deepEqual([fresh.route, fresh.kind], ['new', 'codex'], '남는 Codex 세션이 없으면 Codex 로 새로 만든다');
-		assert.deepEqual([dispatch.planDispatch('배포 스크립트 점검', [claudeIdle, codexIdle]).sessionId], ['a'], '사용량을 주지 않으면 전처럼');
-		assert.equal(dispatch.planDispatch('클로드로 배포 스크립트 점검', [claudeIdle, codexIdle], toCodex).sessionId, 'a', 'AI 를 말하면 그대로');
-		assert.equal(dispatch.planDispatch('로그인 화면 버그 다시 봐줘', [claudeLogin, codexIdle], toCodex).sessionId, 'c', '하던 일은 넉넉하면 그대로 이어 받는다');
-		const exhausted = usage(5, 50);
-		const moved = dispatch.planDispatch('로그인 화면 버그 다시 봐줘', [claudeLogin, codexIdle], exhausted);
-		assert.deepEqual([moved.sessionId, moved.kind], ['b', 'codex'], '거의 다 쓴 AI 의 세션은 하던 일이라도 피한다');
-		assert.equal(dispatch.planDispatch('"로그인 화면 버그 수정" 세션은 표도 넣어', [claudeLogin, codexIdle], exhausted).sessionId, 'c', '이름으로 콕 집으면 그대로');
+		assert.deepEqual(pick('로그인 화면 버그 다시 봐줘', toCodex), ['new', undefined, 'codex'], '많이 남은 AI 로 새로 만든다');
+		assert.match(dispatch.planDispatch('배포 스크립트 점검', [], toCodex).reason, /^새로 만듦 · Codex 사용량이 더 많이 남음/);
+		assert.deepEqual(pick('로그인 화면 버그 다시 봐줘'), ['new', undefined, 'claude'], '사용량을 주지 않으면 기본 AI');
+		assert.deepEqual(pick('클로드로 배포 스크립트 점검', toCodex), ['new', undefined, 'claude'], 'AI 를 말하면 그대로');
+		assert.deepEqual(pick('"로그인 화면 버그 수정" 세션은 표도 넣어', usage(5, 50)), ['continue', 'c', 'claude'], '이름으로 콕 집으면 그대로');
 	});
 
 	test('설정에서 뺀 AI 는 사용량과 상관없이 알아서 맡기지 않는다', () => {
@@ -103,10 +95,10 @@ describe('알아서 맡기기 규칙', () => {
 			}
 		}
 		const noCodex = { enabled: true, margin: 15, reserve: 10, excluded: ['codex'] };
-		assert.deepEqual(dispatch.usagePreference(usages(5, 100), noCodex), { prefer: 'claude', avoid: ['codex'], excluded: ['codex'], note: '설정에서 Codex 빼 둠' }, 'Codex 가 훨씬 많이 남아도 Claude');
-		assert.deepEqual(dispatch.usagePreference(usages(30, 100), { ...noCodex, enabled: false }), { prefer: 'claude', avoid: ['codex'], excluded: ['codex'], note: '설정에서 Codex 빼 둠' }, '사용량 따라 고르기를 꺼도 뺀다');
+		assert.deepEqual(dispatch.usagePreference(usages(5, 100), noCodex), { prefer: 'claude', avoid: ['codex'], note: '설정에서 Codex 빼 둠' }, 'Codex 가 훨씬 많이 남아도 Claude');
+		assert.deepEqual(dispatch.usagePreference(usages(30, 100), { ...noCodex, enabled: false }), { prefer: 'claude', avoid: ['codex'], note: '설정에서 Codex 빼 둠' }, '사용량 따라 고르기를 꺼도 뺀다');
 		const noClaude = { enabled: true, margin: 15, reserve: 10, excluded: ['claude'] };
-		assert.deepEqual(dispatch.usagePreference(usages(90, 20), noClaude), { prefer: 'codex', avoid: ['claude'], excluded: ['claude'], note: '설정에서 Claude 빼 둠' });
+		assert.deepEqual(dispatch.usagePreference(usages(90, 20), noClaude), { prefer: 'codex', avoid: ['claude'], note: '설정에서 Claude 빼 둠' });
 		for (const list of [usages(90, 20, false), [], usages(90, 20).slice(1)]) {
 			const preference = dispatch.usagePreference(list, noClaude);
 			assert.equal(dispatch.planDispatch('새 작업', [], preference).kind, 'codex', '로그인이나 사용량 정보가 없어도 제외 유지');
@@ -114,52 +106,60 @@ describe('알아서 맡기기 규칙', () => {
 		}
 
 		const claudeLogin = candidate('c', '로그인 화면 버그 수정', { kind: 'claude', state: 'idle' });
-		const codexIdle = candidate('b', '세션 2', { kind: 'codex', state: 'idle' });
-		const claudeAwake = candidate('a', '세션 1', { kind: 'claude', state: 'awake' });
 		const off = dispatch.usagePreference(usages(90, 20), noClaude);
-		const moved = dispatch.planDispatch('로그인 화면 버그 다시 봐줘', [claudeLogin, codexIdle], off);
-		assert.deepEqual([moved.sessionId, moved.kind], ['b', 'codex'], '뺀 AI 의 세션은 하던 일이라도 맡기지 않는다');
-		assert.match(moved.reason, /설정에서 Claude 빼 둠/);
-		const fresh = dispatch.planDispatch('배포 스크립트 점검', [claudeAwake], off);
-		assert.deepEqual([fresh.route, fresh.kind], ['new', 'codex'], '남는 세션이 뺀 AI 뿐이면 다른 AI 로 새로 만든다');
-		assert.equal(dispatch.planDispatch('클로드로 배포 스크립트 점검', [claudeAwake, codexIdle], off).sessionId, 'a', '지시에서 AI 를 말하면 그대로');
-		assert.equal(dispatch.planDispatch('"로그인 화면 버그 수정" 세션은 표도 넣어', [claudeLogin, codexIdle], off).sessionId, 'c', '이름으로 콕 집으면 그대로');
+		const fresh = dispatch.planDispatch('로그인 화면 버그 다시 봐줘', [claudeLogin], off);
+		assert.deepEqual([fresh.route, fresh.kind], ['new', 'codex'], '뺀 AI 로는 새로 만들지 않는다');
+		assert.match(fresh.reason, /설정에서 Claude 빼 둠/);
+		assert.equal(dispatch.planDispatch('클로드로 배포 스크립트 점검', [], off).kind, 'claude', '지시에서 AI 를 말하면 그대로');
+		assert.equal(dispatch.planDispatch('"로그인 화면 버그 수정" 세션은 표도 넣어', [claudeLogin], off).sessionId, 'c', '이름으로 콕 집으면 그대로');
 	});
 
-	test('하던 세션 → 남는 세션 → 새 세션 순서로 고른다', () => {
-		const login = candidate('a', '로그인 화면 버그 수정', { state: 'busy' });
-		const docs = candidate('b', '결제 문서 정리', { state: 'idle', lastActivityAt: 500 });
-		const fresh = candidate('c', '세션 3', { state: 'awake', contextTokens: 10 });
-		const jira = candidate('d', 'ENS-7 차트', { issueKey: 'ENS-7', state: 'ready' });
-		const plans = [
-			dispatch.planDispatch('로그인 버그 다시 봐줘', [{ ...login, state: 'idle' }, docs, fresh]),
-			// 낱말만 겹쳐서는 바쁜 세션 뒤에 줄 세우지 않는다. 이름이나 일감 키를 콕 집으면 줄 선다.
-			dispatch.planDispatch('로그인 버그 다시 봐줘', [login, docs, fresh]),
-			dispatch.planDispatch('로그인 화면 버그 수정 세션은 모바일도 봐줘', [login, docs]),
-			dispatch.planDispatch('ENS-7 범례도 고쳐', [login, jira]),
-			dispatch.planDispatch('"결제 문서 정리" 세션은 표도 넣어', [login, docs]),
-			// 흔한 낱말(화면·수정)만 겹치면 같은 일로 보지 않는다. 깨어 있는 세션이 쉬는 세션보다 먼저다.
-			dispatch.planDispatch('설정 화면 수정해줘', [login, docs, fresh, jira]),
-			dispatch.planDispatch('배포 스크립트 점검', [login, docs]),
-			// 경로의 폴더 이름만 겹쳐서는 같은 일로 보지 않는다.
-			dispatch.planDispatch('C:\\Users\\me\\AppData\\mockups 시안 골라 줘', [candidate('g', '보고 시연', { state: 'awake', work: { instruction: 'C:\\Users\\me\\AppData\\report 확인', instructionAt: 1 } }), docs]),
-			dispatch.planDispatch('배포 스크립트 점검', [login, candidate('e', '질문 중', { pendingQuestions: 1 }), candidate('f', '숨김', { hidden: true, state: 'busy' })]),
-		];
-		assert.deepEqual(plans.map(plan => [plan.route, plan.sessionId, plan.reason]), [
-			['continue', 'a', '"로그인" 일을 하던 세션'],
-			['idle', 'c', '지시를 기다리던 세션'],
-			['continue', 'a', '지시에 이름이 나온 세션'],
-			['continue', 'd', 'ENS-7 을(를) 맡은 세션'],
-			['continue', 'b', '지시에 이름이 나온 세션'],
-			['idle', 'c', '지시를 기다리던 세션'],
-			['idle', 'b', '쉬고 있던 세션 (깨워서 맡김)'],
-			['idle', 'g', '지시를 기다리던 세션'],
-			['new', undefined, '남는 세션이 없어 새로 만듦'],
-		]);
-		assert.equal(plans[8].sessionName, '배포 스크립트 점검');
+	test('시킨 일은 새 세션이 받고, 일감 키나 이름으로 콕 집은 세션만 이어서 받는다', () => {
+		const engine = candidate('a', '멸용 엔진 실행', { state: 'idle', baseName: 'Codex 1', kind: 'codex' });
+		const docs = candidate('b', '결제 문서 정리', { state: 'busy' });
+		const jira = candidate('d', 'ENS-7 차트', { issueKey: 'ENS-7' });
+		const view = candidate('e', '시안 세션', { state: 'awake' });
+		const gone = candidate('f', '숨긴 일', { hidden: true, issueKey: 'AI-9' });
+		const pick = text => dispatch.planDispatch(text, [engine, docs, jira, view, gone]);
+		// 낱말이나 이름이 겹쳐도, 쉬는 세션이 있어도 새 세션이다.
+		for (const text of ['멸용 최신화 해봐', '멸용 엔진 실행', '멸용 엔진 실행해서 테스트맵 띄워줘', '멸용 엔진 실행 세션이 막힌 까닭 찾아줘', '결제 문서 정리 다시 해줘', '시안 세션 목록형으로 화면 만들어줘', '배포 점검', 'AI-9 이어서 해줘', 'AI-19 이어서 해줘', '재시안 세션에게 보낼 글 써줘']) {
+			const plan = pick(text);
+			assert.deepEqual([plan.route, plan.sessionId, plan.reason], ['new', undefined, '새로 만듦'], text);
+		}
+		assert.equal(pick('멸용 최신화 해봐').sessionName, '멸용 최신화');
+		for (const [text, id] of [['ENS-7 범례도 고쳐', 'd'], ['"결제 문서 정리" 세션은 표도 넣어', 'b'], ['멸용 엔진 실행 세션에게 최신화도 하라고 해', 'a'], ['codex 1 세션에 맡겨줘: 최신화', 'a'], ['멸용 엔진 실행 세션에 날씨 지도 만들기 맡겨줘', 'a'], ['시안 세션한테 목록형도 그리라고 해', 'e']]) {
+			const plan = pick(text);
+			assert.deepEqual([plan.route, plan.sessionId], ['continue', id], text);
+		}
 	});
 
-	test('지시에서 맡길 AI 를 읽고, 그 AI 의 세션만 고르거나 그 AI 로 새로 만든다', () => {
+	test('이름으로 부른 말과, 이름이 일의 내용으로만 나온 말을 가른다', () => {
+		const login = candidate('a', '로그인'), docs = candidate('b', '결제 문서 정리'), numbered = candidate('c', '표 만들기', { baseName: 'Claude 2' });
+		const pick = text => dispatch.planDispatch(text, [login, docs, numbered]).sessionId;
+		for (const text of ['결제 문서 정리 세션 이어서 해 줘', '결제 문서 정리 세션에서 이어서 해 줘', '결제 문서 정리 세션이 하던 일 계속해 줘', '결제 문서 정리 세션보고 표도 넣으라고 해', '결제 문서 정리 세션에 시켜 줘', '결제 문서 정리 세션이 다시 봐 줘',
+			'「결제 문서 정리」 세션에게 표도 넣으라고 해', '`결제 문서 정리` 세션 이어서', '"결제 문서 정리"에게 맡겨 줘', '(결제 문서 정리 세션에게) 표도 넣어', '결제 문서 정리 세션: 표도 넣어 줘', '결제 문서 정리 세션 이어서\n표도 넣어 줘']) {
+			assert.equal(pick(text), 'b', text);
+		}
+		assert.equal(pick('Claude 2에게 맡겨 줘'), 'c');
+		const long = performance.now();
+		assert.equal(pick('로그인 세션에 값 '.repeat(20000)), undefined);
+		assert.ok(performance.now() - long < 1500, '이름이 자주 나오는 긴 글도 금방 본다');
+		for (const text of ['"로그인" 세션이 자꾸 만료되는 버그 고쳐 줘', "'로그인' 세션 유지 시간을 늘려 줘", '로그인 세션에 보내는 쿠키를 줄여 줘', '로그인 세션에 전달되는 값이 틀려', '로그인 세션으로 요청이 두 번 가는 문제 고쳐 줘', '로그인 세션에 맡겨진 토큰이 새는지 봐 줘',
+			'로그인 세션에게 보이는 안내 글 바꿔 줘', '로그인 세션에게 맡기지 말고 새로 해 줘', '"로그인" 세션 말고 새 세션에 맡겨', '로그인 세션 이어하기 단추가 안 눌려', '"결제 문서 정리" 세션이 만든 표를 참고해서 새 문서를 써 줘']) {
+			assert.equal(pick(text), undefined, text);
+		}
+	});
+
+	test('일감 키를 여럿 적으면 이어 하라고 한 일감의 세션이 받는다', () => {
+		const list = [candidate('a', '가', { issueKey: 'AI-1' }), candidate('b', '나', { issueKey: 'AI-2' })];
+		const pick = text => (plan => [plan.sessionId, plan.issueKey])(dispatch.planDispatch(text, list));
+		assert.deepEqual(pick('AI-2 결과를 참고해서 AI-1 이어서 해 줘'), ['a', 'AI-1']);
+		assert.deepEqual(pick('AI-2 참고해서 AI-1 이어서 해 줘'), ['a', 'AI-1']);
+		assert.deepEqual(pick('AI-1 이어서 해 줘. AI-2 결과를 참고해'), ['a', 'AI-1']);
+		assert.deepEqual(pick('AI-2 하고 AI-1 을 견줘 줘'), ['b', 'AI-2']);
+	});
+
+	test('지시에서 맡길 AI 를 읽고, 그 AI 로 새로 만든다', () => {
 		const said = ['코덱스로 문서 번역해 줘', 'GPT 로 로그인 버그 고쳐줘', 'gpt-5로 정리해', '지피티한테 맡겨 테스트 짜기', 'codex 세션으로 만들어서 리뷰해줘', 'use codex to refactor', '클로드 코드로 빌드 고쳐',
 			'GPT가 만든 코드 리뷰해 줘', '코덱스 로그 봐줘', 'OpenAI API 연동 코드 짜줘', '설명서를 영어로 번역해 줘'];
 		assert.deepEqual(said.map(dispatch.requestedKind), ['codex', 'codex', 'codex', 'codex', 'codex', 'codex', 'claude', undefined, undefined, undefined, undefined]);
@@ -167,14 +167,13 @@ describe('알아서 맡기기 규칙', () => {
 		const claude = candidate('a', '쉬는 클로드', { state: 'idle', kind: 'claude' });
 		const codex = candidate('b', '쉬는 코덱스', { state: 'idle', kind: 'codex', lastActivityAt: 2_000 });
 		const pick = (text, list) => (plan => [plan.route, plan.sessionId, plan.kind])(dispatch.planDispatch(text, list));
-		assert.deepEqual(pick('문서 번역해 줘', [claude, codex]), ['idle', 'a', 'claude']);
-		assert.deepEqual(pick('코덱스로 문서 번역해 줘', [claude, codex]), ['idle', 'b', 'codex']);
-		assert.deepEqual(pick('코덱스로 문서 번역해 줘', [claude]), ['new', undefined, 'codex']);
+		assert.deepEqual(pick('문서 번역해 줘', [claude, codex]), ['new', undefined, 'claude']);
+		assert.deepEqual(pick('코덱스로 문서 번역해 줘', [claude, codex]), ['new', undefined, 'codex']);
 		assert.deepEqual(pick('문서 번역해 줘', []), ['new', undefined, 'claude']);
 		// 세션 이름을 콕 집으면 AI 를 말해도 그 세션이 받는다.
-		assert.deepEqual(pick('쉬는 클로드 세션은 코덱스로 해 줘', [claude, codex]), ['continue', 'a', 'claude']);
+		assert.deepEqual(pick('"쉬는 클로드" 세션은 코덱스로 해 줘', [claude, codex]), ['continue', 'a', 'claude']);
 		const made = dispatch.planDispatch('코덱스한테 시켜서 결제 문서 정리해 줘', []);
-		assert.deepEqual([made.sessionName, made.reason], ['결제 문서 정리', '남는 Codex 세션이 없어 Codex로 새로 만듦']);
+		assert.deepEqual([made.sessionName, made.reason], ['결제 문서 정리', '지시대로 Codex로 새로 만듦']);
 	});
 
 	test('모델 뒤 깊이 말과 맡길 AI 뒤에 늘어놓은 설정을 읽고, 설정처럼 적었는데 못 읽은 말을 알린다', () => {
@@ -412,31 +411,16 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 	const sessions = async () => (await hub.core.getSnapshot()).sessions;
 	const find = async id => (await sessions()).find(session => session.id === id);
 
-	test('남는 세션이 없으면 새 세션을 만들어 맡기고, 이름은 맡은 일로 짓는다', async () => {
+	test('쉬는 세션이 있어도 새 세션을 만들어 맡기고, 이름은 맡은 일로 짓는다', async () => {
 		// 가장 최근에 쓴 폴더가 새 세션의 작업 폴더가 된다.
-		let seed = await hub.core.createSession({ kind: 'claude', cwd: folder });
-		await hub.core.sendMessage(seed.id, '시작', []);
-		assert.equal((await hub.core.planDispatch('로그인 화면 버그 고쳐줘')).route, 'new', '일하는 세션밖에 없으면 새 세션');
-		await hub.agentFor(seed.id).reply('준비됐습니다.');
-		await untilSettled(hub.core, seed.id);
-		assert.equal((await hub.core.planDispatch('로그인 화면 버그 고쳐줘')).route, 'new', '방금 일한 세션은 보호한다');
-		seed = await hub.core.createSession({ kind: 'claude', cwd: folder });
-		await hub.core.wake(seed.id);
+		const idle = await hub.core.createSession({ kind: 'claude', cwd: folder });
+		await hub.core.wake(idle.id);
 		const plan = await hub.core.planDispatch('로그인 화면 버그 고쳐줘');
-		assert.deepEqual([plan.route, plan.sessionId, plan.reason], ['idle', seed.id, '지시를 기다리던 세션']);
+		assert.deepEqual([plan.route, plan.sessionId, plan.reason], ['new', undefined, '새로 만듦 · 폴더 work'], '지시를 기다리던 세션이 있어도 새 세션');
+		const first = await hub.core.dispatch('로그인 화면 버그 고쳐줘');
+		assert.deepEqual([first.route, first.sessionId === idle.id, first.sessionName], ['new', false, '로그인 화면 버그 수정']);
+		assert.equal(hub.agentFor(first.sessionId).sent.at(-1).text, '로그인 화면 버그 고쳐줘');
 
-		// 새 세션에 쓸 설정은 이미 있는 세션이 받으면 쓰지 않는다.
-		const first = await hub.core.dispatch('로그인 화면 버그 고쳐줘', undefined, { model: 'haiku', permissionMode: 'plan' });
-		assert.deepEqual([first.route, first.sessionId, first.sessionName], ['idle', seed.id, '로그인 화면 버그 수정']);
-		const renamed = await find(seed.id);
-		assert.deepEqual([renamed.name, renamed.baseName !== undefined, renamed.state], ['로그인 화면 버그 수정', true, 'busy']);
-		assert.deepEqual([renamed.model, renamed.permissionMode], [seed.model, seed.permissionMode]);
-		assert.equal(hub.agentFor(seed.id).sent.at(-1).text, '로그인 화면 버그 고쳐줘');
-
-		// 첫 세션이 일하는 동안 다른 일은 새 세션이 받는다.
-		const preview = await hub.core.planDispatch('결제 페이지 문서를 정리해 주세요');
-		assert.equal(preview.route, 'new');
-		assert.match(preview.reason, /폴더 work$/);
 		// 관리창에서 고른 모델·생각 깊이·권한으로 새 세션을 만든다.
 		const second = await hub.core.dispatch('결제 페이지 문서를 정리해 주세요', undefined, { model: 'haiku', effort: 'high', permissionMode: 'acceptEdits' });
 		const created = await find(second.sessionId);
@@ -452,17 +436,17 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 		assert.notEqual(codexSession.model, 'haiku');
 		assert.equal(hub.agentFor(byCodex.sessionId).options.kind, 'codex');
 
-		// 일하는 세션은 낱말만 겹쳐서는 받지 않는다. 이름을 콕 집으면 하던 세션이 차례를 기다려 받는다.
-		assert.equal((await hub.core.planDispatch('로그인 버그는 모바일에서도 확인해줘')).route, 'new');
-		const third = await hub.core.dispatch('로그인 화면 버그 수정 건은 모바일에서도 확인해줘');
-		assert.deepEqual([third.route, third.sessionId], ['continue', seed.id]);
+		// 이름이 글에 나오기만 해서는 받지 않는다. 그 세션에게 시키라고 하면 하던 세션이 차례를 기다려 받는다.
+		assert.equal((await hub.core.planDispatch('로그인 화면 버그 수정 건은 모바일에서도 확인해줘')).route, 'new');
+		const third = await hub.core.dispatch('"로그인 화면 버그 수정" 세션은 모바일에서도 확인해줘');
+		assert.deepEqual([third.route, third.sessionId], ['continue', first.sessionId]);
 
 		const reports = (await hub.core.getReports(undefined, true)).filter(report => report.kind === 'instruction').slice(0, 4);
 		assert.deepEqual(reports.map(report => [report.route, report.targets]), [
 			['continue', ['로그인 화면 버그 수정']],
 			['new', ['배포 스크립트 점검']],
 			['new', ['결제 페이지 문서 정리']],
-			['idle', ['로그인 화면 버그 수정']],
+			['new', ['로그인 화면 버그 수정']],
 		]);
 	});
 
@@ -482,8 +466,8 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 			await untilSettled(core, made.sessionId);
 			const inUse = (await find(made.sessionId)).modelInUse;
 
-			// 이미 있던 세션(그 일을 하던 세션)이 받으면 그 세션 설정을 글대로 바꾼다.
-			const idle = await core.dispatch('sonnet으로 노력 low, 권한 계획으로 결제 문서 다시 봐줘');
+			// 이미 있던 세션을 이름으로 불러 맡기면 그 세션 설정을 글대로 바꾼다.
+			const idle = await core.dispatch('sonnet으로 노력 low, 권한 계획으로 "결제 문서 정리" 세션이 다시 봐줘');
 			const changed = await find(idle.sessionId);
 			const reused = [idle.route, idle.sessionId === made.sessionId, changed.model, changed.effort, changed.permissionMode, changed.modelInUse, idle.settingsNote];
 			await own.agentFor(idle.sessionId).reply('봤습니다.');
@@ -557,7 +541,7 @@ describe('세션 허브: 알아서 맡기기와 작업 별칭', () => {
 
 		// 맡긴 세션의 차례를 끝낸 뒤 도우미가 끝나면, 결과가 맡긴 세션에 새 메시지로 간다.
 		await agent.reply('도우미에게 나눠 맡겼습니다.');
-		await until(async () => agent.sent.some(item => item.text.startsWith('로그인 화면 버그 수정 건은 모바일에서도')), '기다리던 지시 전달');
+		await until(async () => agent.sent.some(item => item.text.startsWith('"로그인 화면 버그 수정" 세션은 모바일에서도')), '기다리던 지시 전달');
 		await agent.reply('모바일도 확인했습니다.');
 		await untilSettled(hub.core, requester.id);
 		await helperAgent.reply('안드로이드 12 에서 재현됨. 원인은 갱신 토큰 저장 누락.');
@@ -955,12 +939,12 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 	});
 
 	test('휴대폰에서 받을 세션을 미리 보고 알아서 맡기며, 깨어 두기·서두르기·정리 시간을 바꾼다', async () => {
-		const plan = (await api('/api/dispatch-plan', { text: '시안 세션 목록형으로 화면 만들어줘' })).json;
+		const plan = (await api('/api/dispatch-plan', { text: '시안 세션에게 목록형으로 화면 만들라고 해줘' })).json;
 		const [session] = (await hub.core.getSnapshot()).sessions;
-		assert.deepEqual([plan.route, plan.sessionId, plan.reason], ['continue', session.id, '지시에 이름이 나온 세션']);
-		const result = (await api('/api/dispatch', { text: '시안 세션 목록형으로 화면 만들어줘' })).json;
+		assert.deepEqual([plan.route, plan.sessionId, plan.reason], ['continue', session.id, '지시에서 이름으로 부른 세션']);
+		const result = (await api('/api/dispatch', { text: '시안 세션에게 목록형으로 화면 만들라고 해줘' })).json;
 		assert.deepEqual([result.route, result.sessionId, result.sessionName], ['continue', session.id, '시안 세션']);
-		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '시안 세션 목록형으로 화면 만들어줘');
+		assert.equal(hub.agentFor(session.id).sent.at(-1).text, '시안 세션에게 목록형으로 화면 만들라고 해줘');
 		assert.equal((await api('/api/dispatch', { text: '  ' })).status, 400);
 
 		assert.equal((await api('/api/hurry', { sessionId: session.id })).status, 200);
@@ -1075,13 +1059,6 @@ describe('작업 폴더: 기본 폴더와 주제별 폴더', () => {
 		assert.equal(dispatch.sameFolder('C:\\Work\\A', 'C:\\Work\\AB'), false);
 	});
 
-	test('주제 폴더가 있으면 그 폴더의 남는 세션을 먼저 고른다', () => {
-		const here = candidate('a', '세션 1', { state: 'awake', cwd: 'C:\\other' });
-		const there = candidate('b', '세션 2', { state: 'idle', cwd: 'C:\\mobile' });
-		assert.equal(dispatch.planDispatch('배포 점검', [here, there]).sessionId, 'a');
-		assert.equal(dispatch.planDispatch('배포 점검', [here, there], undefined, 'c:/mobile/').sessionId, 'b');
-	});
-
 	test('Claude 대화를 새 폴더 쪽에 복사해 --resume 으로 이어 가게 한다', async () => {
 		const { mkdtemp, readFile } = await import('node:fs/promises');
 		const { tmpdir } = await import('node:os');
@@ -1117,7 +1094,7 @@ describe('작업 폴더: 기본 폴더와 주제별 폴더', () => {
 	});
 	after(() => removeDir(dir));
 
-	test('기본 폴더·주제 폴더로 새 세션을 만들고, 다른 폴더의 쉬는 세션이 받으면 작업 폴더를 옮긴다', async () => {
+	test('기본 폴더·주제 폴더로 새 세션을 만들고, 직접 고른 세션이 다른 폴더에 있으면 작업 폴더를 옮긴다', async () => {
 		const base = join(dir, 'base');
 		const mobileDir = join(dir, 'mobile');
 		const other = join(dir, 'other');
@@ -1137,12 +1114,12 @@ describe('작업 폴더: 기본 폴더와 주제별 폴더', () => {
 		await hub.agentFor(plain.sessionId).reply('끝');
 		await untilSettled(hub.core, plain.sessionId);
 
-		// 주제 낱말이 나오면: 쉬는 세션이 다른 폴더에 있으면 그 세션의 작업 폴더를 옮겨 맡긴다.
+		// 주제 낱말이 나오면 그 폴더로 새로 만든다. 직접 고른 쉬는 세션이 다른 폴더에 있으면 그 세션의 작업 폴더를 옮겨 맡긴다.
 		const spare = await hub.core.createSession({ kind: 'claude', cwd: base });
 		const preview = await hub.core.planDispatch('휴대폰 첨부 화면 고쳐줘');
-		assert.equal(preview.sessionId, spare.id);
-		assert.match(preview.reason, /폴더를 mobile 로 옮김 \(주제 "휴대폰"\)/);
-		const moved = await hub.core.dispatch('휴대폰 첨부 화면 고쳐줘');
+		assert.deepEqual([preview.route, preview.sessionId], ['new', undefined]);
+		assert.match(preview.reason, /폴더 mobile \(주제 "휴대폰"\)/);
+		const moved = await hub.core.dispatch('휴대폰 첨부 화면 고쳐줘', spare.id);
 		assert.equal(moved.sessionId, spare.id);
 		assert.match(moved.settingsNote, /작업 폴더를 mobile 로 옮김/);
 		assert.equal((await find(moved.sessionId)).cwd, mobileDir);

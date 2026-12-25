@@ -512,14 +512,9 @@ describe('일감의 일생 (세션 허브)', () => {
 			await until(async () => (await core.getTasks()).find(item => item.issueKey === 'AI-1')?.status === 'review', 'AI-1 검토');
 			await core.setTaskStatus('AI-1', 'done');
 
-			// 6시간 보호 뒤에는 끝난 일감의 세션에 새 일을 맡겨도 된다.
-			assert.equal((await core.planDispatch('결제 문서 정리해줘')).route, 'new');
-			const old = Date.now() - 7 * 3600_000;
-			const record = core.runtimes.get(session.id).record;
-			record.lastActivityAt = old;
-			record.work = { ...record.work, taskAt: old, reportAt: old, instructionAt: old };
-			const plan = await core.planDispatch('결제 문서 정리해줘');
-			const dispatched = await core.dispatch('결제 문서 정리해줘');
+			// 새 일은 새 세션이 받는다. 끝난 일감의 세션은 직접 골라 맡겨야 받는다.
+			const plan = await core.planDispatch('로그인 버그 다시 고쳐줘');
+			const dispatched = await core.dispatch('결제 문서 정리해줘', session.id);
 			const unbound = (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey;
 			// 옛 일감 키와 지시문을 든 프로세스는 내리고, 빈 대화로 새 프로세스를 띄운다.
 			const fresh = hub.agentFor(session.id);
@@ -536,14 +531,14 @@ describe('일감의 일생 (세션 허브)', () => {
 			const first = await core.getTaskEvents('AI-1');
 			const second = await core.getTaskEvents('AI-2');
 			assert.deepStrictEqual({
-				plan: [plan.route, plan.sessionId === session.id, dispatched.route, unbound],
+				plan: [plan.route, plan.sessionId, dispatched.route, unbound],
 				restarted: [fresh !== agent, fresh.options.providerSessionId, fresh.options.instructions.includes('이 세션은 일감 AI-1'), fresh.options.env.ENSEMBLE_ISSUE_KEY],
 				bound: (await core.getSnapshot()).sessions.find(item => item.id === session.id).issueKey,
 				first: first.map(item => item.kind),
 				second: [second[0].kind, second[0].origin, second[0].purpose, second.map(item => item.kind)],
 				status: tasks.map(item => [item.issueKey, item.status]).sort(),
 			}, {
-				plan: ['idle', true, 'idle', undefined],
+				plan: ['new', undefined, 'continue', undefined],
 				restarted: [true, undefined, false, undefined],
 				bound: 'AI-1',
 				first: ['born', 'work', 'step', 'step', 'report', 'status', 'status', 'assign', 'message', 'report'],

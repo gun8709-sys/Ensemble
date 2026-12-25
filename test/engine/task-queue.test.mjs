@@ -634,10 +634,8 @@ describe('줄 세운 지시', { concurrency: 4 }, () => {
 			await core.sendBetweenSessions(peer.id, id, '어떻게 고쳤나요?'); // 끝난 일감에서는 떠나지만 대화는 그대로다
 			await hub.reply(id, '토큰을 갱신했습니다.');
 			await core.setFolderSettings({ rules: [{ topic: '휴대폰', folder: mobile }] });
-			const old = Date.now() - 7 * 3600_000;
-			Object.assign(core.runtimes.get(id).record, { lastActivityAt: old, work: { instructionAt: old } });
-			const result = await core.dispatch(`휴대폰에서도 ${first} 처럼 고쳐줘`);
-			assert.deepEqual([result.route, result.sessionId, hub.agent(id).options.cwd, hub.agent(id).options.providerSessionId], ['idle', id, mobile, 'talk-1']);
+			const result = await core.dispatch(`휴대폰에서도 ${first} 처럼 고쳐줘`, id);
+			assert.deepEqual([result.route, result.sessionId, hub.agent(id).options.cwd, hub.agent(id).options.providerSessionId], ['continue', id, mobile, 'talk-1']);
 			assert.ok(existsSync(projectFile(mobile, 'talk-1')), '새 폴더에서 이을 수 있게 대화를 복사한다');
 			await hub.reply(id, '고쳤습니다.');
 		} finally {

@@ -144,8 +144,8 @@ export interface IUserTurn {
 	readonly origin: 'chat' | 'dispatch';
 	/** 글에 적힌 다른 일감으로 옮겨 간다. */
 	readonly adopt?: boolean;
-	/** 쉬던 세션에 맡긴 새 일이라 일감 없이 나눈 대화도 비운다. */
-	readonly fresh?: boolean;
+	/** 옮겨 갈 일감을 이미 정했다. 글에 여러 일감이 적혀 있어도 이 일감이다. */
+	readonly adoptKey?: string;
 	/** 질문에 대한 답이라 새 지시로 보지 않는다. */
 	readonly answering?: boolean;
 	/** 하던 일을 재촉하는 말이라 받은 지시와 단계를 바꾸지 않는다. */

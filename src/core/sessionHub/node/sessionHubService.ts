@@ -1326,8 +1326,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	}
 
 	/** 글에 적힌, 지금 맡은 것이 아닌 일감의 키. 기록에 있는 일감만 본다. */
-	mentionedTask(runtime: IRuntime, text: string): string | undefined {
-		return mentionedTaskKeys(text).find(candidate => candidate !== runtime.record.issueKey && this.journal.statusOf(candidate) !== undefined);
+	mentionedTask(runtime: IRuntime | undefined, text: string): string | undefined {
+		return mentionedTaskKeys(text).find(candidate => candidate !== runtime?.record.issueKey && this.journal.statusOf(candidate) !== undefined);
 	}
 
 	/** 세션을 다른 일감으로 옮긴다. 끝난 일감이면 뒤따라 남는 지시 사건이 다시 연다. */
@@ -1392,23 +1392,22 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		if (isConversationCommand(text)) {
 			return { issueKey: this.finishedWork(runtime) ? undefined : record.issueKey };
 		}
-		const mentioned = turn.adopt ? this.mentionedTask(runtime, text) : undefined;
+		const mentioned = !turn.adopt ? undefined : !turn.adoptKey ? this.mentionedTask(runtime, text) : turn.adoptKey === record.issueKey ? undefined : turn.adoptKey;
 		if (turn.answering) {
 			return { issueKey: mentioned ?? record.issueKey }; // 물어본 대화에 답한다.
 		}
 		const issueKey = mentioned ?? (this.finishedWork(runtime, text) ? undefined : record.issueKey);
 		const current = record.conversationKey;
 		const saved = issueKey ? record.conversations?.[issueKey] : undefined;
-		const fresh = !!turn.fresh && runtime.state !== 'busy';
 		let stays: boolean;
 		if (current === issueKey) {
-			stays = !!issueKey || !fresh;
+			stays = true;
 		} else if (saved && saved.id === record.providerSessionId) {
 			stays = true; // 두 일감을 한 대화에서 했다.
 		} else if (current) {
-			stays = !fresh && this.journal.statusOf(current) !== 'done' && !(saved && addressedTaskKey(text) === issueKey);
+			stays = this.journal.statusOf(current) !== 'done' && !(saved && (turn.adoptKey ?? addressedTaskKey(text)) === issueKey);
 		} else {
-			stays = !fresh && !saved;
+			stays = !saved;
 		}
 		return stays ? { issueKey } : { issueKey, conversation: saved ?? {} };
 	}
@@ -3153,10 +3152,10 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	/**
 	 * 사용자 메시지를 기록하고 에이전트에게 넘긴다.
 	 * answer: 질문에 대한 답이라 새 지시로 보지 않는다. broadcast: 관리창의 일괄 지시라 열린 질문의 답으로 보지 않는다.
-	 * adopt: 글에 적힌 다른 일감으로 옮긴다 (대화창에서는 늘 그렇다). fresh: 쉬던 세션에 맡긴 새 일이라 빈 대화로 시작한다.
+	 * adopt: 글에 적힌 다른 일감으로 옮긴다 (대화창에서는 늘 그렇다). adoptKey: 옮겨 갈 일감을 이미 정했다.
 	 * hurryKey: 그 일감의 «빨리 진행». nudge: 하던 일을 재촉하는 말이라 받은 지시와 단계를 바꾸지 않는다.
 	 */
-	async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly chat?: boolean; readonly answer?: boolean; readonly broadcast?: boolean; readonly adopt?: boolean; readonly fresh?: boolean; readonly nudge?: boolean; readonly hurryKey?: string }): Promise<void> {
+	async submit(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], options: { readonly chat?: boolean; readonly answer?: boolean; readonly broadcast?: boolean; readonly adopt?: boolean; readonly adoptKey?: string; readonly nudge?: boolean; readonly hurryKey?: string }): Promise<void> {
 		const record = runtime.record;
 		const sessionId = record.id;
 		await runtime.taskQueue;
@@ -3166,7 +3165,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		const adopt = !feedbackKey && !this.isHelper(runtime) && !record.reviewer && (options.adopt ?? !options.broadcast);
 		if (!feedbackKey) {
 			this.assertAvailable(record.issueKey);
-			if (adopt) { this.assertAvailable(this.mentionedTask(runtime, text)); }
+			if (adopt) { this.assertAvailable(options.adoptKey ?? this.mentionedTask(runtime, text)); }
 		}
 		if (runtime.joiningHelper || record.helperResult) { throw new Error('결과를 이관 중인 도우미입니다.'); }
 		if (!text.trim() && !attachments.length) {
@@ -3212,7 +3211,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			this.resolveTextQuestions(runtime, text);
 		}
 		const turn: IUserTurn = {
-			origin: options.broadcast ? 'dispatch' : 'chat', adopt: adopt || undefined, fresh: options.fresh,
+			origin: options.broadcast ? 'dispatch' : 'chat', adopt: adopt || undefined, adoptKey: adopt ? options.adoptKey : undefined,
 			answering: answering || undefined, nudge: options.nudge,
 		};
 		await this.checkConversation(runtime, text, turn);
@@ -3588,7 +3587,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	}
 
 	/** 검토 중이거나 검토 피드백을 고치는 중이라 새 지시를 받지 않는 일감. */
-	private reviewing(key: string): boolean {
+	reviewing(key: string): boolean {
 		return this.taskStatus(key) === 'review' || this.journal.fixingFeedback(key);
 	}
 
@@ -3774,13 +3773,12 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		// 리뷰어는 지시 배정·오래 쉰 세션 정리 대상이 아니다 (사용자가 정한 역할만 한다)
 		return [...this.runtimes.values()].filter(runtime => !this.inReview(runtime) && !runtime.record.reviewer && !this.isHelper(runtime)).map(runtime => {
 			const record = runtime.record;
+			const free = !record.issueKey || this.journal.statusOf(record.issueKey) === 'done';
 			return {
-				id: record.id, name: record.name, kind: record.kind, baseName: record.baseName, issueKey: record.issueKey, cwd: record.cwd, state: runtime.state,
-				taskDone: !!record.issueKey && this.journal.statusOf(record.issueKey) === 'done',
+				id: record.id, name: record.name, kind: record.kind, baseName: record.baseName, issueKey: record.issueKey, state: runtime.state,
+				pastKeys: free ? [...Object.keys(record.conversations ?? {}), ...(record.conversationKey ? [record.conversationKey] : [])] : undefined,
 				pendingQuestions: runtime.pendingPermissions.size + runtime.pendingQuestions.size + runtime.queued.length + runtime.held.length,
-				keepAwake: record.keepAwake, hidden: record.hidden, contextTokens: record.usage?.contextTokens, lastActivityAt: record.lastActivityAt, work: record.work,
-				lastWorkAt: Math.max(record.work?.instructionAt ?? 0, record.work?.taskAt ?? 0, record.work?.reportAt ?? 0,
-					record.lastActivity || record.work?.instructionAt ? record.lastActivityAt : 0) || undefined,
+				keepAwake: record.keepAwake, hidden: record.hidden, lastActivityAt: record.lastActivityAt,
 			};
 		});
 	}

@@ -4476,7 +4476,7 @@
 
 	const REPORT_FILTERS = [['all', '전체'], ['done', '완료'], ['failed', '멈춤'], ['progress', '진행'], ['answer', '즉시 답']];
 	const REPORT_MARK = { done: '✓', progress: '≡', failed: '!', question: '?', instruction: '→', system: '✦', answer: '⚡' };
-	const ROUTE_LABEL = { continue: '그 일을 하던 세션', idle: '남는 세션', new: '새 세션', chosen: '직접 고른 세션' };
+	const ROUTE_LABEL = { continue: '지시에서 말한 세션', idle: '남는 세션', new: '새 세션', chosen: '직접 고른 세션' };
 	const CLEANUP_CHOICES = [[0, '정리하지 않음'], [3600000, '1시간'], [10800000, '3시간'], [21600000, '6시간'], [43200000, '12시간'], [86400000, '하루'], [604800000, '일주일']];
 	const RECENT_REPORTS = 5;
 	/** 보고 칸이 따로 넘어가면 더 많이 보인다. 한 화면으로 넘기는 눕힌 휴대폰은 그대로 둔다. */
@@ -6261,7 +6261,7 @@
 		const override = state.planOverride ? sessionOf(state.planOverride) : null;
 		const plan = state.plan;
 		if (!override && (!plan || !manage.command.input.value.trim())) {
-			box.appendChild(el('span', 'plan-hint', '하던 세션 → 남는 세션 → 새 세션 순서로 맡깁니다'));
+			box.appendChild(el('span', 'plan-hint', '새 세션에 맡깁니다'));
 			return;
 		}
 		const route = override ? 'chosen' : plan.route;
@@ -6417,7 +6417,7 @@
 				const text = el('div');
 				text.appendChild(el('div', 'kind-name', targetLabel(mode, count)));
 				if (mode === 'auto') {
-					text.appendChild(el('div', 'kind-reason', '그 일을 하던 세션 → 남는 세션 → 새 세션 순서로 한 세션이 받습니다.'));
+					text.appendChild(el('div', 'kind-reason', '새 세션이 받습니다. 글에 일감 번호를 적으면 그 일감의 세션이 받습니다.'));
 				}
 				if (none) {
 					text.appendChild(el('div', 'kind-reason', '일감 카드 왼쪽 위의 칸을 누르면 그 일감의 담당에게 지시합니다.'));
@@ -6456,7 +6456,7 @@
 		toast('일감 ' + (sent.length - failed) + '개에 보고를 요청했습니다.' + (sent.length - failed > 2 ? ' 차례로 만들어 오는 대로 알립니다.' : '') + (failed ? ' ' + failed + '개는 요청하지 못했습니다.' : ''));
 	}
 
-	/** 알아서 맡긴다. 하던 세션이나 남는 세션이 받고, 없으면 새 세션을 만든다. 새 세션은 고른 모델·생각 깊이·권한으로 만든다. */
+	/** 새 세션에 맡긴다 (글에서 일감이나 세션을 콕 집었으면 그 세션). 새 세션은 고른 모델·생각 깊이·권한으로 만든다. */
 	/** 보낸 지시의 글과 첨부를 비운다. */
 	function clearCommand() {
 		manage.command.input.value = '';
@@ -9715,10 +9715,10 @@
 
 			const known = (data.usages || []).filter(usage => usage.remaining !== undefined && usage.remaining !== null);
 			const amounts = known.map(usage => usage.label + ' ' + usage.remaining + '%').join(' · ');
-			const now = !routing.enabled && !data.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 남는 세션 순서대로, 새 세션은 기본 AI에 맡깁니다.'
+			const now = !routing.enabled && !data.note ? '꺼져 있습니다. AI 를 말하지 않은 일은 기본 AI의 새 세션에 맡깁니다.'
 				: !routing.enabled ? '사용량 따라 고르기는 꺼져 있습니다. 지금: ' + data.note
 				: data.note ? '지금: ' + data.note
-					: '지금: 남은 양 차이가 크지 않아 남는 세션 순서대로 맡깁니다' + (amounts ? ' (' + amounts + ')' : '') + '.';
+					: '지금: 남은 양 차이가 크지 않아 기본 AI에 맡깁니다' + (amounts ? ' (' + amounts + ')' : '') + '.';
 			body.appendChild(el('p', 'muted usage-routing-now', now));
 			body.appendChild(el('p', 'muted', '지시에 "코덱스로"·"클로드에게" 처럼 AI 를 말하거나 세션을 콕 집으면 그대로 따릅니다.'));
 			if (!editable) {

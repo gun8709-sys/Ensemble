@@ -43,7 +43,7 @@ export class DataCleanupModule extends HubModule {
 			linkedFiles: this.hub.reports.flatMap(report => report.files?.map(file => file.path) ?? []),
 		});
 		// 어떤 AI 가 맡을지는 관리창에서 맡기는 새 일과 같은 기준으로 정한다.
-		const kind = planDispatch(CLEANUP_NAME, [], this.hub.use('usage-routing')?.usagePreference() ?? { avoid: [] }, undefined, this.hub.sessionDefaults.kind).kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
+		const kind = planDispatch(CLEANUP_NAME, [], this.hub.use('usage-routing')?.usagePreference() ?? { avoid: [] }, this.hub.sessionDefaults.kind).kind === 'codex' ? SessionKind.Codex : SessionKind.Claude;
 		const runtime = await this.hub.createOwned({ kind, cwd: dirname(inventory) }, { rememberFolder: false, origin: 'dispatch' });
 		try {
 			await this.hub.recordTask(runtime, CLEANUP_NAME, () => [], true, CLEANUP_NAME);

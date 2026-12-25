@@ -222,7 +222,7 @@ describe('일감마다 새 대화', () => {
 		}
 	});
 
-	test('관리창이 쉬던 세션에 맡기면 일감 없이 나눈 대화도 비우고, 직접 고른 세션이면 이어 간다', async () => {
+	test('관리창의 새 일은 새 세션이 받고, 직접 고른 세션이면 나누던 대화를 이어 가며, 일감 번호를 적으면 그 일감을 하던 대화로 돌아간다', async () => {
 		const hub = await open();
 		try {
 			const { core } = hub;
@@ -233,12 +233,73 @@ describe('일감마다 새 대화', () => {
 			await core.dispatch('이번 주 일정 알려줘', id);
 			assert.equal((await hub.session(id)).providerSessionId, 'chat-1', '직접 고른 세션은 나누던 대화를 이어 간다');
 			await hub.reply(id, '일정입니다.');
-			const old = Date.now() - 7 * 3600_000;
-			Object.assign(hub.record(id), { lastActivityAt: old, work: { instructionAt: old } });
-			const result = await core.dispatch('결제 문서 정리해줘');
-			assert.deepEqual([result.route, result.sessionId, hub.agent(id).options.providerSessionId], ['idle', id, undefined]);
-			assert.equal((await hub.notices(id)).at(-1), '새 일이라 대화를 비우고 시작합니다.');
-			await hub.reply(id, '정리했습니다.');
+			const fresh = await core.dispatch('이번 주 일정 다시 알려줘');
+			assert.deepEqual([fresh.route, fresh.sessionId === id], ['new', false], '비슷한 일을 하던 쉬는 세션이 있어도 새 세션');
+			await hub.reply(fresh.sessionId, '일정입니다.');
+
+			const { id: worker } = await core.createSession({ kind: 'claude', cwd: hub.dir });
+			const first = await hub.start(worker, '로그인 고치기', '로그인 오류 수정', 'talk-1');
+			await keepConversation(hub.dir, 'talk-1');
+			await hub.reply(worker, '고쳤습니다.');
+			await hub.finish(first);
+			const second = await hub.start(worker, '결제 문서 정리해줘', '결제 문서 정리', 'talk-2');
+			await keepConversation(hub.dir, 'talk-2');
+			await hub.reply(worker, '정리했습니다.');
+			assert.equal((await core.planDispatch(`${first} 이어서 해줘`)).route, 'new', '끝나지 않은 다른 일감을 맡은 세션은 데려오지 않는다');
+			await hub.finish(second);
+			const back = await core.dispatch(`${first} 이어서 해줘`);
+			assert.deepEqual([back.route, back.sessionId, (await hub.session(worker)).issueKey, hub.agent(worker).options.providerSessionId], ['continue', worker, first, 'talk-1']);
+			await hub.reply(worker, '이어서 했습니다.');
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
+	test('일감 번호로 고른 세션은 글에 다른 일감이 함께 적혀 있어도 그 일감의 대화를 잇는다', async () => {
+		const hub = await open();
+		try {
+			const { core } = hub;
+			const work = async (text, alias, talk) => {
+				const { id } = await core.createSession({ kind: 'claude', cwd: hub.dir });
+				const key = await hub.start(id, text, alias, talk);
+				await keepConversation(hub.dir, talk);
+				await hub.reply(id, '했습니다.');
+				await hub.finish(key);
+				return { id, key };
+			};
+			const login = await work('로그인 고치기', '로그인 오류 수정', 'talk-1');
+			const colors = await work('색 정하기', '색 규칙', 'talk-2');
+			const agent = hub.agent(login.id);
+			const held = await core.dispatch(`${login.key} 이어서 해줘. ${colors.key} 결과를 참고해`);
+			assert.deepEqual([held.sessionId, (await hub.session(login.id)).issueKey, hub.agent(login.id) === agent, await hub.statusOf(colors.key)], [login.id, login.key, true, 'done'], '맡은 일감에 남아 하던 대화를 잇고, 참고한 일감은 다시 열지 않는다');
+			await hub.reply(login.id, '했습니다.');
+			await hub.finish(login.key);
+
+			const next = await hub.start(login.id, '결제 문서 정리해줘', '결제 문서 정리', 'talk-3');
+			await keepConversation(hub.dir, 'talk-3');
+			await hub.reply(login.id, '정리했습니다.');
+			await hub.finish(next);
+			const back = await core.dispatch(`${colors.key} 결과를 참고해서 ${login.key} 이어서 해줘`);
+			assert.deepEqual([back.sessionId, (await hub.session(login.id)).issueKey, hub.agent(login.id).options.providerSessionId], [login.id, login.key, 'talk-1'], '떠난 일감이면 그때의 대화로 돌아간다');
+			await hub.reply(login.id, '했습니다.');
+		} finally {
+			await hub.close();
+			await removeDir(hub.dir);
+		}
+	});
+
+	test('검토 중인 일감 번호를 적은 지시는 세션을 만들기 전에 거절하고, 미리 보기에도 알린다', async () => {
+		const hub = await open();
+		try {
+			const { core } = hub;
+			const { id } = await core.createSession({ kind: 'claude', cwd: hub.dir });
+			const key = await hub.start(id, '로그인 고치기', '로그인 오류 수정', 'talk-1');
+			await hub.reply(id, '고쳤습니다.');
+			await core.setTaskStatus(key, 'review');
+			assert.match((await core.planDispatch(`${key} 이어서 해줘`)).reason, /검토 중이라 맡길 수 없음/);
+			for (let i = 0; i < 2; i++) { await assert.rejects(core.dispatch(`${key} 이어서 해줘`), /검토 중입니다/); }
+			assert.equal((await core.getSnapshot()).sessions.length, 1, '빈 세션이 남지 않는다');
 		} finally {
 			await hub.close();
 			await removeDir(hub.dir);
