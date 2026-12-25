@@ -58,6 +58,8 @@ export interface ITaskBoardCard {
 	readonly changes: number;
 	/** 담당 세션 ID. 담당이 지워졌으면 없다. */
 	readonly mainId?: string;
+	/** 담당 세션이 지금 이 일감을 들고 있다. 검토 피드백은 이때만 받는다. */
+	readonly mainHolds?: boolean;
 	/** 담당 세션의 작업 폴더. */
 	readonly folder?: string;
 	readonly sessions: readonly ITaskBoardSession[];
@@ -164,7 +166,7 @@ export function taskBoard(tasks: readonly ITask[], sessions: readonly BoardSessi
 			id: key, issueKey: key, title: task.title || key, status: task.status, progress: task.progress,
 			createdAt: task.createdAt, updatedAt: Math.max(task.updatedAt, ...items.map(item => item.lastActivityAt)),
 			workMs: task.workMs, changes: task.changes.length,
-			mainId: main?.id, folder: main ? main.mainFolder ?? main.cwd : undefined, ...summary(items, key),
+			mainId: main?.id, mainHolds: !!main && !!work?.working, folder: main ? main.mainFolder ?? main.cwd : undefined, ...summary(items, key),
 		});
 	}
 
@@ -198,6 +200,11 @@ export function sortTaskBoard(cards: readonly ITaskBoardCard[], sort: TaskBoardS
 	};
 	const waiting = (card: ITaskBoardCard) => Number(sort !== 'created' && card.questions > 0);
 	return [...cards].sort((a, b) => waiting(b) - waiting(a) || by[sort](a, b) || a.id.localeCompare(b.id));
+}
+
+/** 관리창에서 골라 글을 보낼 수 있는 카드. 검토 중인 일감은 그 글을 피드백으로 받으므로, 일감을 든 담당이 있어야 한다. */
+export function canInstruct(card: Pick<ITaskBoardCard, 'mainId' | 'mainHolds' | 'status'>): boolean {
+	return !!card.mainId && card.status !== 'done' && (card.status !== 'review' || !!card.mainHolds);
 }
 
 /** 카드가 거르기에 드는지. 예정·보류·준비 중은 진행으로 본다. */

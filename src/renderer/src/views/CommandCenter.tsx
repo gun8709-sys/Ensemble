@@ -4,8 +4,8 @@ import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import { ChevronDown, CircleDot, ClipboardCheck, Inbox, KanbanSquare, LayoutGrid, Layers, Plus, Search, Send, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IDispatchPlan } from '@core/sessionDispatch';
-import { type IBroadcastResult, type IProviderOptions, type ISessionAttachment, type ISessionHubSession, SessionKind } from '@core/sessionHub';
-import { inTaskBoardFilter, type ITaskBoardCard, matchesTaskBoard, sortTaskBoard, taskBoard, type TaskBoardFilter, taskBoardSorts } from '@core/taskBoard';
+import { type IProviderOptions, type ISessionAttachment, type ISessionHubSession, SessionKind } from '@core/sessionHub';
+import { canInstruct, inTaskBoardFilter, type ITaskBoardCard, matchesTaskBoard, sortTaskBoard, taskBoard, type TaskBoardFilter, taskBoardSorts } from '@core/taskBoard';
 import { mentionedTaskKeys } from '@core/taskFlow';
 import { AttachButton, AttachmentStrip, useAttachments } from '../components/Attachments';
 import { Menu, Tip } from '../components/Floating';
@@ -13,6 +13,7 @@ import { ModuleSlot } from '../components/ModuleSlot';
 import { TASK_STATUS } from '../components/TaskActions';
 import { Chip, EASE, Empty, IconButton, KindGlyph, Segmented } from '../components/ui';
 import { defaultNewSettings, fitNewSettings, type INewSessionSettings, NewSessionSettings } from '../components/SettingSelect';
+import { dropAttachments } from '../lib/attachments';
 import { useDraft } from '../lib/drafts';
 import { useFillGrid } from '../lib/fillGrid';
 import { hub } from '../lib/engine';
@@ -20,6 +21,7 @@ import { cx, oneLine } from '../lib/format';
 import { useSessions, useWide } from '../lib/hooks';
 import { navigate } from '../lib/nav';
 import { moduleOn, useModule } from '../lib/modules';
+import { pickedFiles, withPicks } from '../lib/openPicks';
 import { attempt, getState, toast, useStore } from '../lib/store';
 import { useListChoice } from '../components/useListChoice';
 import { isHelperSession } from '../lib/sessionListSort';
@@ -27,7 +29,7 @@ import { Attention } from './Attention';
 import { openNewSession } from './NewSession';
 import { usePanelWidth } from '../components/usePanelWidth';
 import { isFeedReport, ReportFeed } from './Reports';
-import { canInstruct, cardLabel, TaskCard, taskCardHeight } from './TaskCard';
+import { cannotInstruct, cardLabel, TaskCard, taskCardHeight } from './TaskCard';
 
 function canAssign(session: ISessionHubSession): boolean {
 	return !session.reviewer && !isHelperSession(session);
@@ -47,7 +49,7 @@ interface IPick {
 function currentPick(cards: readonly ITaskBoardCard[], sessions: readonly ISessionHubSession[], picked: ITaskBoardCard): IPick {
 	const card = cards.find(item => item.id === picked.id) ?? (picked.issueKey ? undefined : cards.find(item => item.mainId === picked.mainId));
 	if (card) {
-		return { card, blocked: canInstruct(card) ? undefined : card.mainId ? '검토로 넘어감' : '맡은 세션이 없음' };
+		return { card, blocked: canInstruct(card) ? undefined : card.mainId ? '담당이 일감을 놓음' : '맡은 세션이 없음' };
 	}
 	if (picked.issueKey) {
 		return { card: picked, blocked: '끝났거나 뺀 일감' };
@@ -129,30 +131,67 @@ function addressed(card: ITaskBoardCard, sessions: readonly ISessionHubSession[]
 	return !card.issueKey || (holdsTask(card, sessions) && !mentionsOther(card, text)) ? text : `[${card.issueKey}] ${text}`.trim();
 }
 
-/** 고른 일감들의 담당 세션에 같은 지시를 보낸다. 글이 같은 것끼리 한 번에 보낸다. 한 세션이 여러 일감을 맡고 있으면 일감 키가 붙어 글이 다르므로 일감마다 따로 간다. */
-async function instruct(cards: readonly ITaskBoardCard[], sessions: readonly ISessionHubSession[], text: string, attachments: readonly ISessionAttachment[]): Promise<IBroadcastResult> {
-	const byText = new Map<string, string[]>();
+/** 글을 받지 못한 일감과 까닭. */
+interface IUnsent {
+	readonly card: ITaskBoardCard;
+	readonly error: string;
+}
+
+/** 검토 중인 일감의 담당에게 피드백을 보낸다. 일감은 진행으로 돌아간다. 일감 상세의 피드백 칸과 같은 길이다. */
+async function sendReviewFeedback(card: ITaskBoardCard, text: string, attachments: readonly ISessionAttachment[]): Promise<void> {
+	const id = card.mainId!;
+	const answers = pickedFiles(id, text);
+	await hub.sendBetweenSessions(undefined, id, withPicks(id, text), card.issueKey, [...attachments, ...answers]);
+	dropAttachments(answers);
+}
+
+/**
+ * 고른 일감들의 담당 세션에 같은 글을 보내고, 받지 못한 일감을 돌려준다. 검토 중인 일감에는 피드백으로 간다.
+ * 지시는 글이 같은 것끼리 한 번에 보낸다. 한 세션이 여러 일감을 맡고 있으면 일감 키가 붙어 글이 다르므로 일감마다 따로 간다.
+ */
+async function instruct(cards: readonly ITaskBoardCard[], sessions: readonly ISessionHubSession[], text: string, attachments: readonly ISessionAttachment[]): Promise<readonly IUnsent[]> {
+	const unsent: IUnsent[] = [];
+	/** 하나를 보낸다. 실패해도 나머지 일감에는 보낸다. */
+	const one = (card: ITaskBoardCard, work: Promise<unknown>) => work.then(() => undefined, (error: Error) => { unsent.push({ card, error: error.message }); });
+	const byText = new Map<string, ITaskBoardCard[]>();
+	// 같은 세션에 두 글이 한꺼번에 들어가지 않게 차례로 보낸다.
 	for (const card of cards) {
+		if (card.status === 'review') {
+			await one(card, sendReviewFeedback(card, text, attachments));
+			continue;
+		}
 		const body = addressed(card, sessions, text);
-		byText.set(body, [...(byText.get(body) ?? []), card.mainId!]);
+		byText.set(body, [...(byText.get(body) ?? []), card]);
 	}
-	// 같은 세션에 두 지시가 한꺼번에 들어가지 않게 차례로 보낸다.
-	const results: IBroadcastResult[] = [];
-	for (const [body, ids] of byText) {
+	for (const [body, group] of byText) {
 		if (moduleOn('broadcast')) {
-			results.push(await hub.broadcast(ids, body, attachments));
+			await hub.broadcast(group.map(card => card.mainId!), body, attachments).then(({ failed }) => {
+				for (const card of group) {
+					const miss = failed.find(item => item.id === card.mainId);
+					if (miss) { unsent.push({ card, error: miss.error }); }
+				}
+			}, (error: Error) => { unsent.push(...group.map(card => ({ card, error: error.message }))); });
 			continue;
 		}
 		// 한꺼번에 보내는 기능이 꺼져 있으면 담당마다 맡긴다.
-		for (const id of ids) {
-			results.push(await hub.dispatch(body, id, undefined, attachments).then(() => ({ sent: 1, failed: [] }),
-				(error: Error) => ({ sent: 0, failed: [{ id, name: sessions.find(session => session.id === id)?.name ?? id, error: error.message }] })));
+		for (const card of group) {
+			await one(card, hub.dispatch(body, card.mainId, undefined, attachments));
 		}
 	}
-	return { sent: results.reduce((sum, result) => sum + result.sent, 0), failed: results.flatMap(result => result.failed) };
+	return unsent;
 }
 
-/** 지시 입력. 고른 일감이 있으면 그 담당들에게, 없으면 새 세션에 맡긴다 (글에서 일감이나 세션을 콕 집었으면 그 세션). */
+/** 보낸 뒤의 알림. 검토 중이던 일감에는 지시가 아니라 피드백이 갔다. */
+function sentNote(cards: readonly ITaskBoardCard[]): string {
+	const reviews = cards.filter(card => card.status === 'review');
+	const others = cards.length - reviews.length;
+	return [
+		reviews.length && `${reviews.length === 1 ? cardLabel(reviews[0]) : `일감 ${reviews.length}개`} 담당에게 검토 피드백을 보냈습니다`,
+		others && `일감 ${others}개의 담당에게 지시했습니다`,
+	].filter(Boolean).join(' · ');
+}
+
+/** 지시 입력. 고른 일감이 있으면 그 담당들에게 (검토 중인 일감에는 피드백으로), 없으면 새 세션에 맡긴다 (글에서 일감이나 세션을 콕 집었으면 그 세션). */
 function CommandBar({ selected, setSelected, cards, input }: { selected: readonly IPick[]; setSelected: (cards: readonly ITaskBoardCard[]) => void; cards: readonly ITaskBoardCard[]; input: React.RefObject<HTMLTextAreaElement | null> }) {
 	const sessions = useSessions();
 	/** 받을 세션을 알아서 고르는 기능. 꺼져 있으면 일감을 골라야 보낼 수 있다. */
@@ -168,6 +207,10 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 	const { attachments, remove: removeAttachment, open: openAttachment, clear: clearAttachments, pick: pickAttachments, onPaste, dropProps, dragging } = useAttachments('command');
 	const [chosenPick] = usePicks(cards, sessions, chosen, setChosen);
 	const chosenCard = chosenPick?.card;
+	/** 보낼 글이 검토 피드백이 되는 일감 수. */
+	const receivers = selected.length ? selected.map(pick => pick.card) : chosenCard ? [chosenCard] : [];
+	const reviews = receivers.filter(card => card.status === 'review').length;
+	const feedbackOnly = reviews > 0 && reviews === receivers.length;
 	useEffect(() => {
 		kept = text.trim() ? { selected: selected.map(pick => pick.card), chosen } : { selected: [], chosen: [] };
 	}, [text, selected, chosen]);
@@ -227,9 +270,9 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 		if ((!value && !attachments.length) || sending) {
 			return;
 		}
-		if (!value && !selected.length) {
-			// 누구에게 맡길지는 지시 글로 정한다. 첨부만으로는 맡기지 않는다.
-			toast('첨부와 함께 할 일을 적으세요', 'error');
+		if (!value && (!selected.length || reviews)) {
+			// 누구에게 맡길지는 지시 글로 정한다. 첨부만으로는 맡기지 않는다. 검토 피드백도 글이 있어야 한다.
+			toast(reviews ? '첨부와 함께 피드백을 적으세요' : '첨부와 함께 할 일을 적으세요', 'error');
 			input.current?.focus();
 			return;
 		}
@@ -245,11 +288,13 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 		}
 		setSending(true);
 		// 글에 다른 일감이 적혀 있으면 hub.dispatch 는 담당을 그 일감으로 옮긴다. 일감을 골라 시킨 말은 고른 일감에 남아야 한다.
-		if (selected.length || (chosenCard && (!auto || mentionsOther(chosenCard, value)))) {
-			const result = await attempt(instruct(targets.map(pick => pick.card), sessions, value, attachments), '지시하지 못했습니다');
-			if (result) {
+		if (selected.length || (chosenCard && (!auto || reviews || mentionsOther(chosenCard, value)))) {
+			const cards = targets.map(pick => pick.card);
+			const unsent = await attempt(instruct(cards, sessions, value, attachments), reviews ? '피드백을 보내지 못했습니다' : '지시하지 못했습니다');
+			if (unsent) {
 				// 전하지 못한 곳이 있으면 쓴 글을 지우지 않고 그 일감만 고른 채로 둔다. 고쳐서 다시 보낼 수 있다.
-				const rest = targets.map(pick => pick.card).filter(card => result.failed.some(item => item.id === card.mainId));
+				const rest = unsent.map(item => item.card);
+				const sent = cards.filter(card => !rest.includes(card));
 				if (!rest.length) {
 					clear();
 					clearAttachments(attachments);
@@ -257,7 +302,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 				(selected.length ? setSelected : setChosen)(rest);
 				// 보내는 사이 다른 화면으로 갔으면 위에서 바꾼 상태는 버려진다. 돌아왔을 때 이미 받은 일감이 다시 골라지지 않게 남겨 둔 것도 바꾼다.
 				kept = !rest.length ? { selected: [], chosen: [] } : selected.length ? { selected: rest, chosen } : { selected: [], chosen: rest };
-				toast(result.failed.length ? `${result.sent}곳에 전함, ${result.failed.length}곳 실패 — ${result.failed.map(item => `${item.name}: ${item.error}`).join(' / ')}` : `일감 ${result.sent}개의 담당에게 지시했습니다`, result.failed.length ? 'error' : 'ok');
+				toast(rest.length ? `${sent.length}곳에 전함, ${rest.length}곳 실패 — ${unsent.map(item => `${cardLabel(item.card)}: ${item.error}`).join(' / ')}` : sentNote(sent), rest.length ? 'error' : 'ok');
 			}
 		} else {
 			const latest = chosenCard ? undefined : plan ?? await hub.planDispatch(value).catch(() => undefined);
@@ -289,11 +334,11 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 				<div className="flex min-h-8 flex-wrap items-center gap-1.5 px-3 pt-2 text-[11.5px]">
 					{selected.length ? (
 						<>
-							<span className="shrink-0 text-muted">받는 일감</span>
+							<span className="shrink-0 text-muted">{feedbackOnly ? '검토 피드백' : '받는 일감'}</span>
 							{selected.map(({ card, blocked }) => (
 								<Chip key={card.id} tone={blocked ? 'warn' : 'accent'} className={blocked ? 'max-w-80' : 'max-w-56'}>
 									{card.issueKey && <span className="font-mono">{card.issueKey}</span>}<span className="truncate" title={card.title}>{card.title}</span>
-									{blocked && <span className="shrink-0">· {blocked}</span>}
+									{blocked ? <span className="shrink-0">· {blocked}</span> : !feedbackOnly && card.status === 'review' && <span className="shrink-0">· 피드백</span>}
 									{blocked && <Tip label="이 일감 빼기"><button type="button" aria-label={`${cardLabel(card)} 빼기`} onClick={() => { setSelected(selected.flatMap(pick => pick.card.id === card.id ? [] : [pick.card])); input.current?.focus(); }} className="shrink-0 hover:text-fg"><X size={12} /></button></Tip>}
 								</Chip>
 							))}
@@ -303,7 +348,7 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 						<Menu items={pickItems} placement="top">
 							<button type="button" aria-label="지시를 받을 일감 고르기" className="inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-muted transition-colors hover:bg-sunken hover:text-fg">
 								<Sparkles size={13} className="shrink-0 text-accent" />
-								{chosenCard ? <><span className="truncate font-medium text-fg">{[chosenCard.issueKey, chosenCard.title].filter(Boolean).join(' · ')}</span>{chosenPick.blocked && <span className="shrink-0 font-medium text-warn">· {chosenPick.blocked}</span>}</>
+								{chosenCard ? <><span className="truncate font-medium text-fg">{[chosenCard.issueKey, chosenCard.title].filter(Boolean).join(' · ')}</span>{chosenPick.blocked ? <span className="shrink-0 font-medium text-warn">· {chosenPick.blocked}</span> : reviews > 0 && <span className="shrink-0 font-medium text-accent">· 피드백</span>}</>
 									: plan ? <span className="inline-flex min-w-0 items-center gap-1">→ {plan.kind && <KindGlyph kind={plan.kind} size={11} />}<span className="truncate font-medium text-fg">{planCard ? [planCard.issueKey, planCard.title].filter(Boolean).join(' · ') : makesNew ? `새 세션 "${plan.sessionName}"` : plan.sessionName}</span> <span className="shrink-0 text-faint @max-[36rem]/bar:hidden">· {oneLine(plan.reason, 60)}</span></span>
 										: <span className="truncate">{auto ? '새 세션에 맡김' : '지시를 받을 일감 고르기'}</span>}
 								<ChevronDown size={12} className="shrink-0" />
@@ -331,10 +376,10 @@ function CommandBar({ selected, setSelected, cards, input }: { selected: readonl
 								void send();
 							}
 						}}
-						placeholder={selected.length ? `일감 ${selected.length}개의 담당에게 한꺼번에 지시` : chosenCard ? '이 일감의 담당에게 지시' : '무엇을 맡길까요?  (Enter 보내기 · Shift+Enter 줄바꿈)'}
+						placeholder={feedbackOnly ? `수정할 내용 입력 · 보내면 ${reviews > 1 ? `일감 ${reviews}개가 ` : ''}진행으로 전환` : selected.length ? `일감 ${selected.length}개의 담당에게 한꺼번에 ${reviews ? '전달 · 검토 중인 일감에는 피드백' : '지시'}` : chosenCard ? '이 일감의 담당에게 지시' : '무엇을 맡길까요?  (Enter 보내기 · Shift+Enter 줄바꿈)'}
 						className="selectable max-h-56 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[13.5px] outline-none placeholder:text-faint"
 					/>
-					<IconButton icon={Send} label={selected.length ? '고른 일감에 지시' : '맡기기'} tone="accent" size="md" disabled={(!text.trim() && !attachments.length) || sending} onClick={() => void send()} />
+					<IconButton icon={Send} label={feedbackOnly ? '피드백 보내기' : selected.length ? '고른 일감에 지시' : '맡기기'} tone="accent" size="md" disabled={(!text.trim() && !attachments.length) || sending} onClick={() => void send()} />
 				</div>
 			</div>
 		</div>
@@ -403,8 +448,12 @@ export function CommandCenter() {
 		} else if (canInstruct(card)) {
 			// 받을 수 없게 된 일감은 다른 일감을 고르면 뺀다.
 			setSelected([...latest.current.flatMap(pick => pick.blocked ? [] : [pick.card]), card]);
+			if (card.status === 'review') {
+				// 검토 중인 일감을 체크하는 것은 피드백을 쓰려는 것이다.
+				input.current?.focus();
+			}
 		} else {
-			toast(card.mainId ? '검토 중인 일감에는 일감 상세에서 피드백을 보냅니다' : '지시를 받을 담당 세션이 없는 일감입니다', 'error');
+			toast(cannotInstruct(card), 'error');
 		}
 	}, []);
 	const instructCard = useCallback((card: ITaskBoardCard) => {

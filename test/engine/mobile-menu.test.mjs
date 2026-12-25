@@ -307,6 +307,63 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 		}
 	});
 
+	test('골라서 글을 보낼 수 있는 일감', () => {
+		const { canInstruct } = phoneCode('	function canInstruct(', '	/** 글이 지시가 아니라', ['canInstruct']);
+		for (const status of ['starting', 'unknown', 'todo', 'doing', 'review', 'done']) {
+			for (const more of [{}, { mainId: 'a' }, { mainId: 'a', mainHolds: true }]) {
+				assert.equal(canInstruct({ status, ...more }), taskBoard.canInstruct({ status, ...more }), status + JSON.stringify(more));
+			}
+		}
+	});
+
+	test("'모두 고르기'는 검토만 볼 때가 아니면 검토 중인 일감을 빼고, 풀 때는 함께 푼다", () => {
+		const card = (id, status) => ({ id, issueKey: id, title: id, mainId: id, mainHolds: true, status });
+		const cards = [card('AI-1', 'doing'), card('AI-2', 'review'), card('AI-3', 'doing')];
+		const state = { picked: new Map() }, boardView = { filter: 'all' };
+		const { toggleAll } = phoneCode("	/** '모두 고르기'로", '	// ---- 지시 줄 ----', ['toggleAll'], {
+			state, boardView, shownCards: () => cards.filter(item => taskBoard.inTaskBoardFilter(item, boardView.filter)), canInstruct: taskBoard.canInstruct, isReview: item => item.status === 'review',
+			cardName: item => item.id, targetPicked: () => { }, settleTarget: () => { }, updateManage: () => { },
+		});
+		const press = () => { toggleAll(); return [...state.picked.keys()]; };
+		assert.deepEqual(press(), ['AI-1', 'AI-3']);
+		state.picked.set('AI-2', 'AI-2');
+		assert.deepEqual(press(), []);
+		boardView.filter = 'review';
+		assert.deepEqual(press(), ['AI-2']);
+	});
+
+	test('묻는 사이 검토로 넘어간 일감은 다시 묻고, 보내는 사이 더 쓴 글은 남긴다', async () => {
+		const cards = [{ id: 'AI-1', issueKey: 'AI-1', mainId: 'a', status: 'doing' }, { id: 'AI-2', issueKey: 'AI-2', mainId: 'b', status: 'doing' }];
+		const asked = [], told = [], sent = [];
+		let onAsk = () => true, onSend = () => { };
+		const input = { value: '표도 넣어 줘' };
+		const state = { target: 'selected', selected: new Set(), picked: new Map([['AI-1', 'AI-1'], ['AI-2', 'AI-2']]), commandDraft: input.value, commandAttachments: [], sending: false };
+		const pickedCards = () => cards.filter(card => state.picked.has(card.id));
+		const scope = {
+			state, manage: { command: { input, grow: () => { }, showPreviews: () => { } } }, pickedCards, isReview: card => card.status === 'review', cardName: card => card.issueKey,
+			targetsOf: () => pickedCards().map(card => ({ id: card.mainId, name: card.issueKey })), restTarget: () => 'auto', moduleOn: () => true, sessionOf: id => ({ id, issueKey: cards.find(card => card.mainId === id).issueKey }),
+			ask: async title => { asked.push(title); return onAsk(); }, toast: text => told.push(text), api: async (path, body) => { sent.push([path.slice(5), body.issueKey || body.sessionIds]); onSend(); return { failed: [] }; },
+			attachmentPayload: files => files, withPickFiles: (id, text, files) => files, withPicks: (id, text) => text, closeQuestions: () => { }, uploadTimeout: () => 1, NetworkError: class extends Error { },
+			saveDrafts: () => { }, releaseAttachments: () => { }, updateTarget: () => { }, updateManage: () => { }, loadSnapshot: async () => { },
+		};
+		const { settleTarget } = phoneCode('	function settleTarget(', '	/** 화면 아래에서 올라오는 판', ['settleTarget'], scope);
+		const { sendInstruction } = phoneCode('	function clearCommand(', '	/** 멈출 대상:', ['sendInstruction'], { ...scope, settleTarget });
+		onAsk = () => { cards[1].status = 'review'; return true; };
+		await sendInstruction(input.value, true);
+		assert.deepEqual(asked, ['일감 2개의 담당에게 지시를 보낼까요?', '일감 2개의 담당에게 이 글을 보낼까요?'], '피드백이 된 일감을 알리고 다시 묻는다');
+		assert.deepEqual(sent, [['review-feedback', 'AI-2'], ['broadcast', ['a']]]);
+		assert.match(told.at(-1), /검토 피드백 1개/);
+		assert.equal(input.value, '');
+		// 검토 일감 하나에 보내는 사이 글을 더 썼다. 글은 남고, 고르지 않은 새 세션으로 대상이 넘어가지 않는다.
+		state.picked = new Map([['AI-2', 'AI-2']]);
+		input.value = state.commandDraft = '색을 바꿔 줘';
+		onSend = () => { input.value = state.commandDraft = '색을 바꿔 줘. 제목도'; };
+		await sendInstruction('색을 바꿔 줘', true);
+		assert.equal(input.value, '색을 바꿔 줘. 제목도');
+		assert.equal(state.target, 'selected');
+		assert.equal(state.picked.size, 0, '받은 일감은 고른 것에서 빠진다');
+	});
+
 	test('고른 일감에 보내는 지시는 담당이 다른 일감을 들고 있으면 일감 키로 시작하고, 일감마다 따로 간다', async () => {
 		const sessions = { a: { id: 'a', name: '가', issueKey: 'AI-1' }, b: { id: 'b', name: '나', issueKey: 'AI-2' }, c: { id: 'c', name: '다' } };
 		const sent = [];
@@ -315,6 +372,10 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 		const refused = new Map();
 		class NetworkError extends Error { }
 		const api = async (path, body) => {
+			if (path === '/api/review-feedback') {
+				if (body.sessionId === 'd') throw new Error('현재 작업이 끝난 뒤 검토 피드백을 보내세요.');
+				return void sent.push([body.issueKey, body.sessionId, body.message, body.attachments.length]);
+			}
 			if (path === '/api/send') {
 				if (body.sessionId === 'd') throw new Error('리뷰어입니다');
 				if (body.sessionId === cut) throw new NetworkError();
@@ -325,7 +386,10 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 			sent.push([body.text, body.sessionIds]);
 			return { sent: 1, failed: body.sessionIds.filter(id => id === 'd').map(id => ({ id, name: '라', error: '리뷰어입니다' })) };
 		};
-		const phone = phoneCode('	function addressed(', '	async function sendInstruction(', ['instructionsOf', 'broadcastAll'], { moduleOn: () => many, sessionOf: id => sessions[id], api, uploadTimeout: () => 1, NetworkError });
+		const phone = phoneCode('	function addressed(', '	async function sendInstruction(', ['instructionsOf', 'broadcastAll'], {
+			moduleOn: () => many, sessionOf: id => sessions[id], api, uploadTimeout: () => 1, NetworkError, isReview: card => card.status === 'review',
+			attachmentPayload: files => files, withPickFiles: (id, text, files) => files, withPicks: (id, text) => text, closeQuestions: () => {},
+		});
 		const to = (issueKey, id) => ({ id, name: issueKey || id, card: { id: issueKey || 'session:' + id, issueKey, mainId: id } });
 		// 가: 들고 있는 AI-1 과 예전에 하던 AI-5, 나: 들고 있는 AI-2, 다: 아직 일감이 없는 준비 중 카드. 가는 세션으로도 골랐다.
 		const picked = [to('AI-1', 'a'), to('AI-5', 'a'), to('AI-2', 'b'), to(undefined, 'c'), { id: 'a', name: '가' }];
@@ -342,6 +406,13 @@ describe('휴대폰 화면의 규칙은 PC 와 같다', () => {
 		assert.deepEqual(names(await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])), [['AI-1'], ['라: 리뷰어입니다', 'AI-8: PC에 닿지 않음', 'AI-9: PC에 닿지 않음']]);
 		assert.deepEqual((await phone.broadcastAll(phone.instructionsOf(some, '확인'), [])).failed.map(item => item.lost), [false, true, true], '거절한 곳과 가지 못한 곳을 가른다');
 		assert.equal(sent.length, 2, '한 번에 첫 묶음 하나씩만 갔다');
+		// 검토 중인 일감에는 지시가 아니라 피드백으로 하나씩 가고, 받지 못한 일감은 글과 함께 남는다.
+		const review = (issueKey, id) => ({ ...to(issueKey, id), card: { ...to(issueKey, id).card, status: 'review' } });
+		sent.length = 0;
+		const mixed = await phone.broadcastAll(phone.instructionsOf([to('AI-1', 'a'), review('AI-2', 'b'), review('AI-3', 'd')], '글씨를 키워 줘'), [{ data: 'AAAA' }]);
+		assert.deepEqual(names(mixed), [['AI-2', 'AI-1'], ['AI-3: 현재 작업이 끝난 뒤 검토 피드백을 보내세요.']]);
+		assert.deepEqual(sent, [['AI-2', 'b', '글씨를 키워 줘', 1], ['글씨를 키워 줘', ['a']]]);
+		assert.equal(mixed.failed[0].lost, true);
 		// 여러 세션에 지시를 껐으면 세션마다 따로 보낸다.
 		many = false;
 		refused.clear();

@@ -3691,8 +3691,11 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	assertAvailable(key: string | undefined): void {
 		if (!key) { return; }
 		this.journal.syncFromDisk();
+		if (this.journal.fixingFeedback(key)) {
+			throw new Error(key + ' 일감은 검토 피드백을 고치는 중입니다. 덧붙일 말은 담당 대화에서 보내 주세요.');
+		}
 		if (this.reviewing(key)) {
-			throw new Error(key + ' 일감은 검토 중입니다. 피드백은 일감 상세나 보고서 이미지·영상에서 보내고, 새 일은 완료 후 맡겨 주세요.');
+			throw new Error(key + ' 일감은 검토 중입니다. 피드백은 관리창에서 그 일감을 체크하거나 일감 상세·보고서 이미지·영상에서 보내고, 새 일은 완료 후 맡겨 주세요.');
 		}
 	}
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compiled } from './helpers.mjs';
 
-const { describeTaskCard, inTaskBoardFilter, matchesTaskBoard, sortTaskBoard, taskBoard } = await import(compiled('sessionHub/common/taskBoard.js'));
+const { canInstruct, describeTaskCard, inTaskBoardFilter, matchesTaskBoard, sortTaskBoard, taskBoard } = await import(compiled('sessionHub/common/taskBoard.js'));
 
 const session = (id, more = {}) => ({ id, kind: 'claude', name: id, state: 'awake', createdAt: 1, lastActivityAt: 1, pendingQuestions: 0, cwd: 'C:/work/app', ...more });
 const task = (issueKey, status, sessionIds, more = {}) => ({ issueKey, title: `${issueKey} 일`, status, sessionIds, createdAt: 1, updatedAt: 1, changes: [], ...more });
@@ -32,6 +32,14 @@ test('끝난 일감과 쉬는 세션은 나오지 않고, 일감이 생기기 �
 	];
 	const cards = taskBoard([task('AI-1', 'done', ['끝난 세션']), task('AI-2', 'todo', []), task('AI-3', 'review', []), task('AI-4', 'doing', [], { removedFromBoard: true })], sessions);
 	assert.deepEqual(cards.map(card => [card.id, card.status, card.title]).sort(), [['AI-3', 'review', 'AI-3 일'], ['session:막 받은 세션', 'starting', '새 화면 만들기']].sort());
+});
+
+test('검토 중인 일감은 그 일감을 든 담당이 있을 때만 골라서 피드백을 보낸다', () => {
+	const pick = (status, sessions) => canInstruct(taskBoard([task('AI-1', status, ['담당'])], sessions)[0]);
+	assert.equal(pick('review', [session('담당', { issueKey: 'AI-1' })]), true);
+	assert.equal(pick('review', [session('담당')]), false, '일감을 놓은 담당은 검토 피드백을 받지 못한다');
+	assert.equal(pick('doing', [session('담당')]), true, '진행 중인 일감은 일감 키를 붙여 다시 맡긴다');
+	assert.equal(pick('review', []), false);
 });
 
 test('리뷰어는 이 일감을 보는 동안에만 카드에 나온다', () => {

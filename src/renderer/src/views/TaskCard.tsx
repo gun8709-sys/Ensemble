@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { memo, useState } from 'react';
 import { describeWork, type IWorkStep } from '@core/sessionWork';
-import type { ITaskBoardCard, ITaskBoardSession, TaskBoardRole } from '@core/taskBoard';
+import { canInstruct, type ITaskBoardCard, type ITaskBoardSession, type TaskBoardRole } from '@core/taskBoard';
 import { ApproveButton, approveTask } from '../components/ApproveTask';
 import { ContextMenu, Menu, Tip } from '../components/Floating';
 import { HurryButton, hurryTask, isOpenTask, ReportButton, TASK_STATUS } from '../components/TaskActions';
@@ -24,9 +24,9 @@ import { sessionMenu } from './SessionMenu';
 
 const ROLE_LABEL: Record<TaskBoardRole, string> = { main: '담당', helper: '도우미', member: '함께', reviewer: '리뷰어' };
 
-/** 지시할 수 있는 카드: 담당 세션이 있고 검토 중이 아니다 (검토 피드백은 일감 상세에서 보낸다). */
-export function canInstruct(card: ITaskBoardCard): boolean {
-	return !!card.mainId && isOpenTask(card.status);
+/** 이 카드에 글을 보낼 수 없는 까닭 (canInstruct 가 아닌 카드). */
+export function cannotInstruct(card: ITaskBoardCard): string {
+	return card.mainId ? '담당 세션이 이 일감을 들고 있지 않아 피드백을 받을 수 없습니다' : '지시를 받을 담당 세션이 없습니다';
 }
 
 /** 카드를 부르는 짧은 이름: 일감 키, 준비 중 카드는 이름. */
@@ -214,7 +214,7 @@ interface ITaskCardProps {
 	/** 지시를 보내는 기능(알아서 맡기기·여러 세션에 지시)이 하나라도 켜져 있다. */
 	readonly instructing: boolean;
 	readonly onToggle: (card: ITaskBoardCard) => void;
-	/** 이 일감에 지시하려고 고르고 입력 칸으로 간다. */
+	/** 이 일감에 지시하거나 피드백을 쓰려고 고르고 입력 칸으로 간다. */
 	readonly onInstruct: (card: ITaskBoardCard) => void;
 }
 
@@ -230,6 +230,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 	const label = cardLabel(card);
 	const active = isOpenTask(card.status);
 	const instructable = instructing && canInstruct(card);
+	const review = card.status === 'review';
 	/** 보고 요청에 쓰는 ID: 일감 키, 준비 중이면 담당 세션. */
 	const reportId = card.issueKey ?? card.mainId;
 
@@ -254,7 +255,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 	const menu = () => [
 		...(card.issueKey ? [{ icon: KanbanSquare, label: '일감 상세 열기', onSelect: () => openCard(card) }] : []),
 		{ icon: MessagesSquare, label: '담당 대화 열기', onSelect: () => openChat(card.mainId!), disabled: !card.mainId },
-		...(instructable ? [{ icon: Send, label: '이 일감에 지시하기', onSelect: () => onInstruct(card) }] : []),
+		...(instructable ? [{ icon: Send, label: review ? '검토 피드백 보내기' : '이 일감에 지시하기', onSelect: () => onInstruct(card) }] : []),
 		'divider' as const,
 		...(active && reportId ? [
 			...(moduleOn('progress-report') ? [{ icon: ClipboardList, label: '진행 상황 보고 요청', onSelect: () => void requestReport(reportId, label) }] : []),
@@ -293,7 +294,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 				)}
 			>
 				<div className="flex items-center gap-1.5">
-					{instructing && <Tip label={selected ? '고르기 풀기' : instructable ? '여러 일감의 담당에게 한꺼번에 지시하려면 고르기 (Ctrl+클릭)' : card.mainId ? '검토 중인 일감에는 일감 상세에서 피드백을 보냅니다' : '지시를 받을 담당 세션이 없습니다'}>
+					{instructing && <Tip label={selected ? '고르기 풀기' : !instructable ? cannotInstruct(card) : review ? '체크하고 아래 칸에 검토 피드백 쓰기 (Ctrl+클릭)' : '여러 일감의 담당에게 한꺼번에 지시하려면 고르기 (Ctrl+클릭)'}>
 						<button
 							type="button"
 							aria-label={`${label} 고르기`}

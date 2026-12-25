@@ -4570,13 +4570,25 @@
 			return '고른 일감 없음';
 		}
 		const cards = pickedCards();
-		return cards.length && !state.selected.size ? '고른 일감 (' + cards.length + ')' + (cards.length === 1 ? ' · ' + cardName(cards[0]) : '')
+		const reviews = cards.filter(isReview).length;
+		return cards.length && !state.selected.size ? (reviews === cards.length ? '검토 피드백' : '고른 일감') + ' (' + cards.length + ')' + (cards.length === 1 ? ' · ' + cardName(cards[0]) : reviews && reviews < cards.length ? ' · 검토 ' + reviews + '개는 피드백' : '')
 			: '고른 세션 (' + count + ')' + (count === 1 ? ' · ' + targetsOf(mode)[0].name : '');
 	}
 
-	/** 관리 화면에서 지시할 수 있는 일감인지. 검토 중인 일감에는 일감 상세에서 피드백을 보낸다 (PC 의 canInstruct). */
+	/** 관리 화면에서 골라 글을 보낼 수 있는 일감인지. 검토 중인 일감은 그 글을 피드백으로 받으므로, 일감을 든 담당이 있어야 한다 (PC 의 canInstruct). */
 	function canInstruct(card) {
-		return !!card.mainId && card.status !== 'review' && card.status !== 'done';
+		return !!card.mainId && card.status !== 'done' && (card.status !== 'review' || !!card.mainHolds);
+	}
+
+	/** 글이 지시가 아니라 검토 피드백으로 가는 일감. */
+	function isReview(card) {
+		return card.status === 'review';
+	}
+
+	/** 지금 쓰는 글이 검토 피드백으로만 가는지. */
+	function feedbackOnly() {
+		const cards = state.target === 'selected' && !state.selected.size ? pickedCards() : [];
+		return cards.length > 0 && cards.every(isReview);
 	}
 
 	/** 지시 대상으로 고른 일감. */
@@ -4588,7 +4600,7 @@
 		return (card.issueKey ? card.issueKey + ' ' : '') + card.title;
 	}
 
-	/** 검토로 넘어갔거나 담당이 사라진 일감은 고른 것에서 빼고 알린다. 준비 중이던 카드에 일감이 생겼으면 그 일감 카드로 잇는다. */
+	/** 끝났거나 담당이 사라진 일감은 고른 것에서 빼고 알린다. 준비 중이던 카드에 일감이 생겼으면 그 일감 카드로 잇는다. */
 	function keepPicked() {
 		const cards = (boardCards() || []).filter(canInstruct);
 		const gone = [];
@@ -4603,7 +4615,7 @@
 			else gone.push(name);
 		}
 		if (gone.length) {
-			toast(gone.join(', ') + ' 은(는) 이제 지시를 받을 수 없어 고른 일감에서 뺐습니다.');
+			toast(gone.join(', ') + ' 은(는) 이제 글을 받을 수 없어 고른 일감에서 뺐습니다.');
 		}
 	}
 
@@ -5732,7 +5744,7 @@
 		}
 		const board = boardCards();
 		const shown = shownCards();
-		const pickable = shown.filter(canInstruct);
+		const pickable = pickAllCards();
 		manage.tools.hidden = manage.cleanup.hidden = !board;
 		manage.boardTitle.textContent = !board ? '일감' : '일감 ' + (shown.length === board.length ? board.length : shown.length + ' / ' + board.length);
 		manage.pickAll.hidden = !pickable.length;
@@ -5833,7 +5845,7 @@
 			const check = act('pick', el('input'));
 			check.type = 'checkbox';
 			check.checked = state.picked.has(card.id);
-			check.setAttribute('aria-label', card.title + ' 담당을 지시 대상으로 고르기');
+			check.setAttribute('aria-label', card.title + (isReview(card) ? ' 담당에게 검토 피드백을 보내려고 고르기' : ' 담당을 지시 대상으로 고르기'));
 			check.addEventListener('change', () => pickCard(card, check.checked));
 			pick.appendChild(check);
 			top.appendChild(pick);
@@ -6297,11 +6309,17 @@
 		updateManage();
 	}
 
+	/** '모두 고르기'로 고를 일감. 지시 하나로 검토 중인 일감까지 모두 진행으로 돌아가지 않게, 검토만 볼 때가 아니면 검토 중인 일감은 뺀다. */
+	function pickAllCards() {
+		return shownCards().filter(card => canInstruct(card) && (boardView.filter === 'review' || !isReview(card)));
+	}
+
 	/** 보이는 일감을 모두 고르거나 푼다. */
 	function toggleAll() {
-		const shown = shownCards().filter(canInstruct);
-		const all = shown.every(card => state.picked.has(card.id));
-		shown.forEach(card => all ? state.picked.delete(card.id) : state.picked.set(card.id, cardName(card)));
+		const cards = pickAllCards();
+		const all = cards.every(card => state.picked.has(card.id));
+		if (all) shownCards().forEach(card => state.picked.delete(card.id));
+		else cards.forEach(card => state.picked.set(card.id, cardName(card)));
 		if (!all) targetPicked();
 		settleTarget(true);
 		updateManage();
@@ -6349,7 +6367,10 @@
 				send.textContent = '';
 				send.appendChild(svgIcon(mode));
 			}
-			tip(send, mode === 'stop' ? '대상 가운데 작업 중인 세션 멈추기' : '지시 보내기');
+			const feedback = feedbackOnly();
+			input.placeholder = feedback ? '수정할 내용 · 진행으로 전환' : '할 일을 적으세요';
+			input.setAttribute('aria-label', feedback ? '검토 피드백' : '에이전트에게 지시');
+			tip(send, mode === 'stop' ? '대상 가운데 작업 중인 세션 멈추기' : feedback ? '피드백 보내기' : '지시 보내기');
 			send.disabled = state.sending || (mode === 'send' && (!hasText || !targetsOf(state.target).length));
 			// 바로 답 받기는 글만 보낸다. 첨부가 있으면 보통 지시로 보낸다.
 			quick.hidden = !hasText || !busy.length || state.commandAttachments.length > 0;
@@ -6578,7 +6599,7 @@
 					text.appendChild(el('div', 'kind-reason', '새 세션이 받습니다. 글에 일감 번호를 적으면 그 일감의 세션이 받습니다.'));
 				}
 				if (none) {
-					text.appendChild(el('div', 'kind-reason', '일감 카드 왼쪽 위의 칸을 누르면 그 일감의 담당에게 지시합니다.'));
+					text.appendChild(el('div', 'kind-reason', '일감 카드 왼쪽 위의 칸을 누르면 그 일감의 담당에게 지시합니다. 검토 중인 일감에는 피드백을 보냅니다.'));
 				}
 				option.appendChild(text);
 				list.appendChild(option);
@@ -6615,12 +6636,14 @@
 	}
 
 	/** 새 세션에 맡긴다 (글에서 일감이나 세션을 콕 집었으면 그 세션). 새 세션은 고른 모델·생각 깊이·권한으로 만든다. */
-	/** 보낸 지시의 글과 첨부를 비운다. */
-	function clearCommand() {
-		manage.command.input.value = '';
-		state.commandDraft = '';
-		saveDrafts(true);
-		manage.command.grow();
+	/** 보낸 지시의 글(sent)과 첨부를 비운다. 보내는 사이 고쳐 쓴 글은 아직 가지 않았으므로 남긴다. */
+	function clearCommand(sent) {
+		if (manage.command.input.value.trim() === sent) {
+			manage.command.input.value = '';
+			state.commandDraft = '';
+			saveDrafts(true);
+			manage.command.grow();
+		}
 		releaseAttachments(state.commandAttachments);
 		state.commandAttachments = [];
 		manage.command.showPreviews();
@@ -6637,7 +6660,7 @@
 			const attachments = fromInput ? attachmentPayload(state.commandAttachments) : [];
 			const result = await api('/api/dispatch', { text, sessionId: state.planOverride || '', ...picked, attachments }, uploadTimeout(attachments));
 			if (fromInput && manage) {
-				clearCommand();
+				clearCommand(text);
 			}
 			state.plan = null;
 			state.planOverride = undefined;
@@ -6664,14 +6687,27 @@
 		return cards.map(card => ({ id: card.mainId, name: cardName(card), card })).concat(sessions.map(({ id, name }) => ({ id, name })));
 	}
 
-	/** 글이 같은 곳끼리 묶는다: { text, to: 받을 곳들 }. */
+	/** 글이 같은 곳끼리 묶는다: { text, to: 받을 곳들 }. 검토 중인 일감은 피드백으로 가므로 하나씩 따로 둔다: { text, to, review: 일감 키 }. */
 	function instructionsOf(receivers, text) {
 		const byText = new Map();
+		const reviews = [];
 		for (const to of receivers) {
+			if (to.card && isReview(to.card)) {
+				reviews.push({ text, to: [to], review: to.card.issueKey });
+				continue;
+			}
 			const body = to.card ? addressed(to.card, text) : text;
 			byText.set(body, (byText.get(body) || []).concat(to));
 		}
-		return [...byText].map(([body, to]) => ({ text: body, to }));
+		return reviews.concat([...byText].map(([body, to]) => ({ text: body, to })));
+	}
+
+	/** 검토 중인 일감의 담당에게 피드백을 보낸다. 일감은 진행으로 돌아간다. */
+	async function sendFeedback(issueKey, sessionId, text, attachments) {
+		const files = attachmentPayload(withPickFiles(sessionId, text, attachments.map(file => ({ ...file, size: Math.floor(file.data.length * 3 / 4) }))));
+		await api('/api/review-feedback', { issueKey, previous: 'review', sessionId, message: withPicks(sessionId, text), attachments: files }, uploadTimeout(files));
+		closeQuestions(sessionId, text);
+		return {};
 	}
 
 	/** 같은 글을 여러 세션에 보낸다. 여러 세션에 지시를 껐으면 하나씩 보낸다. */
@@ -6704,13 +6740,13 @@
 		const received = [];
 		const failed = [];
 		let offline = false;
-		for (const { text, to } of instructions) {
+		for (const { text, to, review } of instructions) {
 			let errors = new Map();
 			let lost = new Set();
 			let error = 'PC에 닿지 않음';
 			if (!offline) {
 				try {
-					const result = await sendToAll([...new Set(to.map(item => item.id))], text, attachments);
+					const result = review ? await sendFeedback(review, to[0].id, text, attachments) : await sendToAll([...new Set(to.map(item => item.id))], text, attachments);
 					errors = new Map((result.failed || []).map(item => [item.id, item.error || '받지 못함']));
 					lost = new Set((result.failed || []).filter(item => item.lost).map(item => item.id));
 					offline = lost.size > 0;
@@ -6742,14 +6778,20 @@
 		if (receivers.length > 1) {
 			const cardsOnly = receivers.every(to => to.card);
 			const asleep = targetsOf(mode).filter(target => target.asleep).length;
-			const detail = (cardsOnly ? '받는 일감: ' : '받는 세션: ') + receivers.map(to => to.name).join(', ') + (asleep ? '\n쉬는 세션 ' + asleep + '개는 깨어나 작업을 시작합니다.' : '') + '\n작업 중인 세션은 지금 차례를 마친 뒤 이어서 받습니다.';
-			if (!await ask(cardsOnly ? '일감 ' + receivers.length + '개의 담당에게 지시를 보낼까요?' : receivers.length + '개 세션에 지시를 보낼까요?', detail, '보내기')) {
+			const place = to => to.card ? to.card.id : to.id;
+			const agreed = new Set(receivers.map(place));
+			const agreedReviews = new Set(receivers.filter(to => to.card && isReview(to.card)).map(place));
+			const reviews = agreedReviews.size;
+			const detail = (cardsOnly ? '받는 일감: ' : '받는 세션: ') + receivers.map(to => to.name).join(', ') + (asleep ? '\n쉬는 세션 ' + asleep + '개는 깨어나 작업을 시작합니다.' : '') + (reviews < receivers.length ? '\n작업 중인 세션은 지금 차례를 마친 뒤 이어서 받습니다.' : '') + (reviews ? '\n검토 중인 일감 ' + reviews + '개에는 피드백으로 가고, 그 일감은 진행으로 돌아갑니다.' : '');
+			if (!await ask(cardsOnly ? '일감 ' + receivers.length + '개의 담당에게 ' + (reviews === receivers.length ? '검토 피드백을' : reviews ? '이 글을' : '지시를') + ' 보낼까요?' : receivers.length + '개 세션에 지시를 보낼까요?', detail, '보내기')) {
 				return;
 			}
 			// 묻는 사이에 받을 수 없게 된 곳은 빼고, 새로 생긴 곳에는 보내지 않는다.
-			const place = to => to.card ? to.card.id : to.id;
-			const agreed = new Set(receivers.map(place));
 			receivers = receiversOf(mode).filter(to => agreed.has(place(to)));
+			// 묻는 사이 검토로 넘어간 일감은 지시가 아니라 피드백을 받아 진행으로 돌아가므로, 바뀐 대로 다시 묻는다.
+			if (receivers.some(to => to.card && isReview(to.card) && !agreedReviews.has(place(to)))) {
+				return sendInstruction(raw, fromInput);
+			}
 		}
 		if (!receivers.length) {
 			toast('지시를 받을 에이전트가 없습니다. 대상을 고르세요.');
@@ -6760,14 +6802,19 @@
 		try {
 			const attachments = fromInput ? attachmentPayload(state.commandAttachments) : [];
 			const { received, failed } = await broadcastAll(instructionsOf(receivers, text), attachments);
-			const count = received.length && (received.every(to => to.card) ? '일감 ' + received.length + '개의 담당에게' : new Set(received.map(to => to.id)).size + '개 세션에') + ' 지시를 보냈습니다.';
+			const told = received.filter(to => to.card && isReview(to.card)).length;
+			const count = received.length && (received.every(to => to.card) ? '일감 ' + received.length + '개의 담당에게' : new Set(received.map(to => to.id)).size + '개 세션에') + (told === received.length ? ' 검토 피드백을 보냈습니다.' : told ? ' 글을 보냈습니다 (검토 피드백 ' + told + '개).' : ' 지시를 보냈습니다.');
+			// 피드백을 받은 일감은 고치는 동안 다른 지시를 받지 않으므로 고른 것에서 뺀다.
+			received.forEach(to => to.card && isReview(to.card) && state.picked.delete(to.card.id));
 			const lost = failed.filter(to => to.lost);
 			const why = failed.map(to => to.name + ' (' + to.error + ')').join(', ');
 			if (received.length && !lost.length) {
 				// PC 가 받지 않겠다고 한 곳은 다시 보내도 같다. 까닭만 알린다.
 				if (fromInput && manage) {
-					clearCommand();
+					clearCommand(text);
 				}
+				// 남은 글이 있으면 대상을 알아서 맡기기로 넘기지 않는다. 고르지 않은 새 세션이 받게 된다.
+				settleTarget(!state.commandDraft.trim());
 				toast(count + (failed.length ? ' ' + failed.length + '곳은 받지 못했습니다: ' + why : ''));
 			} else {
 				// 글과 첨부는 남긴다. 받은 곳이 있으면 가지 못한 곳만 고른 채로 두어, 다시 보내도 두 번 받는 곳이 없게 한다.
