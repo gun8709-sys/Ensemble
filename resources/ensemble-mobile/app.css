@@ -6751,6 +6751,25 @@ body:has(.command) .toast {
 	gap: 9px;
 	margin-top: 9px;
 }
+.resource-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 9px;
+	margin-bottom: 6px;
+}
+.resource-now .usage-bar {
+	display: block;
+	width: 100%;
+}
+.resource-now .resource-detail {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 /* 모든 화면 맨 위의 띠: 상태 칸 · AI 사용량 · 새로고침을 한 줄에 둔다. 좁으면 app.js 의 fitTopUsage 가 data-fit 을 올려 줄인다. */
 body:has(> .usage-top:not([hidden])) {
 	--content-safe-top: 0px;
@@ -6799,7 +6818,7 @@ body:has(> .usage-top:not([hidden])) {
 }
 .usage-top:not([data-fit="0"]) .agent-logo + .usage-name,
 .usage-top:is([data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .usage-item .usage-bar,
-.usage-top:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .usage-item.spare,
+.usage-top:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) :is(.usage-item.spare, .wide-word),
 .usage-top:is([data-fit="4"], [data-fit="5"]) .top-stat.quiet {
 	display: none;
 }

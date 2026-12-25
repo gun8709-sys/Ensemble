@@ -322,6 +322,7 @@
 		stop: { fill: 'M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z' },
 		zap: 'M13 2 4.5 13.5H11L10 22l8.5-11.5H13z',
 		clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
+		gauge: 'M12 14l4-4M3.3 19a10 10 0 1 1 17.4 0',
 		alarm: 'M12 9v4l2 2M5 3 2 6M19 3l3 3M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0z',
 		trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
 		close: 'M6 6l12 12M18 6 6 18',
@@ -1596,8 +1597,8 @@
 		} else if (session.state === 'busy') {
 			const working = el('span', 'working');
 			working.appendChild(el('span', 'working-spin'));
-			working.appendChild(document.createTextNode(session.turnStartedAt ? '작업 중 · ' : '작업 중'));
-			if (session.turnStartedAt) {
+			working.appendChild(document.createTextNode(session.throttled ? '리소스 대기' : session.turnStartedAt ? '작업 중 · ' : '작업 중'));
+			if (session.turnStartedAt && !session.throttled) {
 				working.appendChild(since(session.turnStartedAt));
 			}
 			bottom.appendChild(working);
@@ -1839,7 +1840,7 @@
 		if (title) {
 			title.textContent = session.name;
 		}
-		const parts = [KIND_LABEL[session.kind] || session.kind, STATE_LABEL[session.state] || session.state];
+		const parts = [KIND_LABEL[session.kind] || session.kind, session.throttled ? '리소스 대기' : STATE_LABEL[session.state] || session.state];
 		if (isHelperSession(session)) {
 			parts.unshift('도우미');
 		}
@@ -4976,9 +4977,157 @@
 	} else {
 		window.addEventListener('resize', sizeTopUsage);
 	}
+	// ---- PC 리소스 (맨 위 띠의 칸과 자세히, 설정의 쓰로틀링). 값과 글은 PC 가 정해 보낸다 (common/resourceUsage.ts) ----
+
+	// picked: 토글을 눌러 PC 의 답을 기다리는 값. 그사이 온 옛 값이 누른 것을 되돌려 보이지 않게 한다.
+	const resources = { data: null, open: false, timer: 0, asking: false, picked: undefined };
+
+	function resourceLevel(percent) {
+		return percent >= 90 ? 'low' : percent >= 70 ? 'mid' : 'ok';
+	}
+
+	function resourceKnown() {
+		return !!(state.snapshot && state.snapshot.resources) && !state.unpaired;
+	}
+
+	/** 보이는 동안만 묻는다. 자세히를 펼쳤으면 PC 가 재는 때마다, 아니면 가끔. */
+	async function pollResources() {
+		clearTimeout(resources.timer);
+		if (resources.asking) {
+			return;
+		}
+		if (resourceKnown() && !document.hidden) {
+			resources.asking = true;
+			try {
+				const data = await api('/api/resources');
+				if (resources.picked === undefined) { resources.data = data; }
+			} catch {
+				resources.data = null;
+			} finally {
+				resources.asking = false;
+			}
+			showResources();
+		}
+		const measuring = resources.data && !resources.data.busiest;
+		resources.timer = setTimeout(pollResources, measuring ? 1000 : resources.open || root.querySelector('.resource-now') ? 3000 : 10000);
+	}
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden) { pollResources(); }
+	});
+
+	function resourceLabel() {
+		const busiest = resources.data && resources.data.busiest;
+		if (!busiest) { return 'PC 리소스를 재는 중'; }
+		const part = resources.data.parts.find(item => item.key === busiest.key);
+		return 'PC 리소스 ' + Math.round(busiest.percent) + '% (' + part.label + ')' + (resources.data.waiting ? ' · 기다리는 세션 ' + resources.data.waiting + '개' : '') + '. 눌러서 자세히 보기';
+	}
+
+	/** 맨 위 띠의 리소스 칸. */
+	function resourceStat() {
+		const node = topStat('resources', 'gauge', '—', resourceLabel(), '', () => {
+			resources.open = !resources.open;
+			if (resources.open && state.usageOpen instanceof Set) { state.usageOpen.clear(); }
+			drawTopUsage();
+			if (resources.open) { pollResources(); }
+		});
+		fillResourceStat(node);
+		return ofModule('resources', node);
+	}
+
+	function fillResourceStat(node) {
+		const { data, open } = resources;
+		const percent = data && data.busiest ? Math.round(data.busiest.percent) : undefined;
+		const value = node.querySelector('.top-stat-value');
+		value.textContent = percent === undefined ? '—' : percent + '%';
+		if (data && data.waiting) { value.append(' · ', el('span', 'wide-word', '대기 '), String(data.waiting)); }
+		node.classList.toggle('waiting', !!(data && data.waiting) || percent >= 90);
+		node.setAttribute('aria-expanded', open ? 'true' : 'false');
+		tip(node, resourceLabel());
+	}
+
+	/** 새 값을 받았다. 띠를 통째로 다시 그리면 누르던 칸과 이름표가 사라지므로 값만 바꾼다. */
+	function showResources() {
+		const node = topUsage.querySelector('[data-stat="resources"]');
+		if (node) {
+			fillResourceStat(node);
+			sizeTopUsage();
+		}
+		for (const box of [topUsage, root]) {
+			for (const old of box.querySelectorAll('.resource-now')) { fillResources(old); }
+		}
+	}
+
+	/** 자세히: 리소스마다 사용률과 막대, 쓰로틀링 적용. */
+	function resourceDetail(className) {
+		const box = el('div', 'resource-now ' + className);
+		box.dataset.kind = 'resources';
+		const rows = el('div', 'resource-rows');
+		const label = el('label', 'kind');
+		const toggle = el('input');
+		toggle.type = 'checkbox';
+		toggle.addEventListener('change', async () => {
+			resources.picked = toggle.checked;
+			toggle.disabled = true;
+			try {
+				resources.data = await api('/api/resources/throttle', { enabled: toggle.checked });
+				toast(resources.data.throttle ? '쓰로틀링을 켰습니다.' : '쓰로틀링을 껐습니다.');
+			} catch (error) {
+				toast(error.message || '바꾸지 못했습니다.');
+			} finally {
+				resources.picked = undefined;
+			}
+			showResources();
+		});
+		label.append(toggle, el('span', null, '쓰로틀링 적용'));
+		box.append(rows, label, el('p', 'usage-note'));
+		fillResources(box);
+		return box;
+	}
+
+	function fillResources(box) {
+		const { data } = resources;
+		const rows = box.querySelector('.resource-rows');
+		rows.textContent = '';
+		if (!data || !data.parts) {
+			rows.appendChild(el('p', 'muted', 'PC 리소스를 재는 중입니다.'));
+		}
+		for (const part of data && data.parts || []) {
+			const row = el('div', 'usage-row');
+			const head = el('div', 'usage-row-head');
+			head.appendChild(el('span', 'usage-row-name', part.label));
+			head.appendChild(el('span', 'resource-detail', part.detail));
+			head.appendChild(el('span', 'usage-row-left' + (part.percent >= 90 ? ' low' : ''), part.percent === undefined ? '—' : Math.round(part.percent) + '%'));
+			row.appendChild(head);
+			const bar = el('span', 'usage-bar');
+			const fill = el('span', 'usage-fill ' + resourceLevel(part.percent));
+			fill.style.width = (part.percent || 0) + '%';
+			bar.appendChild(fill);
+			row.appendChild(bar);
+			rows.appendChild(row);
+		}
+		const toggle = box.querySelector('input');
+		toggle.disabled = !data || resources.picked !== undefined;
+		toggle.checked = resources.picked ?? !!(data && data.throttle);
+		box.querySelector('.usage-note').textContent = data && data.waiting ? '리소스가 나기를 기다리는 세션 ' + data.waiting + '개'
+			: '맨 위 %는 가장 많이 찬 리소스입니다. 켜면 ' + (data ? data.limit : 90) + '%에 가까울 때 일감을 순서대로 시작합니다.';
+	}
+
+	/** 설정: PC 리소스와 쓰로틀링. */
+	function resourcesPanel() {
+		const panel = ofModule('resources', el('section', 'panel'));
+		panel.appendChild(el('h3', null, 'PC 리소스 · 쓰로틀링'));
+		panel.appendChild(resourceDetail(''));
+		panel.appendChild(el('p', 'muted', '리소스가 차면 새로 시작할 일을 세워 두고 하나씩 시작합니다. 이미 하고 있는 일은 멈추지 않습니다.'));
+		pollResources();
+		return panel;
+	}
+
 	function drawTopUsage() {
 		if (state.unpaired) {
 			return;
+		}
+		if (state.usageOpen instanceof Set && state.usageOpen.size) {
+			resources.open = false; // 자세히는 한 번에 하나만 펼친다.
 		}
 		// 다시 그려도 키보드 포커스가 상태 칸에 있었으면 같은 칸으로 돌려준다 (AI 칸은 drawUsage 가 돌려준다).
 		const active = document.activeElement;
@@ -4989,6 +5138,9 @@
 		drawUsage(topUsage, 'top');
 		const stats = topStats();
 		topUsage.insertBefore(stats, topUsage.firstChild);
+		if (resources.open && resourceKnown()) {
+			topUsage.appendChild(ofModule('resources', resourceDetail('usage-detail')));
+		}
 		// 상태 칸이 있으므로 AI 사용량을 못 받아도 띠는 보인다.
 		topUsage.hidden = !state.snapshot;
 		sizeTopUsage();
@@ -5023,6 +5175,10 @@
 		// 옛 PC 는 프로세스 수·버스 상태를 보내지 않는다. 그때는 칸을 뺀다.
 		if (typeof snapshot.live === 'number') {
 			box.appendChild(topStat('live', 'cpu', snapshot.live, '띄워 둔 에이전트 프로세스 ' + snapshot.live + '개 (최대 ' + (snapshot.maxLive || 256) + '개)'));
+		}
+		if (resourceKnown()) {
+			box.appendChild(resourceStat());
+			if (!resources.timer && !resources.asking) { pollResources(); }
 		}
 		if (snapshot.bus) {
 			const external = (snapshot.external || []).length;
@@ -5779,7 +5935,9 @@
 			top.appendChild(el('span', 'board-row-name', session.name));
 		}
 		const pill = el('span', 'pill ' + phase);
-		if (phase === 'busy' && session.turnStartedAt) {
+		if (phase === 'busy' && session.throttled) {
+			pill.textContent = '리소스 대기';
+		} else if (phase === 'busy' && session.turnStartedAt) {
 			pill.append('작업 중 · ', since(session.turnStartedAt, true));
 		} else {
 			pill.textContent = phase === 'waiting' ? '답 필요 ' + session.questions
@@ -10366,6 +10524,7 @@
 			page.appendChild(boardToolsPanel());
 			page.appendChild(pcSettingsPanel());
 			page.appendChild(contextOptimizationPanel());
+			if (resourceKnown()) { page.appendChild(resourcesPanel()); }
 			page.appendChild(aiSettingsPanel());
 			page.appendChild(usageRoutingPanel());
 		}
@@ -11298,6 +11457,7 @@
 		drawRail();
 		drawSide();
 		if (state.usageOpen) { state.usageOpen.clear(); }
+		resources.open = false;
 		drawTopUsage();
 		if (session) {
 			renderChat();

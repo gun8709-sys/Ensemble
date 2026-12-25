@@ -6,7 +6,6 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { IProviderStatus, ISessionHubSession, IUsageWindow } from '@core/sessionHub';
 import { hub, native } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatNumber, formatPercent, formatTokens, formatUntil } from '../lib/format';
-import { useRoute } from '../lib/nav';
 import { useModule } from '../lib/modules';
 import { autoCompactChoices, autoCompactLabel, changeSessionSetting, settingPending } from '../lib/sessionSettings';
 import { attempt, setState, toast, useStore } from '../lib/store';
@@ -190,7 +189,7 @@ export function ProviderBadge({ provider, compact }: { provider: IProviderStatus
 				{(compact && tightest ? [tightest] : shown).map(window => (
 					<span key={window.id} className="inline-flex items-center gap-1">
 						<span className="text-faint">{window.label.replace('시간', 'h').replace(/^1주.*/, '1주')}</span>
-						<span className="w-8"><Bar percent={remaining(window)} color={levelColor(remaining(window), 'remaining')} className="h-1" /></span>
+						<span className="w-8 @max-[50rem]/status:hidden"><Bar percent={remaining(window)} color={levelColor(remaining(window), 'remaining')} className="h-1" /></span>
 						<span className={cx('tabular-nums', window.status === 'rejected' && 'text-bad')}>{window.status === 'rejected' ? '소진' : formatPercent(remaining(window))}</span>
 					</span>
 				))}
@@ -199,16 +198,9 @@ export function ProviderBadge({ provider, compact }: { provider: IProviderStatus
 	);
 }
 
-/** 관리창 머리의 AI 사용량 띠. */
+/** 맨 위 띠의 AI 사용량. 어느 화면에서나 모든 AI 를 보인다 (세션의 AI 만은 대화 머리에 따로 있다). */
 export function ProviderStrip() {
-	const all = useStore(state => state.providers);
-	// 세션 대화 화면에서는 그 세션의 AI(Claude 면 Claude, Codex 면 Codex) 사용량만 보인다.
-	const route = useRoute();
-	const sessionKind = useStore(state => route.name === 'chat' && route.sessionId
-		? state.snapshot?.sessions.find(session => session.id === route.sessionId)?.kind
-		: undefined);
-	const own = sessionKind ? all.filter(provider => provider.kind === sessionKind) : [];
-	const providers = own.length ? own : all;
+	const providers = useStore(state => state.providers);
 	if (!providers.length) {
 		return null;
 	}

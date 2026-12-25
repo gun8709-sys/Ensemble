@@ -13,6 +13,7 @@ import { AgentProcessFactory, IAgentProcess, QuickAnswerRunner } from './session
 import { IClaudeCatalog } from './claudeModels.js';
 import { ICodexCatalog } from './codexModels.js';
 import { IResourceSample } from '../common/resourceBudget.js';
+import { IResourceMeter } from './resourceMeter.js';
 
 import type { IModuleDefinition } from './moduleHost.js';
 
@@ -76,16 +77,18 @@ export interface IStoredSession {
 	/**
 	 * 진행 중인 차례. 차례가 끝나면 지운다. 앱이 꺼지거나 전기가 나가 남아 있으면 다시 켤 때 이어서 하게 한다.
 	 * resumes: 그렇게 이어 간 횟수. 같은 일로 거듭 꺼지면 더 이어 가지 않는다.
+	 * held: PC 리소스가 나기를 기다리느라 아직 시작하지 않았다 (handOver).
 	 */
-	openTurn?: { startedAt: number; resumes: number };
+	openTurn?: { startedAt: number; resumes: number; held?: boolean };
 	/** 사용 한도에 걸려 멈춘 차례. resetsAt(모르면 at + 1시간)이 지나면 하던 일을 알아서 이어서 한다. */
 	limitStop?: { at: number; resetsAt?: number };
 	/** 한도가 풀려 알아서 이어 간 횟수. 사용자가 메시지를 보내거나 차례가 잘 끝나면 지운다. */
 	limitResumes?: number;
 	/** 지난 차례가 사용자가 멈춘 것이 아닌데 끝나지 못했다 (사용 한도·오류). "멈춘 일 깨우기" 가 본다. */
 	turnFailed?: boolean;
-	/** 공급자 대화가 생기기 전에 넘긴 글. 그 전에 꺼지거나 멈추면 에이전트가 모르므로, 이어 할 때 다시 넘긴다. */
+	/** 공급자 대화가 생기기 전에 넘겼거나 순서를 기다리느라 아직 넘기지 않은 글과 그 첨부. 그 전에 꺼지거나 멈추면 에이전트가 모르므로, 이어 할 때 다시 넘긴다. */
 	unheard?: string;
+	unheardFiles?: readonly ISessionAttachment[];
 	/** 다른 세션에 session_send 로 보낸 때. 그 뒤 다른 세션의 글을 받으면 지운다 (답을 기다리는 일감은 쉬어도 끝내지 않는다). */
 	awaitingPeerAt?: number;
 	/** 기다리는 것이 리뷰어의 답이다. 알린 단계를 모두 끝냈어도 답을 받기 전에는 일감을 끝내지 않는다. */
@@ -196,6 +199,8 @@ export interface IStoredState {
 	sessionDefaults?: ISessionDefaults;
 	contextOptimization?: IContextOptimization;
 	economy?: IEconomySettings;
+	/** 쓰로틀링 적용 (resources 모듈). */
+	throttle?: boolean;
 	usageRouting?: Partial<IUsageRouting>;
 	folderSettings?: Partial<IFolderSettings>;
 	/** 이 앙상블이 세션 버스에 건 리뷰어 공지의 세션 ID (내렸다고 확인할 때까지). 버스가 끊긴 동안 지운 리뷰어의 공지를 다시 붙을 때 내린다. */
@@ -299,8 +304,12 @@ export interface IRuntime {
 	compactPostTokens?: number;
 	/** 마지막으로 보낸 «완료까지 하기» (일감·때). 그 세션이 하는 중이거나 막 보냈으면 같은 요청을 거듭 보내지 않는다. */
 	finishRequest?: { readonly key: string; readonly at: number };
+	/** PC 리소스가 나기를 기다리느라 아직 에이전트에 넘기지 않은 글. 순서가 오면 차례로 넘긴다 (startHeld). left: 이 차례와 함께 가지 않는, 앞서 못 전한 글. */
+	holding?: { readonly since: number; readonly left: Pick<IStoredSession, 'unheard' | 'unheardFiles'>; readonly items: readonly { readonly text: string; readonly attachments: readonly ISessionAttachment[]; readonly noticeKey?: string }[] };
 	/** 도우미로 띄운 때. 막 뜬 에이전트는 자원을 아직 덜 써서, 잠깐은 자원을 쓰는 셈으로 친다. */
 	helperStartedAt?: number;
+	/** 줄에서 기다리다 띄운 도우미면 줄 선 때. 첫 차례를 열 때 지운다 (resources 모듈). */
+	helperQueuedAt?: number;
 	helperGrants?: Promise<void>;
 	helperReplies?: { at: number; id: string }[];
 	joiningHelper?: boolean;
@@ -366,14 +375,21 @@ export interface ISessionHubCoreOptions {
 	 * 없으면 이 PC 를 직접 잰다. 도우미를 몇 개 띄울지 정할 때 쓴다.
 	 */
 	readonly resources?: (agentPids: readonly number[]) => Promise<IResourceSample>;
+	/** PC 리소스 사용량을 계속 재는 것. 없으면 이 PC 를 직접 잰다. */
+	readonly resourceMeter?: IResourceMeter;
 	/** 자원이 모자라 줄 선 도우미 일을 다시 볼 주기. 기본 15초. 0 이면 스스로 돌지 않는다 (시험은 pumpHelperQueue 를 직접 부른다). */
 	readonly helperQueueCheckMs?: number;
 	log(message: string): void;
 }
 
-/** 줄 선 메시지를 저장할 모양으로. 파일로 저장한 첨부는 내용을 뺀다. */
+/** 줄 선 메시지를 저장할 모양으로. */
 export function storedMessages(messages: readonly IQueuedMessage[]): IQueuedMessage[] | undefined {
-	return messages.length ? messages.map(item => ({ ...item, attachments: item.attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment) })) : undefined;
+	return messages.length ? messages.map(item => ({ ...item, attachments: storedFiles(item.attachments) })) : undefined;
+}
+
+/** 파일로 저장한 첨부는 내용을 뺀다. */
+export function storedFiles(attachments: readonly ISessionAttachment[]): ISessionAttachment[] {
+	return attachments.map(attachment => attachment.path ? { ...attachment, data: undefined } : attachment);
 }
 
 /** 지시에 설정처럼 적었는데 읽지 못한 말을 알리는 한 줄 ("오퍼그 높음 으로" 등). 없으면 undefined. */

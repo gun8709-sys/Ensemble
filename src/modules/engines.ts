@@ -26,6 +26,7 @@ import { StyleModule } from './style/engine.js';
 import { CliUpdateModule } from './cli-update/engine.js';
 import { SearchModule } from './search/engine.js';
 import { ModelViewerModule } from './model-viewer/engine.js';
+import { ResourcesModule } from './resources/engine.js';
 import { MobileModule } from './mobile/engine.js';
 import { PcPowerModule } from './pc-power/engine.js';
 import { UpdateModule } from './update/engine.js';
@@ -55,6 +56,7 @@ const HUB_MODULES: Readonly<Record<string, Create>> = {
 	'cli-update': hub => new CliUpdateModule(hub),
 	search: hub => new SearchModule(hub),
 	'model-viewer': hub => new ModelViewerModule(hub),
+	resources: hub => new ResourcesModule(hub),
 };
 
 /** 앱(창·설치 폴더·메인 프로세스)이 있어야 도는 기능. */

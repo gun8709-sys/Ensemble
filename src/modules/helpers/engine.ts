@@ -10,6 +10,7 @@ import { helperDigest } from '../../core/sessionHub/common/helperDigest.js';
 import { appendFileDurable } from '../../core/sessionHub/node/durableFiles.js';
 import { claudeEffortChoices, claudeFamilyOf, claudeListedFamilies, claudeModelEfforts, claudeModelId } from '../../core/sessionHub/node/claudeModels.js';
 import { codexEffortChoices, EFFORT_ORDER, codexModelChoices, defaultCodexModel } from '../../core/sessionHub/node/codexModels.js';
+import { RESOURCE_LIMIT } from '../../core/sessionHub/common/resourceUsage.js';
 import { agentRoom, IResourceSample, RESOURCE_CEILING, resourceLine } from '../../core/sessionHub/common/resourceBudget.js';
 import { measureSystemResources } from '../../core/sessionHub/node/systemResources.js';
 import { mentionedTaskKeys } from '../../core/sessionHub/common/taskFlow.js';
@@ -278,6 +279,9 @@ export class HelpersModule extends HubModule implements HelpersService {
 		// 전용 도우미 하나마다 새 프로세스 한 자리씩 쓴다.
 		const sample = tasks.length ? await this.measureResources() : undefined;
 		let budget = sample ? this.helperBudget(sample) : 0;
+		const resources = this.hub.use('resources');
+		// 쓰로틀링이 더 적게 띄우게 했으면 CPU·메모리만 적은 줄로는 까닭이 맞지 않는다.
+		const throttled = sample && (resources?.helperRoom() ?? Infinity) < agentRoom(sample) ? resources!.reason() : undefined;
 		const started: IStartedHelper[] = [];
 		const queued: (typeof tasks)[number][] = [];
 		let waitingForProvider = false;
@@ -306,7 +310,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		}
 		// 요청한 세션의 MCP 서버가 이 응답을 기다린다.
 		const helpers = started.map(helper => ({ id: helper.runtime.record.id, name: helper.runtime.record.name, title: helper.title, detail: helper.detail }));
-		const usage = sample ? resourceLine(sample) : undefined;
+		const usage = throttled ?? (sample ? resourceLine(sample) : undefined);
 		const bus = this.hub.use('bus');
 		if (bus?.connected) {
 			// 기존 서버용 key는 유지하고 새 서버는 요청 내용과 응답 ID를 함께 확인한다.
@@ -323,6 +327,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		if (queued.length) {
 			await this.hub.notice(requester, 'info', waitingForProvider
 				? `사용량이 회복되거나 CLI 업데이트가 끝나면 도우미 ${queued.length}개를 다시 배정합니다.`
+				: throttled ? `PC 리소스가 한도(${RESOURCE_LIMIT}%)에 가까워(${throttled}) 도우미 ${queued.length}개는 줄 세웠습니다. 앞선 일이 끝나거나 리소스가 내려가면 차례로 띄워 맡깁니다: ${queued.map(task => task.title).join(', ')}`
 				: `지금 PC 자원(${usage})으로는 앙상블의 에이전트들이 쓸 수 있는 자원의 ${Math.round(RESOURCE_CEILING * 100)}% 를 넘게 되어 ${queued.length}개는 줄 세웠습니다. 자원이 나는 대로 차례로 도우미를 띄워 맡깁니다: ${queued.map(task => task.title).join(', ')}`);
 		}
 		if (started.length || queued.length) {
@@ -555,10 +560,10 @@ export class HelpersModule extends HubModule implements HelpersService {
 	 * 지금 더 띄울 수 있는 도우미 수. 에이전트들이 PC 자원을 RESOURCE_CEILING 까지 쓰는 만큼이다.
 	 * 막 띄운 도우미(1분 반 안)는 아직 자원을 덜 쓰므로 그만큼 뺀다.
 	 */
-	private helperBudget(sample: IResourceSample): number {
+	private helperBudget(sample: IResourceSample, queuedAt?: number): number {
 		const now = Date.now();
 		const warming = [...this.hub.runtimes.values()].filter(runtime => runtime.helperStartedAt && now - runtime.helperStartedAt < 90_000).length;
-		return Math.max(0, agentRoom(sample) - warming);
+		return Math.max(0, Math.min(agentRoom(sample) - warming, this.hub.use('resources')?.helperRoom(queuedAt) ?? Infinity));
 	}
 
 	private queuedHelperCount(): number {
@@ -591,7 +596,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 				return 0;
 			}
 			const sample = await this.measureResources();
-			let budget = this.helperBudget(sample);
+			let budget = this.helperBudget(sample, waiting[0].record.helperQueue![0].at);
 			await this.hub.journal.ensureLoaded();
 			for (const requester of waiting) {
 				const queue = requester.record.helperQueue ?? [];
@@ -610,6 +615,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 						}
 						queue.shift();
 						count++;
+						helper.runtime.helperQueuedAt = task.at;
 						await this.hub.notice(requester, 'info', `기다리던 도우미를 띄웠습니다: ${helper.runtime.record.name} (${helper.detail})${notes.length ? ` ${notes.join(' ')}` : ''}`);
 						await this.deliverHelper(requester, helper);
 					} catch (error) {

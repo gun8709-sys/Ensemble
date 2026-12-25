@@ -63,7 +63,7 @@ export class QuickAnswerModule extends HubModule implements QuickAnswerService {
 			// 지시가 들어 있으면 하던 일에도 전한다. 작업 중이면 다음 단계 사이에 끼어 들어가고, 이미 끝났으면 새 메시지로 받는다.
 			const note = ['[작업 중 받은 메시지] 사용자가 작업 중에 보냈고, 앙상블이 이 대화의 사본으로 바로 답했습니다.', `사용자: ${text}`, `즉시 답: ${shown}`, '같은 답을 다시 하지 말고, 하던 일에 반영하세요.'].join('\n');
 			if (runtime.state === 'busy' && record.kind !== SessionKind.Codex && runtime.process?.alive) {
-				runtime.process.send(note, []);
+				this.hub.handOver(runtime, runtime.process, note, []);
 			} else if (runtime.state === 'busy') {
 				runtime.queued.push({ text: note, attachments: [] });
 				this.hub.changed(true, true);

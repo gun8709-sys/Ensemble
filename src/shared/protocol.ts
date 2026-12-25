@@ -13,7 +13,7 @@ export const HUB_METHODS = [
 	'getProviders', 'refreshProviders',
 	'getReports', 'getReport', 'getPendingQuestions',
 	'helperHistoryCleanup',
-	'broadcast', 'planDispatch', 'dispatch', 'setIdleCleanup', 'setCliUpdatePolicy', 'updateCliNow', 'setUsageRouting', 'setSessionDefaults', 'setContextOptimization', 'setEconomy', 'applyBulkSettings', 'setFolderSettings', 'hurry', 'askNow',
+	'broadcast', 'planDispatch', 'dispatch', 'setIdleCleanup', 'setCliUpdatePolicy', 'updateCliNow', 'setUsageRouting', 'setSessionDefaults', 'setContextOptimization', 'setEconomy', 'getResources', 'setThrottle', 'applyBulkSettings', 'setFolderSettings', 'hurry', 'askNow',
 ] as const;
 
 /** 휴대폰 연결 관리. PC 창에서만 부를 수 있다. */

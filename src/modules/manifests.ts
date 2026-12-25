@@ -27,6 +27,7 @@ import modelViewer from './model-viewer/manifest.js';
 import mediaFeedback from './media-feedback/manifest.js';
 import desktopNotice from './desktop-notice/manifest.js';
 import mobile from './mobile/manifest.js';
+import resources from './resources/manifest.js';
 import pcPower from './pc-power/manifest.js';
 import update from './update/manifest.js';
 
@@ -55,6 +56,7 @@ export const MODULE_MANIFESTS: readonly IModuleManifest[] = [
 	mediaFeedback,
 	desktopNotice,
 	mobile,
+	resources,
 	pcPower,
 	update,
 ];

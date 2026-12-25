@@ -142,6 +142,9 @@ function SessionStatus({ item, now }: { item: ITaskBoardSession; now: number }) 
 	if (item.state === 'error') {
 		return <Tip label={error || '오류로 멈춤'}><span className={cx(base, 'font-medium text-bad')}><OctagonAlert size={11} />오류</span></Tip>;
 	}
+	if (item.throttled) {
+		return <Tip label="PC 리소스가 한도에 가까워 순서를 기다림 · 앞선 일이 끝나거나 리소스가 내려가면 시작합니다"><span className={cx(base, 'font-medium text-warn')}><Hourglass size={11} />리소스 대기</span></Tip>;
+	}
 	if (item.state === 'busy') {
 		return <Tip label="이번 차례에 일한 시간"><span className={cx(base, 'tabular-nums text-accent')}>{item.turnStartedAt ? formatDuration(Math.max(0, now - item.turnStartedAt)) : '일하는 중'}</span></Tip>;
 	}

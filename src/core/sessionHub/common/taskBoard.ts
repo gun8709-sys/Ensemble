@@ -36,6 +36,8 @@ export interface ITaskBoardSession {
 	readonly questions: number;
 	/** 한도·오류로 멈췄다. */
 	readonly stalled: boolean;
+	/** PC 리소스가 나기를 기다리는 중 (아직 시작하지 않음). */
+	readonly throttled?: boolean;
 	/** 사용 한도로 멈췄으면 이어서 할 때 (ms). */
 	readonly limitResumeAt?: number;
 }
@@ -81,7 +83,7 @@ export const taskBoardSorts = {
 export type TaskBoardSort = keyof typeof taskBoardSorts;
 
 type BoardSession = Pick<ISessionHubSession, 'id' | 'kind' | 'name' | 'state' | 'hidden' | 'issueKey' | 'helperOf' | 'helperTask' | 'origin' | 'reviewer' | 'reviews' | 'workingFor' | 'queuedHelpers' | 'createdAt' | 'lastActivityAt'
-	| 'turnStartedAt' | 'pendingQuestions' | 'stalled' | 'limitResumeAt' | 'work' | 'cwd' | 'mainFolder'>;
+	| 'turnStartedAt' | 'pendingQuestions' | 'stalled' | 'throttled' | 'limitResumeAt' | 'work' | 'cwd' | 'mainFolder'>;
 
 function isHelper(session: BoardSession): boolean {
 	return !!session.helperOf || session.origin === 'helper';
@@ -94,7 +96,7 @@ function boardSession(session: BoardSession, role: TaskBoardRole, depth: number)
 	return {
 		id: session.id, role, depth, kind: session.kind, name: session.name, state: session.state, doing,
 		steps: work.steps.length, stepsDone: work.done, turnStartedAt: session.turnStartedAt, lastActivityAt: session.lastActivityAt,
-		questions: session.pendingQuestions, stalled: !!session.stalled, limitResumeAt: session.limitResumeAt,
+		questions: session.pendingQuestions, stalled: !!session.stalled, throttled: session.throttled, limitResumeAt: session.limitResumeAt,
 	};
 }
 
@@ -229,7 +231,7 @@ export function describeTaskCard(card: ITaskBoardCard, now = Date.now()): string
 		...(head ? [`- ${head}`] : []),
 		...card.sessions.map(session => {
 			const state = session.limitResumeAt ? '사용 한도로 멈춤' : session.stalled ? '멈춤' : session.questions ? '답을 기다림'
-				: session.state === 'busy' ? `일하는 중${session.turnStartedAt ? ` ${duration(now - session.turnStartedAt)}째` : ''}` : `쉬는 중 (${duration(now - session.lastActivityAt)} 전)`;
+				: session.throttled ? 'PC 리소스가 나기를 기다림' : session.state === 'busy' ? `일하는 중${session.turnStartedAt ? ` ${duration(now - session.turnStartedAt)}째` : ''}` : `쉬는 중 (${duration(now - session.lastActivityAt)} 전)`;
 			const steps = session.steps ? ` (단계 ${session.stepsDone}/${session.steps})` : '';
 			return `- ${ROLE_LABELS[session.role]} ${session.name}: ${session.doing || '알린 작업 없음'}${steps} — ${state}`;
 		}),

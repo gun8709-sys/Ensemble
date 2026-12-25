@@ -115,6 +115,12 @@ describe('휴대폰 메뉴: 사용량 따라 AI 고르기', () => {
 		const a = await hub.core.createSession({ kind: 'claude', cwd: hub.dir, model: 'opus' });
 		const b = await hub.core.createSession({ kind: 'claude', cwd: hub.dir });
 		await hub.core.updateSession(b.id, { reviewer: { role: '검토', scope: '검토 전용' } });
+		assert.equal((await api('/api/overview')).json.resources, true);
+		assert.equal((await api('/api/resources')).json.throttle, false);
+		assert.equal((await api('/api/resources/throttle', { enabled: 'yes' })).status, 400);
+		assert.equal((await api('/api/resources/throttle', { enabled: true })).json.throttle, true);
+		assert.equal((await hub.core.getSnapshot()).throttle, true);
+		assert.equal((await api('/api/resources/throttle', { enabled: false })).json.throttle, false);
 		assert.equal((await api('/api/economy')).json.enabled, false);
 		assert.equal((await api('/api/economy/set', { kind: 'claude', model: 'haiku' })).status, 200);
 		await api('/api/economy/set', { kind: 'claude', effort: 'low' });

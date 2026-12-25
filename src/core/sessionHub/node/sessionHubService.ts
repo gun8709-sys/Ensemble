@@ -26,10 +26,15 @@ import { CODEX_UPDATE_COMMAND, ModelCatalog, codexEffortChoices, EFFORT_ORDER, c
 import { IHubServices, ModuleHubMethod } from './hubModule.js';
 import { ModuleHost } from './moduleHost.js';
 import { limitResetFromText, looksLimited, looksLoggedOut, ProviderMonitor } from './providerStatus.js';
-import { isWindows, IStoredSession, IStoredConversation, IUserTurn, ITurnTarget, IQueuedMessage, IDeliverOptions, IStoredState, RULES_VERSION, IRuntime, ISessionHubCoreOptions, storedMessages, CLAUDE_PERMISSIONS, CODEX_EFFORTS, CODEX_PERMISSIONS, permissionAllows, CLAUDE_MODELS_WAIT_MS, KIND_LABELS, MAX_REPORTS, KEPT_QUIET_REPORTS, REPORT_BODY_CHARS, MAX_KEPT_CONVERSATIONS, MAX_TURN_RESUMES, LIMIT_UNKNOWN_WAIT_MS, IStoredReport, publicReport, changesThings, earlierTalk, excerpt, oneLine, exists } from './hubShared.js';
+import { isWindows, IStoredSession, IStoredConversation, IUserTurn, ITurnTarget, IQueuedMessage, IDeliverOptions, IStoredState, RULES_VERSION, IRuntime, ISessionHubCoreOptions, storedFiles, storedMessages, CLAUDE_PERMISSIONS, CODEX_EFFORTS, CODEX_PERMISSIONS, permissionAllows, CLAUDE_MODELS_WAIT_MS, KIND_LABELS, MAX_REPORTS, KEPT_QUIET_REPORTS, REPORT_BODY_CHARS, MAX_KEPT_CONVERSATIONS, MAX_TURN_RESUMES, LIMIT_UNKNOWN_WAIT_MS, IStoredReport, publicReport, changesThings, earlierTalk, excerpt, oneLine, exists } from './hubShared.js';
 
 /** 진행 표시와 말투를 정하는 모듈이 꺼져 있을 때의 방식. */
 const PLAIN_STYLE: IContextOptimization = { dots: false, concise: false };
+
+/** 꺼지며 멈춘 작업을 이어서 하라는 글의 첫 줄. */
+const RESTARTED = '[앙상블 다시 시작] 앙상블이 꺼지면서(앱 종료·업데이트·정전 등) 하던 작업이 중간에 멈췄습니다.';
+/** 순서를 기다리다 사용자가 중단한 글 앞에 붙인다. */
+const STOPPED_NOTE = '(시작하기 전에 사용자가 중단한 말입니다. 이어서 하라고 했을 때만 하세요.)';
 
 export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod> {
 
@@ -331,7 +336,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			for (const entry of waiting) {
 				this.updateEntry(runtime, entry.id, current => ({ ...current, waiting: undefined } as SessionEntry), 'update');
 			}
-			// 공급자 대화가 생기기 전에 멈췄으면 에이전트가 지시를 모른다. 넘겼던 글을 함께 넘긴다.
+			// 공급자 대화가 생기기 전이나 순서를 기다리다(handOver) 멈췄으면 에이전트가 지시를 모른다. 그 글을 함께 넘긴다.
 			const lost = this.lostInstruction(runtime, entries);
 			// 줄 서 있던 메시지는 이어 간 차례가 끝난 뒤 따로 전하므로 여기서는 뺀다.
 			const queued = new Set([...runtime.queued, ...runtime.held].map(item => item.entryId ?? item.text));
@@ -360,8 +365,9 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				this.changed(true, true);
 				continue;
 			}
-			const text = [
-				'[앙상블 다시 시작] 앙상블이 꺼지면서(앱 종료·업데이트·정전 등) 하던 작업이 중간에 멈췄습니다.',
+			// 이어 하라는 글까지 순서를 기다리다 또 꺼졌으면 그 글을 그대로 다시 넘긴다 (켤 때마다 겹겹이 싸이지 않게).
+			const text = open.held && lost?.startsWith(RESTARTED) ? lost : [
+				RESTARTED,
 				'대화 기록을 보고 멈춘 곳부터 이어서 끝내세요. 이미 끝낸 단계는 다시 하지 말고, 마지막에 실행하던 명령이 끝났는지 먼저 확인하세요.',
 				...(lost ? ['', '받은 지시:', lost] : []),
 				...(unread.length ? ['', '작업 중에 받았지만 아직 읽지 못했을 수 있는 메시지:', ...unread.map(entry => `- ${entry.text}`)] : []),
@@ -369,7 +375,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			await this.notice(runtime, 'info', '앙상블이 다시 켜져 멈춘 작업을 이어서 합니다.');
 			try {
 				// 바빠질 때 이어 간 횟수가 이어지도록 먼저 적어 둔다.
-				record.openTurn = { startedAt: Date.now(), resumes: open.resumes + 1 };
+				// 순서를 기다리느라 시작하지 못한 차례는 이어 간 것이 아니다.
+				record.openTurn = { startedAt: Date.now(), resumes: open.held ? open.resumes : open.resumes + 1 };
 				this.touch(runtime, '멈춘 작업 이어 하기');
 				await this.deliver(runtime, text, []);
 				resumed.push(record.name);
@@ -384,10 +391,10 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		}
 	}
 
-	/** 공급자 대화가 생기기 전에 넘겨, 이어 할 때 에이전트가 모르는 지시. 넘긴 글을 적기 전 판에서 멈췄으면 마지막 지시로 본다. */
+	/** 공급자 대화가 생기기 전에 넘겼거나 순서를 기다리느라 아직 넘기지 않아, 이어 할 때 에이전트가 모르는 지시. 넘긴 글을 적기 전 판에서 멈췄으면 마지막 지시로 본다. */
 	lostInstruction(runtime: IRuntime, entries: readonly SessionEntry[]): string | undefined {
 		const record = runtime.record;
-		return record.providerSessionId ? undefined
+		return record.providerSessionId ? record.unheard
 			: record.unheard ?? entries.findLast((entry): entry is IUserEntry => entry.type === 'user' && !entry.quick)?.text;
 	}
 
@@ -438,6 +445,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			version: 1,
 			sessions: [...this.runtimes.values()].map(runtime => ({
 				...runtime.record,
+				unheardFiles: runtime.record.unheardFiles && storedFiles(runtime.record.unheardFiles),
 				openQuestions: runtime.pendingQuestions.size ? [...runtime.pendingQuestions] : undefined,
 				answered: runtime.record.answered?.length ? runtime.record.answered : undefined,
 				// 붙인 그림은 이미 파일로 저장해 두었으니 경로만 남긴다.
@@ -575,6 +583,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			baseName: record.baseName && record.baseName !== record.name ? record.baseName : undefined,
 			helperOf: record.helperOf, helperTask: record.helperTask, origin: record.origin,
 			stalled: this.isStalled(runtime) || undefined,
+			throttled: !!runtime.holding || undefined,
 			askedByUser: record.askedByUser,
 			limitResumeAt: record.limitStop && this.use('resume') ? this.limitResumeAt(record.limitStop) : undefined,
 			reviewer: record.reviewer ? { role: record.reviewer.role, scope: record.reviewer.scope, since: record.reviewer.since } : undefined,
@@ -776,7 +785,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			sessionDefaults: this.sessionDefaults,
 			// 아래는 모듈의 것이다. 모듈이 꺼져 있으면 이 값으로 보인다.
 			bus: { running: false, stateDir: this.options.busStateDir, error: undefined, externalSessions: [] },
-			idleCleanupMs: 0, contextOptimization: PLAIN_STYLE, economy: { enabled: false }, usageRouting: { ...DEFAULT_USAGE_ROUTING, enabled: false }, folderSettings: { rules: [] }, cliUpdates: [],
+			throttle: false, idleCleanupMs: 0, contextOptimization: PLAIN_STYLE, economy: { enabled: false }, usageRouting: { ...DEFAULT_USAGE_ROUTING, enabled: false }, folderSettings: { rules: [] }, cliUpdates: [],
 			...this.modules.snapshot(),
 			dataUnmoved: this.options.dataUnmoved,
 			modelKeys: { [SessionKind.Claude]: this.claudeModels.key, [SessionKind.Codex]: this.codexModels.key },
@@ -1072,7 +1081,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		// 하는 중에 받은 말을 이어서 읽거나 돌던 명령을 마저 하지 않게 바로 끈다 (그 말은 새 대화에 함께 넘긴다).
 		runtime.process?.dispose();
 		this.openConversation(runtime, {});
-		record.unheard = text;
+		this.keepUnheard(record, text, input.attachments);
 		try {
 			this.sendInPlace(runtime, text, input.attachments, '새 대화로 시작');
 		} catch (error) {
@@ -1086,9 +1095,73 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 	/** 줄이나 검토 상태와 상관없이 지금 이 세션에 바로 넘겨 차례를 연다. */
 	sendInPlace(runtime: IRuntime, text: string, attachments: readonly ISessionAttachment[], activity: string): void {
 		const process = this.ensureProcess(runtime);
+		const starts = runtime.state !== 'busy';
 		this.setState(runtime, 'busy');
 		this.touch(runtime, activity);
-		process.send(this.turnText(runtime, text), attachments);
+		this.handOver(runtime, process, text, attachments, { starts });
+		this.changed(true, true);
+	}
+
+	/**
+	 * 에이전트에 글을 넘긴다. 차례를 여는 글(starts)은 PC 리소스가 빠듯하면 붙들어 두고, 순서가 오면 startHeld 가 넘긴다 (resources 모듈).
+	 * 붙든 세션도 '작업 중' 이라 줄 세우기·이어 하기·일감 기록은 그대로다. 그사이 받은 글은 뒤에 붙여 함께 넘긴다.
+	 * kept: 부른 쪽이 이미 unheard 에 적었다.
+	 */
+	handOver(runtime: IRuntime, process: IAgentProcess, text: string, attachments: readonly ISessionAttachment[], { starts = false, noticeKey, kept = false }: { readonly starts?: boolean; readonly noticeKey?: string; readonly kept?: boolean } = {}): void {
+		const { record } = runtime;
+		const holds = !!runtime.holding || (starts && !isConversationCommand(text) && !!this.use('resources')?.holds(runtime));
+		const item = { text: this.turnText(runtime, text), attachments, noticeKey };
+		if (!holds) {
+			process.send(item.text, attachments, noticeKey);
+			return;
+		}
+		// 기다리다 멈추거나 꺼져도 다음에 넘길 수 있게 적어 둔다.
+		const left = runtime.holding?.left ?? (kept ? {} : { unheard: record.unheard, unheardFiles: record.unheardFiles });
+		if (!kept) { this.keepUnheard(record, text, attachments); }
+		if (record.sendingHelperId && runtime.queued[0]?.helperId === record.sendingHelperId) {
+			// 도우미 결과도 받은 것으로 치고 줄에서 뺀다. 줄에 두면 중단할 때 버려지고, 껐다 켜면 그사이 덧붙인 말과 따로 간다.
+			runtime.queued.shift();
+			record.sendingHelperId = undefined;
+		}
+		runtime.holding = { since: runtime.holding?.since ?? Date.now(), left, items: [...runtime.holding?.items ?? [], item] };
+		if (record.openTurn) { record.openTurn = { ...record.openTurn, held: true }; }
+		this.changed(true, true);
+	}
+
+	/** 에이전트가 아직 듣지 못한 글과 첨부를 적어 둔다. 듣지 못한 채 멈추거나 꺼지면 다음 말과 함께 간다 (takeUnheard). */
+	private keepUnheard(record: IStoredSession, text: string, files: readonly ISessionAttachment[]): void {
+		record.unheard = [record.unheard, text.trim() ? text : '(글 없이 첨부만 보냄)'].filter(Boolean).join('\n\n');
+		if (files.length) { record.unheardFiles = [...record.unheardFiles ?? [], ...files]; }
+	}
+
+	/** 앞서 넘긴 글을 에이전트가 듣기 전에 멈췄으면 그 글과 첨부를 앞에 붙인다. 이 말만 넘기면 무엇을 하던 중인지 모른다. */
+	private takeUnheard(record: IStoredSession, text: string, attachments: readonly ISessionAttachment[]): [string, readonly ISessionAttachment[]] {
+		const { unheard: before, unheardFiles: files = [] } = record;
+		if (!before || isConversationCommand(text)) { return [text, attachments]; }
+		record.unheard = undefined;
+		record.unheardFiles = undefined;
+		return [text.includes(before) ? text : `[앞서 받았지만 아직 전하지 못한 말]\n${before}\n\n[이어서 받은 말]\n${text}`, [...files, ...attachments]];
+	}
+
+	/** 붙들어 둔 글을 넘겨 차례를 시작한다. 기다린 시간은 일한 시간으로 세지 않는다. */
+	startHeld(runtime: IRuntime): void {
+		const { holding, record } = runtime;
+		if (!holding) { return; }
+		runtime.holding = undefined;
+		runtime.turnStartedAt = Date.now();
+		if (record.openTurn) { record.openTurn = { ...record.openTurn, startedAt: runtime.turnStartedAt, held: undefined }; }
+		try {
+			// 기다리는 사이 바꾼 권한·일감으로 시작한다. Claude 는 돌고 있는 프로세스에 바로 바꿔 두었다.
+			if (runtime.restartWhenIdle && record.kind === SessionKind.Codex) { this.replaceProcess(runtime); }
+			const process = this.ensureProcess(runtime, holding.items[0].noticeKey);
+			const known = !!record.providerSessionId;
+			this.touch(runtime, '요청 전달');
+			for (const item of holding.items) { process.send(item.text, item.attachments, item.noticeKey); }
+			// 앞서 멈춰 아직 못 넘긴 글이 이 차례에 들어 있지 않으면 다음 말과 함께 가게 남긴다. 새 대화면 대화가 생길 때 지운다 (init).
+			if (known) { ({ unheard: record.unheard, unheardFiles: record.unheardFiles } = holding.left); }
+		} catch (error) {
+			void this.onTurnEnd(runtime, false, 0, (error as Error).message).catch(failure => this.options.log(String(failure)));
+		}
 		this.changed(true, true);
 	}
 
@@ -1507,6 +1580,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		const left = record.conversationKey;
 		this.holdConversation(runtime);
 		record.unheard = undefined; // 떠나는 대화에 넘기던 글이다.
+		record.unheardFiles = undefined;
 		if (conversation.id === record.providerSessionId) {
 			return; // 아직 나눈 대화가 없거나 같은 대화다.
 		}
@@ -1886,6 +1960,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			record.hidden = options.hidden;
 			if (record.hidden) {
 				runtime.process?.stop();
+				// 순서를 기다리던 차례는 끌 것이 없어 스스로 끝나지 않는다. 숨은 채 나중에 시작하지 않게 여기서 닫는다.
+				if (runtime.holding) { await this.onTurnEnd(runtime, false, 0, '숨긴 세션이라 시작하지 않았습니다.', false); }
 			}
 		}
 		if (options.keepAwake !== undefined && options.keepAwake !== record.keepAwake) {
@@ -2209,6 +2285,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				if (record.providerSessionId !== event.providerSessionId) {
 					record.providerSessionId = event.providerSessionId;
 					record.unheard = undefined;
+					record.unheardFiles = undefined;
 					// 대화를 이어 갈 열쇠다. 곧 전기가 나가도 남도록 바로 적는다.
 					this.changed(true, true);
 				}
@@ -2220,6 +2297,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				}
 				return;
 			case 'turn-start':
+				this.startHeld(runtime); // 에이전트가 스스로 차례를 열었다. 붙들어 둔 글도 이 차례에서 읽는다.
 				if (record.sendingHelperId && runtime.queued[0]?.helperId === record.sendingHelperId) {
 					runtime.queued.shift();
 					record.sendingHelperId = undefined;
@@ -2496,6 +2574,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		const record = runtime.record;
 		record.lastActivityAt = Date.now();
 		const turnAt = runtime.turnStartedAt ?? record.lastActivityAt;
+		runtime.holding = undefined; // 시작하지 못하고 멈췄다. 글은 unheard 에 남아 다음 말과 함께 간다.
 		runtime.turnInput = undefined; // 다음 차례가 이 차례의 지시로 다시 시작되지 않게 한다.
 		runtime.askedMidTurn = runtime.askedMidTurn?.this ? { next: true } : undefined;
 		const interrupted = runtime.interrupted;
@@ -2851,7 +2930,8 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				return true;
 			}
 			// 검토 중에는 일반 지시 대기열을 열지 않고 해당 세션의 열린 질문에만 답한다.
-			this.ensureProcess(runtime).send(this.turnText(runtime, text), []);
+			const process = this.ensureProcess(runtime);
+			this.handOver(runtime, process, ...this.takeUnheard(record, text, []), { starts: true });
 		} catch (error) {
 			const last = ids[ids.length - 1];
 			record.answered = ids.slice(0, -1);
@@ -2928,7 +3008,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				runtime.record.sendingHelperId = first.helperId;
 				this.setState(runtime, 'busy');
 				this.touch(runtime, '도우미 결과 전달');
-				process.send(this.turnText(runtime, first.text), first.attachments, first.noticeKey);
+				this.handOver(runtime, process, first.text, first.attachments, { starts: true, noticeKey: first.noticeKey });
 			} catch (error) {
 				runtime.record.sendingHelperId = undefined;
 				if (runtime.record.openTurn) { this.setState(runtime, 'idle'); }
@@ -3113,14 +3193,10 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		// 앞서 넘기지 못한 지시가 남아 있으면 이 차례의 것이 아니다.
 		if (runtime.state !== 'busy' && runtime.turnInput?.text !== text) { runtime.turnInput = undefined; }
 		const process = this.ensureProcess(runtime, noticeKey);
-		if (!runtime.record.providerSessionId) {
-			const before = runtime.record.unheard;
-			if (before && runtime.state !== 'busy' && !text.includes(before) && !isConversationCommand(text)) {
-				// 앞서 넘긴 글을 에이전트가 듣기 전에 멈췄다. 이 말만 넘기면 무엇을 하던 중인지 모른다.
-				text = `[앞서 받았지만 아직 전하지 못한 말]\n${before}\n\n[이어서 받은 말]\n${text}`;
-			}
-			runtime.record.unheard = before && runtime.state === 'busy' ? `${before}\n\n${text}` : text;
-		}
+		const starts = runtime.state !== 'busy';
+		if (starts) { [text, attachments] = this.takeUnheard(runtime.record, text, attachments); }
+		const kept = !runtime.record.providerSessionId;
+		if (kept) { this.keepUnheard(runtime.record, text, attachments); } // 대화가 있으면 붙들릴 때만 handOver 가 적는다.
 		if (runtime.state === 'busy' && runtime.turnInput) {
 			// 하는 중에 받은 말(사용자의 덧붙임, 다른 세션의 답 등)이다. 새 대화로 다시 시작하면 함께 넘긴다.
 			runtime.turnInput.text += `\n\n${text}`;
@@ -3128,7 +3204,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		}
 		this.setState(runtime, 'busy');
 		this.touch(runtime, '요청 전달');
-		process.send(this.turnText(runtime, text), attachments, noticeKey);
+		this.handOver(runtime, process, text, attachments, { starts, noticeKey, kept });
 	}
 
 	async sendMessage(sessionId: string, text: string, attachments: readonly ISessionAttachment[], command = false): Promise<void> {
@@ -3358,13 +3434,34 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		if (waitingEntryId !== undefined && (!thenRead || runtime.endingTurn || !runtime.waiting.has(waitingEntryId) || runtime.interrupted)) {
 			return;
 		}
+		if (runtime.holding && thenRead) {
+			this.startHeld(runtime); // 아직 시작하지 않았다. 멈출 것 없이 바로 읽게 한다.
+			return;
+		}
 		runtime.interrupted = true;
 		if (!thenRead) { runtime.record.pausedByUser = true; }
+		if (runtime.holding) {
+			// 기다리는 사이 줄 선 도우미 결과도 다음 말과 함께 가게 남긴다. 도우미는 이미 지워져 다시 받을 길이 없다.
+			for (const item of runtime.queued.filter(queued => queued.helperId && !this.leftOpen(runtime, queued.homeKey))) {
+				runtime.queued.splice(runtime.queued.indexOf(item), 1);
+				this.keepUnheard(runtime.record, item.text, item.attachments);
+			}
+		}
 		if (!thenRead && runtime.queued.length) {
 			// Claude 는 멈춘 뒤에도 작업 중에 받은 메시지를 이어서 읽는다. 다른 일이라 따로 줄 세운 지시도 똑같이 남긴다. 떠난 일감의 답과 질문 때문에 줄 선 글은 멈춘 일과 상관없다.
 			const kept = runtime.queued.filter(item => item.from || item.afterAnswers || this.leftOpen(runtime, item.homeKey) || (item.turn && runtime.record.kind !== SessionKind.Codex));
 			runtime.queued.splice(0, runtime.queued.length, ...kept);
 			this.changed(true, true);
+		}
+		if (runtime.holding) {
+			const { record } = runtime;
+			runtime.turnStartedAt = Date.now(); // 기다린 시간은 일한 시간이 아니다.
+			this.touch(runtime, '중단 요청'); // 멈춘 세션이 목록에 '기다리는 중' 으로 남지 않게 한다.
+			// 다음 말과 함께 갈 때, 사용자가 그만두게 한 일을 시킨 일로 읽지 않게 적는다.
+			if (record.unheard && !record.unheard.startsWith(STOPPED_NOTE)) { record.unheard = `${STOPPED_NOTE}\n${record.unheard}`; }
+			// 순서를 기다리느라 에이전트에는 아직 넘기지 않았다. 여기서 차례를 닫는다.
+			await this.onTurnEnd(runtime, false, 0, '사용자가 중단했습니다.');
+			return;
 		}
 		// 에이전트는 차례를 이미 끝냈는데 세션만 '작업 중' 에 남았다 (차례 끝을 놓친 경우). 멈추면 여기서 닫는다.
 		const stale = runtime.process.inTurn === false && !runtime.endingTurn;
@@ -3437,10 +3534,10 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			}
 			const message = '[' + reviewIssueKey + '] 검토 피드백: ' + text.trim();
 			const agent = this.ensureProcess(to);
-			agent.send(this.turnText(to, answers ? `${answers}\n\n${message}` : message), prepared);
-			to.record.answered = undefined;
 			this.setState(to, 'busy');
 			this.touch(to, '검토 피드백 전달');
+			this.handOver(to, agent, ...this.takeUnheard(to.record, answers ? `${answers}\n\n${message}` : message, prepared), { starts: true });
+			to.record.answered = undefined;
 			to.record.limitStop = undefined;
 			to.record.pausedByUser = undefined;
 			to.record.askedAt = Date.now();

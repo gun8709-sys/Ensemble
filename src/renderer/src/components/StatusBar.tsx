@@ -20,7 +20,7 @@ export function StatusBar() {
 	const maxLive = snapshot?.maxLiveProcesses ?? 256;
 	const toCenter = () => navigate({ name: 'center' });
 	return (
-		<div className="drag flex h-[var(--status-bar-height)] shrink-0 items-center gap-1 border-b border-line pl-3 pr-[150px]">
+		<div className="@container/status drag flex h-[var(--status-bar-height)] shrink-0 items-center gap-1 whitespace-nowrap border-b border-line pl-3 pr-[150px]">
 			<Stat
 				icon={Activity}
 				value={busy}

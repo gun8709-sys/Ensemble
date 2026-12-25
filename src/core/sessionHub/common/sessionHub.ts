@@ -2,6 +2,7 @@ import { IModuleState } from './modules.js';
 import { Listen } from './signal.js';
 import { ICliUpdatePolicy } from './cliUpdate.js';
 import { IReportFile } from './reportFiles.js';
+import { IResourceState } from './resourceUsage.js';
 import { DispatchRoute, IDispatchPlan, IFolderSettings, IUsageRouting } from './sessionDispatch.js';
 import { ISessionWork, IWorkStep } from './sessionWork.js';
 
@@ -122,6 +123,8 @@ export interface ISessionHubSession {
 	readonly origin?: 'dispatch' | 'helper';
 	/** 끝나지 않은 일감을 든 채 멈춘 세션 (지난 차례가 사용 한도·오류로 끝나지 못함). "멈춘 일 깨우기" 가 깨운다. */
 	readonly stalled?: boolean;
+	/** PC 리소스가 나기를 기다리는 중이다. 상태는 busy 지만 아직 시작하지 않았다. */
+	readonly throttled?: boolean;
 	/** 이번 차례는 사용자가 이 대화에 직접 시킨 말로 시작했다. 도우미·리뷰어도 이 차례의 답은 사용자에게 알린다. */
 	readonly askedByUser?: boolean;
 	/** 사용 한도에 걸려 멈췄다. 이때(ms) 한도가 풀리면 하던 일을 알아서 이어서 한다. */
@@ -208,6 +211,8 @@ export interface ISessionHubSnapshot {
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
 	readonly contextOptimization: IContextOptimization;
 	readonly economy: IEconomySettings;
+	/** PC 리소스가 한도에 가까우면 새 일을 순서대로 시작한다 (쓰로틀링 적용). */
+	readonly throttle: boolean;
 	readonly sessionDefaults: ISessionDefaults;
 	readonly usageRouting: IUsageRouting;
 	/** 앙상블이 만드는 에이전트의 기본 폴더와 주제별 작업 폴더. */
@@ -717,6 +722,9 @@ export interface ISessionHubService {
 	 * 그 기능으로 하는 중인 일이 있으면 끄지 않고 까닭을 알린다.
 	 */
 	setModule(id: string, on: boolean, together?: boolean): Promise<void>;
+	/** 지금 PC 리소스 사용량. 부르는 동안만 재고, 부르지 않으면 멈춘다 (쓰로틀링을 켜면 늘 잰다). */
+	getResources(): Promise<IResourceState>;
+	setThrottle(enabled: boolean): Promise<IResourceState>;
 
 	startBus(): Promise<ISessionHubBusStatus>;
 	stopBus(): Promise<ISessionHubBusStatus>;

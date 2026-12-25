@@ -17,6 +17,7 @@ import modelViewer from './model-viewer/view';
 import mediaFeedback from './media-feedback/view';
 import desktopNotice from './desktop-notice/view';
 import mobile from './mobile/view';
+import resources from './resources/view';
 import update from './update/view';
 
 export const MODULE_VIEWS: Readonly<Record<string, IModuleView>> = {
@@ -36,5 +37,6 @@ export const MODULE_VIEWS: Readonly<Record<string, IModuleView>> = {
 	'media-feedback': mediaFeedback,
 	'desktop-notice': desktopNotice,
 	mobile,
+	resources,
 	update,
 };

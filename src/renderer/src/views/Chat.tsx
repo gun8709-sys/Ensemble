@@ -476,7 +476,7 @@ function ChatHeader({ session, finding, onFind }: { session: ISessionHubSession;
 			<button type="button" title={session.name} onDoubleClick={() => void renameSession(session)} className="min-w-24 max-w-[45%] truncate text-left text-[14px] font-semibold">{session.name}</button>
 			{isHelperSession(session) && <Chip tone="accent">도우미</Chip>}
 			<ReviewerMark session={session} size={15} />
-			<span className="shrink-0 text-[11.5px] text-faint">{busy && session.turnStartedAt ? `${STATE_LABEL.busy} · ${formatDuration(now - session.turnStartedAt)}` : STATE_LABEL[session.state]}</span>
+			<span className="shrink-0 text-[11.5px] text-faint">{session.throttled ? '리소스 대기' : busy && session.turnStartedAt ? `${STATE_LABEL.busy} · ${formatDuration(now - session.turnStartedAt)}` : STATE_LABEL[session.state]}</span>
 			<KeepAwakeToggle session={session} size="sm" />
 			{session.issueKey && <Chip>{session.issueKey}</Chip>}
 			<div className="flex-1" />
@@ -663,7 +663,7 @@ function ChatPanel({ session }: { session: ISessionHubSession }) {
 						</div>
 					)}
 					{session.state === 'busy' && !detached && history && !history.some(entry => (entry.type === 'assistant' || entry.type === 'thinking') && entry.streaming) && (
-						<div className="flex items-center gap-2 px-2 text-[12px] text-faint"><Loader2 size={13} className="animate-spin text-accent" />{session.work?.note ?? session.lastActivity ?? '일하는 중'}</div>
+						<div className="flex items-center gap-2 px-2 text-[12px] text-faint"><Loader2 size={13} className="animate-spin text-accent" />{session.throttled ? 'PC 리소스가 나기를 기다리는 중' : session.work?.note ?? session.lastActivity ?? '일하는 중'}</div>
 					)}
 				</div>
 			</div>

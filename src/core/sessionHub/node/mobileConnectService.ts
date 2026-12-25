@@ -14,6 +14,7 @@ import { Listen, runEach, Signal, Teardown } from '../common/signal.js';
 import { isAutoReadablePath } from '../common/markdownPaths.js';
 import { attachedFileKind, findFileMentions, looksSecret, MAX_REPORT_FILES, reportFileKind, withoutImageMarkdown } from '../common/reportFiles.js';
 import { IDispatchPlan, IKindUsage, IUsageRouting, remainingPercent, usagePreference } from '../common/sessionDispatch.js';
+import { busiestResource, IResourceState, RESOURCE_KEYS, RESOURCE_LABELS, RESOURCE_LIMIT, resourceDetail } from '../common/resourceUsage.js';
 import {
 	IBroadcastResult, IChoice, IConversationScope, IConversationSearch, ICreateSessionOptions, IDispatchResult, IContextOptimization, IEconomySettings, IDispatchSettings, IReportRequestResult, IResumeStalledResult, IPendingQuestion, IProviderOptions, IProviderStatus, IQuestionEntry, IQuestionImage, IQuestionPick, ISessionAttachment, ISessionEntryEvent,
 	ISessionHubSession, ISessionHubSnapshot, ISessionReport, ISessionReportDetail, ITask, ITaskEvent, IUpdateSessionOptions, IUpdateSessionResult, SessionEntry, SessionKind,
@@ -79,6 +80,9 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
 	setContextOptimization?(value: Partial<IContextOptimization>): Promise<void>;
 	setEconomy?(value: IEconomySettings): Promise<void>;
+	/** PC 리소스 사용량과 쓰로틀링 (맨 위 띠의 리소스 칸). */
+	getResources?(): Promise<IResourceState>;
+	setThrottle?(enabled: boolean): Promise<IResourceState>;
 	applyBulkSettings?(kind: SessionKind, settings: IDispatchSettings): Promise<number>;
 	setUsageRouting?(value: Partial<IUsageRouting>): Promise<IUsageRouting>;
 }
@@ -1325,7 +1329,7 @@ export class MobileConnectCore implements IMobileConnectService {
 			work: describeWork(session.work),
 			keepAwake: session.keepAwake, baseName: session.baseName, origin: session.origin,
 			helperOf: session.helperOf, helperOfName: session.helperOf ? names?.get(session.helperOf) : undefined, helperTask: session.helperTask,
-			stalled: session.stalled, limitResumeAt: session.limitResumeAt,
+			stalled: session.stalled, throttled: session.throttled, limitResumeAt: session.limitResumeAt,
 			// 리뷰어로 지정한 세션: 카드의 리뷰어 표시와 늘 깨어 있기 토글(바꿀 수 없음)에 쓴다.
 			reviewer: session.reviewer ? { role: session.reviewer.role, scope: session.reviewer.scope } : undefined,
 		};
@@ -1390,6 +1394,8 @@ export class MobileConnectCore implements IMobileConnectService {
 			live: snapshot.liveProcesses,
 			maxLive: snapshot.maxLiveProcesses,
 			bus: { running: snapshot.bus.running, error: !!snapshot.bus.error },
+			// 이 PC 가 리소스 사용량을 알려 줄 수 있는지. 값은 보이는 동안만 /api/resources 로 묻는다.
+			resources: !!hub.getResources && !!snapshot.modules?.some(item => item.id === 'resources' && item.on),
 			// 관리 화면의 일감 카드 (PC 관리창과 같은 규칙). 폴더는 이름만 싣는다.
 			// reported: 그 일감의 마지막 소식이 세션의 보고다 (지난 실패를 다시 보이지 않게 가른다).
 			board: taskBoard(tasks, sessions).map(card => ({ ...card, folder: card.folder ? basename(card.folder) : undefined, reported: reported.has(card.issueKey) || undefined })),
@@ -1816,6 +1822,24 @@ export class MobileConnectCore implements IMobileConnectService {
 				} catch (error) {
 					throw new RequestError(400, (error as Error).message);
 				}
+			case '/api/resources':
+			case '/api/resources/throttle': {
+				if (!hub.getResources || !hub.setThrottle) { throw new RequestError(404, '이 PC는 리소스 사용량을 알리지 못합니다.'); }
+				const setting = target === '/api/resources/throttle';
+				if (setting && typeof data['enabled'] !== 'boolean') { throw new RequestError(400, '켤지 끌지 고르세요.'); }
+				try {
+					const state = setting ? await hub.setThrottle(data['enabled'] as boolean) : await hub.getResources();
+					const { usage } = state;
+					// 보일 글은 PC 와 같은 코드로 만든다. 휴대폰은 그대로 적기만 한다.
+					return {
+						throttle: state.throttle, waiting: state.waiting, limit: RESOURCE_LIMIT,
+						busiest: usage && busiestResource(usage),
+						parts: usage && RESOURCE_KEYS.map(key => ({ key, label: RESOURCE_LABELS[key], percent: usage[key]?.percent, detail: resourceDetail(usage, key) })),
+					};
+				} catch (error) {
+					throw new RequestError(400, (error as Error).message);
+				}
+			}
 			case '/api/economy':
 				return (await hub.getSnapshot()).economy;
 			case '/api/economy/set':
