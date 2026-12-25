@@ -2,7 +2,7 @@
 // 한 벌의 모양 정의로 PC·휴대폰 아이콘 파일을 모두 만든다.
 //
 //   node scripts/app-icon.mjs          SVG·안드로이드 벡터를 만든다
-//   node scripts/app-icon.mjs --png    PC 아이콘 PNG·ICO 도 만든다 (Edge 로 그린다)
+//   node scripts/app-icon.mjs --png    PC 아이콘 PNG·ICO 도 만든다 (Chrome 으로 그린다)
 //
 // 만드는 것
 //   resources/icons/ensemble.svg                                  원본 (둥근 사각 바탕 포함)
@@ -320,17 +320,19 @@ function fullVector() {
 	return vector(96, 512, `    <path android:pathData="${frame}" android:fillColor="${BG}" />\n    <clip-path android:pathData="${frame}" />\n${[...BACKGROUND, ...FOREGROUND].map(item => xmlItem(item, '    ')).join('')}`);
 }
 
-// ---- PNG (Edge 로 그린다) ----
+// ---- PNG (Chrome 으로 그린다) ----
+// 숨긴 Edge 는 띄울 때마다 Windows 탐색기에 탭 껍데기를 남겨 Alt+Tab 에 쌓이므로 쓰지 않는다.
 
 /** sizes: [[크기, svg]] */
 async function renderPngs(sizes, outDir) {
-	const edge = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(fs.existsSync);
-	if (!edge) {
-		throw new Error('PNG 를 그릴 Edge 를 찾지 못했습니다.');
+	const chrome = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+		.filter(Boolean).map(dir => path.join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe')).find(file => fs.existsSync(file));
+	if (!chrome) {
+		throw new Error('PNG 를 그릴 Chrome 을 찾지 못했습니다.');
 	}
-	const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ensemble-icon-edge-'));
+	const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ensemble-icon-chrome-'));
 	const port = 9500 + Math.floor(Math.random() * 300);
-	const child = spawn(edge, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+	const child = spawn(chrome, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', 'about:blank'], { stdio: 'ignore' });
 	const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 	try {
 		let socketUrl;
@@ -370,7 +372,7 @@ async function renderPngs(sizes, outDir) {
 		try {
 			fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		} catch {
-			// Edge 가 아직 놓지 않았다. 임시 폴더라 남아도 된다.
+			// Chrome 이 아직 놓지 않았다. 임시 폴더라 남아도 된다.
 		}
 	}
 }
