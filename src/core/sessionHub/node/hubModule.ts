@@ -116,6 +116,6 @@ export interface IHubServices {
 
 /** 본체가 아니라 모듈이 맡는 메서드. */
 export type ModuleHubMethod =
-	| 'searchConversations' | 'readModelFile' | 'startBus' | 'stopBus' | 'finishTask' | 'hurryTask' | 'hurry' | 'requestReport' | 'startCleanup' | 'resumeStalled'
+	| 'searchConversations' | 'readModelFile' | 'readModelTexture' | 'startBus' | 'stopBus' | 'finishTask' | 'hurryTask' | 'hurry' | 'requestReport' | 'startCleanup' | 'resumeStalled'
 	| 'broadcast' | 'planDispatch' | 'dispatch' | 'setIdleCleanup' | 'helperHistoryCleanup' | 'setCliUpdatePolicy' | 'updateCliNow'
 	| 'setContextOptimization' | 'setEconomy' | 'applyBulkSettings' | 'setUsageRouting' | 'setFolderSettings' | 'askNow' | 'getResources' | 'setThrottle';

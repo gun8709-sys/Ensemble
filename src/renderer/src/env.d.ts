@@ -12,6 +12,7 @@ interface Window {
 		filename: string,
 		onError?: (message: string) => void,
 		onReady?: (capture: ModelCapture) => void,
+		readTexture?: (name: string) => Promise<ArrayBuffer | undefined>,
 	) => EnsembleModelViewerCleanup | void | Promise<EnsembleModelViewerCleanup | void>;
 }
 

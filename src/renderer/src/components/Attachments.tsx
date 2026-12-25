@@ -3,16 +3,18 @@
 // 붙인 그림·영상은 썸네일로 보이고, 누르면 별도 창에서 크게 보며 펜으로 그려 첨부에 바로 적용한다 (AttachmentEditor).
 // 경로를 아는 파일은 경로만, 경로가 없는 그림(붙여넣은 캡처 등)은 base64 로 보낸다. 엔진이 받아 세션에 같은 길로 넘긴다.
 
-import { Film, Paperclip, Play, X } from 'lucide-react';
+import { Box, Film, Paperclip, Play, X } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { trustedMimeType } from '@core/attachmentTypes';
 import type { ISessionAttachment } from '@core/sessionHub';
 import { clearSentAttachments, updateAttachments, useAttachmentList } from '../lib/attachments';
 import { native } from '../lib/engine';
 import { basename, cx } from '../lib/format';
+import { isModelPath } from '../lib/localFiles';
 import { toast } from '../lib/store';
 import { attachmentMedia, openAttachment } from './AttachmentEditor';
 import { Tip } from './Floating';
+import { openModelViewer } from './ModelViewer';
 import { IconButton } from './ui';
 
 /** PC 경로의 파일 첨부. 에이전트가 그림으로 받는 PNG·JPEG·GIF·WebP 만 그림으로 적고 나머지는 일반 파일이다. */
@@ -102,7 +104,9 @@ export function useAttachments(place: string) {
 		remove: (attachment: ISessionAttachment) => updateAttachments(place, current => current.filter(item => item !== attachment)),
 		/** 보낸 첨부를 비운다. */
 		clear: (sent: readonly ISessionAttachment[]) => clearSentAttachments(place, sent),
-		open: (attachment: ISessionAttachment) => openAttachment(place, attachment),
+		open: (attachment: ISessionAttachment) => attachment.path && isModelPath(attachment.path)
+			? openModelViewer(attachment.path, /^chat:(.+)$/.exec(place)?.[1])
+			: openAttachment(place, attachment),
 		pick,
 		onPaste,
 		dropProps,
@@ -126,6 +130,17 @@ function Thumbnail({ attachment, onOpen, onFail }: { attachment: ISessionAttachm
 	);
 }
 
+/** 3D 모델 첨부. 누르면 3D 보기 창을 연다. */
+function ModelChip({ attachment, onOpen }: { attachment: ISessionAttachment; onOpen: () => void }) {
+	return (
+		<Tip label={`${attachment.name} · 눌러서 3D 로 보기`}>
+			<button type="button" onClick={onOpen} className="inline-flex h-8 items-center gap-1 rounded-lg bg-sunken pl-2 pr-4 text-[11.5px] text-accent hover:brightness-105">
+				<Box size={13} className="shrink-0" /><span className="max-w-40 truncate">{attachment.name}</span>
+			</button>
+		</Tip>
+	);
+}
+
 /** 붙인 첨부 목록. 그림·영상은 썸네일, 파일은 이름으로 보이고 X 로 뺀다. */
 export function AttachmentStrip({ attachments, onRemove, onOpen, className = 'px-3 pt-2.5' }: { attachments: readonly ISessionAttachment[]; onRemove: (attachment: ISessionAttachment) => void; onOpen: (attachment: ISessionAttachment) => void; className?: string }) {
 	const [failed, setFailed] = useState<readonly ISessionAttachment[]>([]);
@@ -140,6 +155,7 @@ export function AttachmentStrip({ attachments, onRemove, onOpen, className = 'px
 					<span key={index} className="relative inline-flex">
 						{media && !failed.includes(attachment)
 							? <Thumbnail attachment={attachment} onOpen={() => onOpen(attachment)} onFail={() => setFailed(current => [...current, attachment])} />
+							: attachment.path && isModelPath(attachment.path) ? <ModelChip attachment={attachment} onOpen={() => onOpen(attachment)} />
 							: <span title={attachment.path ?? attachment.name} className="inline-flex h-8 items-center gap-1 rounded-lg bg-sunken pl-2 pr-4 text-[11.5px] text-muted">
 								{media?.kind === 'video' ? <Film size={12} className="shrink-0" /> : <Paperclip size={12} className="shrink-0" />}<span className="max-w-40 truncate">{attachment.name}</span>
 							</span>}

@@ -697,6 +697,8 @@ export interface ISessionHubService {
 	/** 대화 내용에서 찾는다. 띄어쓰기로 나눈 낱말이 모두 든 글을 고른다 (대소문자 무시). */
 	searchConversations(query: string, scope: IConversationScope): Promise<IConversationSearch>;
 	readModelFile(path: string): Promise<ArrayBuffer>;
+	/** FBX 가 가리키는 바깥 텍스처를 모델 옆에서 찾아 읽는다. 없으면 undefined. */
+	readModelTexture(model: string, reference: string): Promise<ArrayBuffer | undefined>;
 	getProviderOptions(kind: SessionKind): Promise<IProviderOptions>;
 	getRecentFolders(): Promise<string[]>;
 

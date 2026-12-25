@@ -172,9 +172,10 @@ function Board({ activeKey }: { activeKey: string | undefined }) {
 							}}
 							onDragLeave={() => setDropTarget(current => current === column.status ? undefined : current)}
 							onDrop={event => {
-								event.preventDefault();
 								setDropTarget(undefined);
 								const key = event.dataTransfer.getData('text/task');
+								if (!key) { return; } // 카드가 아닌 파일은 창이 받는다 (3D 모델 열기).
+								event.preventDefault();
 								const task = tasks.find(item => item.issueKey === key);
 								if (task) {
 									moveTask(task, column.status);

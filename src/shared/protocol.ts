@@ -5,7 +5,7 @@
 
 /** 화면이 부를 수 있는 세션 허브 메서드. */
 export const HUB_METHODS = [
-	'getSnapshot', 'getHistory', 'searchConversations', 'readModelFile', 'getProviderOptions', 'getRecentFolders',
+	'getSnapshot', 'getHistory', 'searchConversations', 'readModelFile', 'readModelTexture', 'getProviderOptions', 'getRecentFolders',
 	'createSession', 'updateSession', 'deleteSession', 'placeSessions',
 	'sendMessage', 'interrupt', 'wake', 'sleep', 'answerQuestion', 'sendBetweenSessions',
 	'setModule', 'startBus', 'stopBus',

@@ -161,7 +161,7 @@ function Rail({ route }: { route: Route }) {
 function Toasts() {
 	const toasts = useStore(state => state.toasts);
 	return (
-		<div className="pointer-events-none fixed bottom-24 left-1/2 z-[70] flex -translate-x-1/2 flex-col items-center gap-2">
+		<div className="pointer-events-none fixed bottom-24 left-1/2 z-[90] flex -translate-x-1/2 flex-col items-center gap-2">
 			<AnimatePresence>
 				{toasts.map(toast => {
 					const Icon = toast.kind === 'error' ? TriangleAlert : toast.kind === 'ok' ? CheckCircle2 : Info;

@@ -2,7 +2,7 @@
 // 관리창은 원본을 바로 읽고, 휴대폰은 보고 ID 와 번호로만 원본을 받는다 (경로를 받지 않는다).
 
 import assert from 'node:assert/strict';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, truncate, writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import net from 'node:net';
 import { join } from 'node:path';
@@ -121,6 +121,37 @@ describe('보고에 원본 파일을 붙인다', () => {
 		for (const bad of ['//server/share/a.glb', path + ':hidden.obj', path + '.txt', 'relative.fbx']) {
 			await assert.rejects(hub.core.readModelFile(bad), /모델 경로/);
 		}
+		// 형식마다 다른 크기 상한. 읽기 전에 크기만 보고 거절한다.
+		for (const [name, mb] of [['큰.glb', 256], ['큰.fbx', 128], ['큰.obj', 128]]) {
+			const large = join(hub.dir, name);
+			await writeFile(large, '');
+			await truncate(large, mb * 1024 * 1024 + 1);
+			await assert.rejects(hub.core.readModelFile(large), new RegExp(`${mb}MB`));
+			await rm(large);
+		}
+	});
+	test('FBX 의 바깥 텍스처는 이름만 떼어 모델 옆에서 찾는다', async () => {
+		const model = join(hub.dir, '모델', '문.fbx');
+		await mkdir(join(hub.dir, '모델', '문.fbm'), { recursive: true });
+		await mkdir(join(hub.dir, 'textures'), { recursive: true });
+		await writeFile(join(hub.dir, '모델', '문.fbm', 'a.png'), 'A');
+		await writeFile(join(hub.dir, 'textures', 'b.tga'), 'B');
+		await writeFile(join(hub.dir, '비밀.txt'), 'C');
+		const read = async (name, from = model) => {
+			const bytes = await hub.core.readModelTexture(from, name);
+			return bytes && Buffer.from(bytes).toString();
+		};
+		assert.equal(await read('a.png'), 'A');
+		assert.equal(await read('D:\\다른 PC\\textures\\b.tga'), 'B');
+		assert.equal(await read('../비밀.txt'), undefined);
+		assert.equal(await read('없음.png'), undefined);
+		assert.equal(await read('//server/share/a.png'), 'A');
+		await assert.rejects(read('a.png', '//server/share/문.fbx'), /모델 경로/);
+		// 압축하지 않은 4096×4096 32비트 TGA 는 64MB 를 머리글만큼 넘는다.
+		const large = join(hub.dir, 'textures', '큰.tga');
+		await writeFile(large, '');
+		await truncate(large, 4096 * 4096 * 4 + 18);
+		assert.equal((await hub.core.readModelTexture(model, '큰.tga')).byteLength, 4096 * 4096 * 4 + 18);
 	});
 	before(async () => hub = await openHub());
 	after(async () => {

@@ -1,4 +1,4 @@
-// 3D 모델(.glb·.fbx·.obj) 보기 창. 원본을 엔진(hub.readModelFile, 상한 64MiB)으로 읽어 modelViewer.js 의 window.ensembleModelViewer 에 넘긴다.
+// 3D 모델(.glb·.fbx·.obj) 보기 창. 원본을 엔진(hub.readModelFile, 상한 GLB 256MB · FBX·OBJ 128MB)으로 읽어 modelViewer.js 의 window.ensembleModelViewer 에 넘긴다.
 // 뷰어 코드(three)는 처음 열 때만 불러온다.
 
 import { FolderOpen, PencilLine, X } from 'lucide-react';
@@ -16,8 +16,11 @@ interface ModelSource {
 	sessionId?: string;
 	reportText?: string;
 	path: string;
+	/** 몇 번째로 열었는지. 보는 중에 같은 파일을 다시 놓으면(다시 내보낸 모델) 새로 읽는다. */
+	turn: number;
 }
 
+let turns = 0;
 let current: ModelSource | undefined;
 const listeners = new Set<() => void>();
 
@@ -42,7 +45,7 @@ export function openModelViewer(path: string, sessionId?: string, reportText?: s
 		toast('3D 모델 보기 기능이 꺼져 있습니다. 설정 › 기능에서 켜세요', 'error');
 		return;
 	}
-	setModel({ path, sessionId, reportText });
+	setModel({ path, sessionId, reportText, turn: ++turns });
 }
 
 function Viewer({ path, sessionId, reportText }: ModelSource) {
@@ -96,7 +99,7 @@ function Viewer({ path, sessionId, reportText }: ModelSource) {
 					}
 				}, take => {
 					if (!closed) setCapture(() => take);
-				});
+				}, texture => hub.readModelTexture(path, texture));
 				const fn = typeof result === 'function' ? result : undefined;
 				if (closed) {
 					dispose(fn);
@@ -149,5 +152,5 @@ function Viewer({ path, sessionId, reportText }: ModelSource) {
 
 export function ModelViewerHost() {
 	const source = useSyncExternalStore(subscribe, () => current);
-	return source ? createPortal(<Viewer key={source.path} {...source} />, document.body) : null;
+	return source ? createPortal(<Viewer key={source.turn} {...source} />, document.body) : null;
 }
