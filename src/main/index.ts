@@ -20,6 +20,7 @@ import type { EngineRequest } from '../shared/protocol';
 import { serveVideo, isVideoPath } from './video';
 import { appIcon, trayIcon } from './appIcon';
 import { AUTOSTART_ARG, launchedAtLogin, readPrefs, setAutoStart, startupSettings, writePrefs } from './startup';
+import { keepTaskbarIcon, setTaskbarIdentity } from './taskbar';
 
 const installVersion = app.getVersion();
 const installedBase = createRequire(__filename)(join(app.getAppPath(), 'package.json')).versionScheme === 2
@@ -131,6 +132,7 @@ function start(): void {
 		app.quit();
 		process.exit(0);
 	}
+	setTaskbarIdentity();
 
 	// 로컬 파일(보고에 붙은 그림 등)을 창에 보이는 주소. ensemble-file:///C:/경로
 	protocol.registerSchemesAsPrivileged([
@@ -156,6 +158,28 @@ function start(): void {
 		} catch {
 			// 출력이 닫혔다 (끄는 중).
 		}
+	}
+
+	/** 작업 표시줄 아이콘을 앙상블 것으로 지킨다. 못 해도 앱은 그대로 돈다. */
+	function keepIcon(): void {
+		try {
+			keepTaskbarIcon(code.root);
+		} catch (error) {
+			log(`작업 표시줄 아이콘을 맞추지 못했습니다: ${error}`);
+		}
+	}
+
+	/** 알림을 띄운다. Electron 이 알림을 준비하며 바로 가기를 일렉트론 아이콘으로 고쳐 쓰지 않게 먼저 맞춰 둔다. */
+	function notify(options: Electron.NotificationConstructorOptions, onClick?: () => void): void {
+		keepIcon();
+		if (!Notification.isSupported()) {
+			return;
+		}
+		const notification = new Notification(options);
+		if (onClick) {
+			notification.on('click', onClick);
+		}
+		notification.show();
 	}
 
 	// 메인에서 놓친 예외는 오류 창을 띄워 멈춰 세우지 않고 로그로 남긴다 (엔진과 같게).
@@ -387,9 +411,7 @@ function start(): void {
 			// 적지 못해도 되돌린다.
 		}
 		const notice = (body: string) => {
-			if (Notification.isSupported()) {
-				new Notification({ title: '앙상블 새 코드의 화면이 뜨지 않았습니다', body, icon: appIcon(code.root) }).show();
-			}
+			notify({ title: '앙상블 새 코드의 화면이 뜨지 않았습니다', body, icon: appIcon(code.root) });
 		};
 		if (previousCode) {
 			const good = previousCode;
@@ -437,6 +459,7 @@ function start(): void {
 		}
 		// 새 코드에 든 아이콘으로 바꾼다 (그림이 그대로면 같은 그림).
 		window.setIcon(appIcon(code.root));
+		keepIcon();
 		tray?.setImage(trayIcon(code.root));
 		const nextPreload = preloadHash(code.root);
 		// 다리가 같아도 창이 다리를 읽어 온 폴더가 사라졌으면 (옛 패치를 지움) 다시 읽을 때 다리가 없어지므로 창을 새로 만든다.
@@ -541,9 +564,7 @@ function start(): void {
 			if (!prefs.trayHintShown) {
 				prefs = { ...prefs, trayHintShown: true };
 				savePrefs();
-				if (Notification.isSupported()) {
-					new Notification({ title: '앙상블은 트레이에서 계속 돌아갑니다', body: '다시 열려면 트레이 아이콘을 누르세요. 끝내려면 트레이 아이콘 메뉴의 종료를 누르세요.', icon: appIcon(code.root) }).show();
-				}
+				notify({ title: '앙상블은 트레이에서 계속 돌아갑니다', body: '다시 열려면 트레이 아이콘을 누르세요. 끝내려면 트레이 아이콘 메뉴의 종료를 누르세요.', icon: appIcon(code.root) });
 			}
 		});
 		// Windows 를 끄거나 로그아웃할 때는 막지 않는다.
@@ -601,6 +622,7 @@ function start(): void {
 		if (!mainWindow || mainWindow.isDestroyed()) {
 			return;
 		}
+		keepIcon();
 		if (mainWindow.isMinimized()) {
 			mainWindow.restore();
 		}
@@ -707,12 +729,7 @@ function start(): void {
 			}
 		});
 		ipcMain.on('native:notify', (_event, title: string, body: string) => {
-			if (!Notification.isSupported()) {
-				return;
-			}
-			const notification = new Notification({ title: String(title), body: String(body), silent: false });
-			notification.on('click', () => showWindow());
-			notification.show();
+			notify({ title: String(title), body: String(body), silent: false }, () => showWindow());
 		});
 		// 로그인 명령은 사용자가 직접 브라우저에서 로그인해야 하므로 보이는 터미널에서 연다.
 		ipcMain.handle('native:openTerminal', async (_event, command: string) => {
@@ -784,6 +801,7 @@ function start(): void {
 			headers.append('Vary', 'Origin');
 			return new Response(response.body, { status: response.status, headers });
 		});
+		keepIcon();
 		registerNative();
 		startEngine();
 		mainWindow = createWindow();
