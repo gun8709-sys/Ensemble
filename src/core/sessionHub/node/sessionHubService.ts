@@ -1155,6 +1155,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 			if (runtime.restartWhenIdle && record.kind === SessionKind.Codex) { this.replaceProcess(runtime); }
 			const process = this.ensureProcess(runtime, holding.items[0].noticeKey);
 			const known = !!record.providerSessionId;
+			if (!known) { this.turnText(runtime, ''); } // 붙들린 사이 기능을 켜거나 껐으면 지시문이 달라졌다. 새로 띄운 것으로 다시 적는다.
 			this.touch(runtime, '요청 전달');
 			for (const item of holding.items) { process.send(item.text, item.attachments, item.noticeKey); }
 			// 앞서 멈춰 아직 못 넘긴 글이 이 차례에 들어 있지 않으면 다음 말과 함께 가게 남긴다. 새 대화면 대화가 생길 때 지운다 (init).
@@ -2117,15 +2118,18 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		const record = runtime.record;
 		if (record.kind !== SessionKind.Codex) { return text; }
 		const current = this.style;
-		runtime.turnContext = current;
+		const tools = record.providerSessionId ? this.modules.toolInstructions(runtime) : runtime.startTools;
+		runtime.turnContext = { ...current, tools };
 		if (!record.providerSessionId) {
 			// 새 대화의 첫 메시지에는 지시문이 통째로 실린다. 그 차례가 끊겨도 규칙은 이미 전했다.
-			record.appliedContext = { dots: true, concise: false, ...record.appliedContext, rulesVersion: RULES_VERSION };
+			record.appliedContext = { dots: true, concise: false, ...record.appliedContext, tools, rulesVersion: RULES_VERSION };
 			return text;
 		}
 		const previous = record.appliedContext ?? { dots: true, concise: false };
 		const sameStyle = previous.dots === current.dots && previous.concise === current.concise && (!current.concise || previous.conciseVersion === 2);
 		const updates = [
+			...(previous.tools === tools ? [] : tools ? [...(previous.tools ? ['이전의 도구 안내를 다음으로 교체합니다.'] : []), tools, '']
+				: [`${previous.tools!.split('\n')[0]} 이 도구는 꺼졌습니다. 앞서 알린 사용법을 더 쓰지 마세요.`, '']),
 			...(sameStyle ? [] : ['이전 진행 표시와 말투 지침을 다음 설정으로 교체합니다.', ...this.conversationInstructions(), '']),
 			// 지시문은 대화의 첫 메시지에만 실리므로, 규칙이 바뀌기 전에 시작한 대화에는 새 규칙을 한 번 알린다.
 			...(previous.rulesVersion === RULES_VERSION ? [] : ['이전의 질문 형식과 보고 규칙을 다음으로 교체합니다.', agentQuestionInstructions(record.issueKey), ...this.reportInstructions(runtime), '']),
@@ -2158,7 +2162,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 				);
 			}
 		}
-		lines.push(...this.modules.instructions(runtime));
+		lines.push(...this.modules.instructions(runtime), ...(runtime.startTools ? ['', runtime.startTools] : []));
 		lines.push(...this.pastWorkRules(runtime));
 		if (runtime.record.helperOf) {
 			const requester = this.runtimes.get(runtime.record.helperOf);
@@ -2238,6 +2242,7 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		if (record.issueKey) {
 			env['ENSEMBLE_ISSUE_KEY'] = record.issueKey;
 		}
+		runtime.startTools = this.modules.toolInstructions(runtime);
 		const process = this.options.agentFactory({
 			kind: record.kind, sessionId: record.id, name: record.name, cwd: record.cwd, model: choice.model, effort: choice.effort,
 			permissionMode: record.permissionMode, autoCompact: record.kind === SessionKind.Codex || !this.use('auto-compact') ? undefined : record.autoCompact,

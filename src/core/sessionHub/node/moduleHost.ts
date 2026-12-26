@@ -157,6 +157,12 @@ export class ModuleHost {
 		return Object.assign({ modules: this.states() }, ...parts);
 	}
 
+	toolInstructions(runtime: IRuntime): string | undefined {
+		const lines: string[] = [];
+		this.each(module => lines.push(...module.toolInstructions(runtime)));
+		return lines.join('\n') || undefined;
+	}
+
 	instructions(runtime: IRuntime): string[] {
 		const lines: string[] = [];
 		this.each(module => lines.push(...module.instructions(runtime)));

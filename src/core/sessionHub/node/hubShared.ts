@@ -138,7 +138,7 @@ export interface IStoredSession {
 export interface IStoredConversation {
 	readonly id: string;
 	/** 그 대화에 넘긴 대화 지침 (Codex). */
-	readonly appliedContext?: IContextOptimization & { conciseVersion?: number; rulesVersion?: number };
+	readonly appliedContext?: IContextOptimization & { conciseVersion?: number; rulesVersion?: number; tools?: string };
 }
 
 /** 사용자 지시로 여는 차례. 맡은 일감과 대화를 이것으로 고른다. */
@@ -271,7 +271,9 @@ export interface IRuntime {
 	readonly pendingFolders: Map<string, FolderVote>;
 	readonly turnFiles: Set<string>;
 	restartWhenIdle: boolean;
-	turnContext?: IContextOptimization;
+	turnContext?: IContextOptimization & { tools?: string };
+	/** 지금 프로세스를 띄울 때 지시문에 넣은 도구 안내. 새 Codex 대화는 이것을 받는다. */
+	startTools?: string;
 	/** 차례 끝을 처리하는 중인 수 (onTurnEnd, 안에서 다음 차례가 끝나 겹칠 수 있다). 이때는 state 가 아직 busy 라도 차례 끝을 놓친 것이 아니다. */
 	endingTurn?: number;
 	/** 멈춘 일을 이어서 하라는 글을 넘기는 중이다 (아직 busy 가 아니다). 다시 멈춘 것으로 보지 않는다. */

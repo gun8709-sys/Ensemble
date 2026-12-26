@@ -19,6 +19,7 @@ import { ResumeModule } from './resume/engine.js';
 import { AutoCompactModule } from './auto-compact/engine.js';
 import { IdleCleanupModule } from './idle-cleanup/engine.js';
 import { DataCleanupModule } from './data-cleanup/engine.js';
+import { AudioListenModule } from './audio-listen/engine.js';
 import { WorkFoldersModule } from './work-folders/engine.js';
 import { UsageRoutingModule } from './usage-routing/engine.js';
 import { EconomyModule } from './economy/engine.js';
@@ -48,6 +49,7 @@ const HUB_MODULES: Readonly<Record<string, Create>> = {
 	resume: hub => new ResumeModule(hub),
 	'auto-compact': hub => new AutoCompactModule(hub),
 	'idle-cleanup': hub => new IdleCleanupModule(hub),
+	'audio-listen': hub => new AudioListenModule(hub),
 	'work-folders': hub => new WorkFoldersModule(hub),
 	'data-cleanup': hub => new DataCleanupModule(hub),
 	'usage-routing': hub => new UsageRoutingModule(hub),

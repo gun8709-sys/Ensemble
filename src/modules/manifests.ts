@@ -17,6 +17,7 @@ import resume from './resume/manifest.js';
 import autoCompact from './auto-compact/manifest.js';
 import idleCleanup from './idle-cleanup/manifest.js';
 import dataCleanup from './data-cleanup/manifest.js';
+import audioListen from './audio-listen/manifest.js';
 import workFolders from './work-folders/manifest.js';
 import usageRouting from './usage-routing/manifest.js';
 import economy from './economy/manifest.js';
@@ -46,6 +47,7 @@ export const MODULE_MANIFESTS: readonly IModuleManifest[] = [
 	autoCompact,
 	idleCleanup,
 	workFolders,
+	audioListen,
 	dataCleanup,
 	usageRouting,
 	economy,

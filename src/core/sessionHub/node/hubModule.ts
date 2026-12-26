@@ -38,6 +38,8 @@ export class HubModule {
 	snapshot(): Partial<ISessionHubSnapshot> { return {}; }
 	/** 에이전트 지시문에 더할 줄. */
 	instructions(_runtime: IRuntime): string[] { return []; }
+	/** 지시문에 더하고, 이미 시작한 Codex 대화에도 한 번 알릴 도구 안내. 첫 줄은 도구 이름이다 (안내가 없어지면 그 이름으로 쓰지 말라고 알린다). */
+	toolInstructions(_runtime: IRuntime): string[] { return []; }
 	/** 에이전트가 작업 폴더 밖에서 쓸 수 있는 폴더. */
 	agentFolders(): string[] { return []; }
 	/** 1분마다. */
