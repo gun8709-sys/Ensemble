@@ -6435,6 +6435,27 @@ body:has(.command) .toast {
 	font-variant-numeric: tabular-nums;
 }
 
+.gif-controls .viewer-tool {
+	flex: none;
+	width: 40px;
+	height: 44px;
+	font-size: 26px;
+	color: inherit;
+	background: transparent;
+	border: 0;
+}
+
+/* 막힌 단추에 바탕을 까는 공통 규칙(:root[data-mode]…:disabled)보다 앞선다. */
+:root[data-mode][data-palette] .viewer .gif-controls .viewer-tool:disabled {
+	opacity: 0.35;
+	color: inherit;
+	background: transparent;
+}
+
+.gif-controls .viewer-time {
+	white-space: nowrap;
+}
+
 .viewer-controls[hidden] {
 	display: none;
 }

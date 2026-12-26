@@ -810,6 +810,23 @@ describe('그림 질문과 휴대폰의 알아서 맡기기', () => {
 		await untilSettled(hub.core, session.id);
 	});
 
+	test('움직이는 선택지 그림은 이름에 확장자가 없어도 주소로 알아본다', async () => {
+		await writeFile(join(cwd, 'shots', '움직임.gif'), PNG);
+		const session = await hub.core.createSession({ kind: 'claude', name: '움직임 세션', cwd });
+		await hub.core.sendMessage(session.id, '움직임 두 개 만들고 골라 달라고 해', []);
+		await hub.agentFor(session.id).reply('질문: 어느 움직임?\n1. 느리게 ![느리게](shots/움직임.gif)\n2. 멈춤 ![멈춤](shots/시안-1.png)');
+		await untilSettled(hub.core, session.id);
+		const history = (await api('/api/history', { sessionId: session.id })).json;
+		const urls = history.entries.find(item => item.type === 'question').options.map(option => option.imageUrl);
+		assert.match(urls[0], /&i=0&type=\.gif$/);
+		assert.match(urls[1], /&i=1$/);
+		const image = await get(port, urls[0], { Authorization: `Bearer ${token}` });
+		assert.deepEqual([image.status, image.headers['content-type']], [200, 'image/gif']);
+		await api('/api/answer', { sessionId: session.id, questionId: history.entries.find(item => item.type === 'question').id, answer: '1' });
+		await hub.agentFor(session.id).reply('느리게로 진행합니다.');
+		await untilSettled(hub.core, session.id);
+	});
+
 	test('휴대폰도 한 카드의 여러 질문과 그림을 모두 받고, 질문마다 고른 답을 한 번에 보낸다', async () => {
 		const session = await hub.core.createSession({ kind: 'claude', name: '마당 세션', cwd });
 		await hub.core.sendMessage(session.id, '상자와 나무를 정해 줘', []);

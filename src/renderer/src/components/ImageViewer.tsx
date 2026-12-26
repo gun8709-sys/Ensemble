@@ -2,6 +2,7 @@
 // 휠로 확대·축소(마우스 자리 기준), 끌어서 이동, 두 번 누르면 맞춤 ↔ 원본 크기, 여러 장이면 ←/→ 로 넘긴다.
 // 대화상자(role=dialog)라 떠 있는 동안 뒤로·앞으로 단축키는 화면을 바꾸지 않는다.
 
+import { GifControls, useGifPlayer } from '@modules/media-feedback/GifPlayer';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, Minus, Plus, Scan, X } from 'lucide-react';
 import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -79,6 +80,8 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 	const [failedSrc, setFailedSrc] = useState<string | undefined>();
 	const natural = loaded && loaded.src === image.src ? loaded : undefined;
 	const failed = failedSrc === image.src;
+	const isGif = /^data:image\/gif[;,]/i.test(image.src) || [image.name, image.path, image.src].some(value => value && /\.gif(?:[?#]|$)/i.test(value));
+	const gif = useGifPlayer(canMark && isGif && !failed ? image.src : undefined);
 	const [view, setView] = useState<IView>({ zoom: 1, x: 0, y: 0 });
 	const drag = useRef<{ id: number; sx: number; sy: number; vx: number; vy: number; moved: boolean } | undefined>(undefined);
 
@@ -122,6 +125,7 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
+			if (event.target instanceof HTMLInputElement && event.target.type === 'range' && event.key !== 'Escape') return;
 			if (isMediaFeedbackOpen() || event.isComposing) {
 				return;
 			}
@@ -218,6 +222,14 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 		}
 	};
 
+	const picture: React.CSSProperties = {
+		width: natural ? natural.w * view.zoom : undefined,
+		height: natural ? natural.h * view.zoom : undefined,
+		transform: `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px))`,
+		// 크게 키우면 픽셀이 보이게(점묘), 줄일 때는 부드럽게.
+		imageRendering: view.zoom >= 3 ? 'pixelated' : 'auto',
+		visibility: natural ? 'visible' : 'hidden',
+	};
 	const percent = Math.round(view.zoom * 100);
 	const name = image.name ?? image.path?.split(/[\\/]/).pop() ?? '';
 	return (
@@ -239,7 +251,7 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 					{images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} / {images.length}</span>}
 					{natural && <span className="ml-2 tabular-nums text-white/50">{natural.w}×{natural.h}</span>}
 				</div>
-				{canMark && natural && <IconButton icon={Pencil} label="이미지 피드백" placement="bottom" onClick={() => {
+				{canMark && natural && !gif.loading && <IconButton icon={Pencil} label="이미지 피드백" placement="bottom" onClick={() => {
 					const img = stage.current?.querySelector('img');
 					if (!img?.naturalWidth) return;
 					try {
@@ -248,9 +260,12 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 						canvas.height = img.naturalHeight;
 						const ctx = canvas.getContext('2d');
 						if (!ctx) throw new Error();
-						ctx.drawImage(img, 0, 0);
+						if (gif.player && gif.canvas.current?.dataset.seeking) return;
+						gif.player?.pause();
+						const frame = gif.player && gif.canvas.current;
+						ctx.drawImage(frame || img, 0, 0);
 						ctx.getImageData(0, 0, 1, 1);
-						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId, undefined, reportText);
+						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId, undefined, reportText, frame?.dataset.frame);
 					} catch {
 						toast('이 그림은 복사할 수 없습니다. 로컬 파일로 열거나 앱을 업데이트하세요.', 'error');
 					}
@@ -279,6 +294,8 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 				onPointerCancel={() => { drag.current = undefined; }}
 				onDoubleClick={onDoubleClick}
 			>
+				{canMark && isGif && <canvas ref={gif.canvas} className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
+					style={{ ...picture, display: gif.player ? undefined : "none" }} />}
 				{failed ? (
 					<div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[13px] text-white/60">그림을 읽지 못했습니다</div>
 				) : (
@@ -291,14 +308,7 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 						onLoad={event => setLoaded({ src: image.src, w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
 						onError={event => { if (event.currentTarget.crossOrigin) setPlainSrc(image.src); else setFailedSrc(image.src); }}
 						className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
-						style={{
-							width: natural ? natural.w * view.zoom : undefined,
-							height: natural ? natural.h * view.zoom : undefined,
-							transform: `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px))`,
-							// 크게 키우면 픽셀이 보이게(점묘), 줄일 때는 부드럽게.
-							imageRendering: view.zoom >= 3 ? 'pixelated' : 'auto',
-							visibility: natural ? 'visible' : 'hidden',
-						}}
+						style={{ ...picture, display: gif.player ? "none" : undefined }}
 					/>
 				)}
 				{images.length > 1 && (
@@ -308,6 +318,8 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 					</>
 				)}
 			</div>
+			{gif.player && <GifControls player={gif.player} />}
+			{gif.error && <div className="text-center text-xs">GIF 프레임을 나누지 못했습니다. 피드백은 첫 장면에 그립니다.</div>}
 			<div className="pointer-events-none h-8 shrink-0 text-center text-[11.5px] leading-8 text-white/45">휠: 확대·축소 · 끌기: 이동 · 두 번 누르기: 맞춤 ↔ 원본 · 빈 곳 누르기·Esc: 닫기</div>
 		</motion.div>
 	);

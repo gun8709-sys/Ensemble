@@ -316,7 +316,8 @@ function mobileQuestion(sessionId: string, entry: IQuestionEntry): object {
 		const url = `/remote/question-image?session=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(entry.id)}&v=2&i=${index}`;
 		return {
 			name: image.name ?? (kind ? basename(image.src) : undefined),
-			imageUrl: kind === 'image' ? url : undefined,
+			// 이름에는 확장자가 없을 수 있어(선택지의 설명 글) 움직이는 그림인지 주소로 알린다.
+			imageUrl: kind === 'image' ? url + (/\.gif$/i.test(image.src) ? '&type=.gif' : '') : undefined,
 			videoUrl: kind === 'video' ? url : undefined,
 			size: image.size,
 			link: /^https?:\/\//i.test(image.src) ? image.src : undefined,

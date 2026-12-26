@@ -2313,7 +2313,7 @@
 				return link;
 			}
 			const frame = el('div', 'qpic');
-			const spot = { kind: video ? 'video' : 'image', src: url, label, sessionId, item, option, broken: !url };
+			const spot = { kind: video ? 'video' : 'image', src: url, name, label, sessionId, item, option, broken: !url };
 			album.push(spot);
 			const view = button('qpic-view', '', () => viewAlbum(spot));
 			view.setAttribute('aria-label', label + (video ? ' 재생' : ' 크게 보기'));
@@ -2660,8 +2660,8 @@
 		const { sessionId } = item;
 		const session = sessionOf(sessionId);
 		const video = item.kind === 'video';
-		const width = video ? target.videoWidth : item.kind === 'model' ? target.width : target.naturalWidth;
-		const height = video ? target.videoHeight : item.kind === 'model' ? target.height : target.naturalHeight;
+		const width = video ? target.videoWidth : target.naturalWidth ?? target.width;
+		const height = video ? target.videoHeight : target.naturalHeight ?? target.height;
 		if (!width || !height || (video && (target.readyState < 2 || target.seeking))) {
 			throw new Error('화면 준비 중');
 		}
@@ -2826,20 +2826,20 @@
 		const status = el('div', 'feedback-status', item.draw ? '' : source);
 		status.setAttribute('role', 'status');
 		if (item.draw) {
-			const time = video ? target.currentTime : undefined;
+			const time = video ? target.currentTime : item.gifFrame;
 			keep = () => item.draw.keep([...strokes], time); // 적용하지 않고 닫아도 다시 열면 이어서 그린다
 			strokes.push(...item.draw.strokes(time));
 			redraw();
-			const applyButton = button('primary wide', video ? '이 장면을 채팅에 붙이기' : '채팅에 적용', () => {
+			const applyButton = button('primary wide', time !== undefined ? '이 장면을 채팅에 붙이기' : '채팅에 적용', () => {
 				if (fingers.size) return;
 				let moved;
 				try {
-					moved = item.draw.apply(canvas, base, [...strokes], video ? target.currentTime : undefined);
+					moved = item.draw.apply(canvas, base, [...strokes], time);
 				} catch (error) {
 					status.textContent = error.message || '적용하지 못했습니다.';
 					return;
 				}
-				if (video) {
+				if (time !== undefined) {
 					leave();
 					if (!moved) toast('그린 장면을 첨부했습니다.');
 				} else {
@@ -2938,6 +2938,26 @@
 		return { name: name + (jpeg ? '.jpg' : '.png'), mimeType: jpeg ? 'image/jpeg' : 'image/png', data, size: Math.ceil(data.length * 3 / 4), preview: url };
 	}
 
+	/** 그림의 원본 바이트. 화면 정책(connect-src 'self')은 첨부(data:)와 받아 둔 파일(blob:)을 fetch 로 읽지 못하게 하므로 가진 것에서 꺼낸다. */
+	async function mediaBytes(src, signal) {
+		if (/^data:/i.test(src)) {
+			const text = atob(src.slice(src.indexOf(',') + 1));
+			const bytes = new Uint8Array(text.length);
+			for (let i = 0; i < text.length; i++) {
+				bytes[i] = text.charCodeAt(i);
+			}
+			return bytes;
+		}
+		if (/^blob:/i.test(src)) {
+			return [...saved.files.values()].find(entry => entry.url === src).blob.arrayBuffer();
+		}
+		const response = await fetch(src, { signal });
+		if (!response.ok) {
+			throw new Error('그림을 받지 못했습니다.');
+		}
+		return response.arrayBuffer();
+	}
+
 	/** 크게 볼 때 두 번 톡 치면 이 배율로 키운다. */
 	const DOUBLE_TAP_ZOOM = 2.5;
 	const MAX_ZOOM = 8;
@@ -2986,13 +3006,18 @@
 		/** 지금 보이는 그림 또는 영상. 키우고 옮기는 대상이다. */
 		let target = null;
 		let video = null;
+		let gif = null;
 		// 키운 상태: 틀 가운데 기준으로 옮긴 거리(tx, ty)와 배율(scale)
 		let scale = 1;
 		let tx = 0;
 		let ty = 0;
 
 		/** 화면에서 뗀 영상도 끝까지 받는다. 그만 받게 주소를 뗀다. */
-		const dropVideo = () => {
+		const dropMedia = () => {
+			clearTimeout(tapTimer);
+			gif?.dispose();
+			gif = null;
+			feedback.disabled = false;
 			if (video) {
 				video.pause();
 				video.removeAttribute('src');
@@ -3005,8 +3030,7 @@
 			}
 			closed = true;
 			const time = video ? video.currentTime : 0;
-			dropVideo();
-			clearTimeout(tapTimer);
+			dropMedia();
 			overlay.remove();
 			document.removeEventListener('keydown', onKey);
 			window.removeEventListener('hashchange', onLeave);
@@ -3056,8 +3080,8 @@
 			const width = stage.clientWidth;
 			const height = stage.clientHeight;
 			// 틀에 맞춰 늘거나 줄어 보인다. 실제로 차지한 크기로 잰다.
-			const naturalWidth = target.naturalWidth || target.videoWidth;
-			const naturalHeight = target.naturalHeight || target.videoHeight;
+			const naturalWidth = target.naturalWidth || target.videoWidth || target.width;
+			const naturalHeight = target.naturalHeight || target.videoHeight || target.height;
 			const ratio = naturalWidth && naturalHeight ? naturalWidth / naturalHeight : width / height;
 			const shownWidth = Math.min(width, height * ratio);
 			const shownHeight = shownWidth / ratio;
@@ -3096,7 +3120,7 @@
 			}
 			const leave = () => {
 				// 첨부 그림은 열자마자 그리므로, 그리기를 그만두면 창도 닫는다.
-				if (items[index].draw && !video) {
+				if (items[index].draw && !video && !gif) {
 					close();
 					return;
 				}
@@ -3106,7 +3130,9 @@
 				feedback.focus();
 			};
 			try {
-				editor = feedbackPanel(items[index], target, leave, close);
+				gif?.pause();
+				const item = items[index];
+				editor = feedbackPanel(gif ? { ...item, gifFrame: gif.frame(), label: (item.label || 'GIF') + ' · ' + gif.position() } : item, target, leave, close);
 				overlay.appendChild(editor);
 				body.inert = true;
 				editor.focus();
@@ -3134,6 +3160,10 @@
 		const controls = el('div', 'viewer-controls');
 		controls.hidden = true;
 		const togglePlay = () => {
+			if (gif) {
+				gif.toggle();
+				return;
+			}
 			if (!video) {
 				return;
 			}
@@ -3200,12 +3230,167 @@
 			body.appendChild(foot);
 		}
 
+		// 한 번에 한 장만 풀고, 탐색 중 밀린 요청은 마지막 위치만 그린다.
+		const openGif = (item, image) => {
+			const abort = new AbortController();
+			const bar = el('div', 'viewer-controls gif-controls');
+			const canvas = el('canvas', 'viewer-image');
+			canvas.setAttribute('aria-label', image.alt || 'GIF');
+			const context = canvas.getContext('2d');
+			let decoder, timer, count, duration, data;
+			let decoded = -1;
+			let kept = 0;
+			let shown = -1;
+			let wanted = 0;
+			let busy = false;
+			let playing = true;
+			const position = () => (shown + 1) + ' / ' + count + ' 프레임';
+			const play = iconButton('pause', '일시정지', togglePlay, 'viewer-tool');
+			const number = el('span', 'viewer-time');
+			const slider = el('input', 'viewer-seek');
+			slider.type = 'range';
+			slider.min = '1';
+			slider.setAttribute('aria-label', 'GIF 프레임');
+			const back = button('viewer-tool', '‹', () => jump(wanted - 1));
+			const forward = button('viewer-tool', '›', () => jump(wanted + 1));
+			tip(back, '이전 프레임');
+			tip(forward, '다음 프레임');
+			bar.append(play, back, slider, forward, number);
+			// 재생 중에는 막지 않는다. 한 바퀴마다 첫 장과 끝 장에서 단추가 깜박인다.
+			const edges = () => {
+				back.disabled = !playing && shown === 0;
+				forward.disabled = !playing && shown === count - 1;
+			};
+			const pause = () => {
+				clearTimeout(timer);
+				playing = false;
+				wanted = shown;
+				slider.value = String(shown + 1);
+				feedback.disabled = shown < 0;
+				edges();
+				play.replaceChildren(svgIcon('play'));
+				tip(play, '재생');
+			};
+			const schedule = () => {
+				clearTimeout(timer);
+				if (playing) timer = setTimeout(() => {
+					wanted = (shown + 1) % count;
+					render();
+				}, duration);
+			};
+			const jump = to => {
+				pause();
+				wanted = Math.max(0, Math.min(count - 1, to));
+				slider.value = String(wanted + 1);
+				feedback.disabled = wanted !== shown;
+				return render();
+			};
+			slider.addEventListener('input', () => jump(Number(slider.value) - 1));
+			slider.addEventListener('keydown', event => event.stopPropagation());
+			const dispose = () => {
+				abort.abort();
+				clearTimeout(timer);
+				decoder?.close();
+				bar.remove();
+			};
+			const fallback = () => {
+				if (abort.signal.aborted) return;
+				dispose();
+				gif = null;
+				feedback.disabled = false;
+				if (target === canvas) {
+					canvas.replaceWith(image);
+					target = image;
+					apply();
+				}
+				if (item.draw && image.naturalWidth && moduleOn('media-feedback')) feedback.click();
+			};
+			const openDecoder = async () => {
+				decoder = new ImageDecoder({ type: 'image/gif', data, preferAnimation: true });
+				await decoder.tracks.ready;
+			};
+			// 디코더는 0번부터 차례대로 풀 때만 앞 장면을 버린다. 한 번이라도 뒤로 가거나 건너뛰면 그 뒤로 푼 장면을 모두 쌓아 둔다
+			// (1920×1080 200장이면 1.7GB). 약 128MB 가 쌓였거나 처음으로 돌아왔으면 새로 연다.
+			const decode = async index => {
+				if (kept || (index !== decoded && index !== (decoded + 1) % count)) kept++;
+				if (kept && (index === 0 || kept * canvas.width * canvas.height * 4 > 128 * 1024 * 1024)) {
+					decoder.close();
+					await openDecoder();
+					kept = index ? 1 : 0;
+				}
+				decoded = index;
+				return decoder.decode({ frameIndex: index });
+			};
+			const render = async () => {
+				if (busy) return;
+				busy = true;
+				try {
+					while (shown !== wanted && !abort.signal.aborted) {
+						const index = wanted;
+						const { image: bitmap } = await decode(index);
+						try {
+							if (abort.signal.aborted || index !== wanted) continue;
+							if (shown < 0) {
+								canvas.width = bitmap.displayWidth;
+								canvas.height = bitmap.displayHeight;
+								image.replaceWith(canvas);
+								target = canvas;
+								apply();
+								controls.after(bar);
+							}
+							context.clearRect(0, 0, canvas.width, canvas.height);
+							context.drawImage(bitmap, 0, 0);
+							duration = bitmap.duration > 10000 ? bitmap.duration / 1000 : 100; // <img> 처럼 10ms 이하는 100ms 로 튼다
+							shown = index;
+							number.textContent = position();
+							slider.value = String(shown + 1);
+							edges();
+							feedback.disabled = false;
+						} finally {
+							bitmap.close();
+						}
+					}
+					if (!abort.signal.aborted) schedule();
+				} catch {
+					fallback();
+				} finally {
+					busy = false;
+				}
+			};
+			gif = { pause, position, dispose, frame: () => shown + 1, toggle() {
+				if (shown < 0) return;
+				if (playing) return pause();
+				playing = true;
+				edges();
+				play.replaceChildren(svgIcon('pause'));
+				tip(play, '일시정지');
+				if (!busy) schedule();
+			} };
+			feedback.disabled = true;
+			const load = async () => {
+				data = await mediaBytes(item.src, abort.signal);
+				if (abort.signal.aborted) return;
+				await openDecoder();
+				if (abort.signal.aborted) return;
+				count = decoder.tracks.selectedTrack.frameCount;
+				if (!(count > 1)) return fallback();
+				slider.max = String(count);
+				if (item.draw?.time >= 1 && item.draw.time <= count) {
+					await jump(item.draw.time - 1);
+					if (!abort.signal.aborted && !editor && moduleOn('media-feedback')) feedback.click();
+				} else {
+					render();
+				}
+			};
+			load().catch(fallback);
+		};
+
 		const show = i => {
 			index = (i + items.length) % items.length;
 			const item = items[index];
 			feedback.hidden = !item.sessionId && !item.report && !item.draw;
 			feedback.textContent = item.draw ? '그리기' : '피드백';
-			dropVideo();
+			dropMedia();
 			frame.textContent = '';
 			target = null;
 			video = null;
@@ -3252,7 +3437,7 @@
 				image.decoding = 'async';
 				if (item.draw) {
 					image.addEventListener('load', () => {
-						if (!closed && !editor && moduleOn('media-feedback')) {
+						if (!closed && !editor && target === image && !gif && moduleOn('media-feedback')) {
 							feedback.click();
 						}
 					}, { once: true });
@@ -3261,6 +3446,10 @@
 				image.src = item.src;
 				frame.appendChild(image);
 				target = image;
+				if (window.ImageDecoder && (/\.gif(?:$|[?#])/i.test(item.name || item.label || '') ||
+					/^data:image\/gif[;,]|\.gif(?:$|[?#])/i.test(item.src) || item.attachment?.mimeType === 'image/gif')) {
+					openGif(item, image);
+				}
 			}
 			caption.textContent = opts.caption ? opts.caption(item, index) : (item.label || '') + (items.length > 1 ? '  ·  ' + (index + 1) + ' / ' + items.length : '');
 			if (pick) {
@@ -3362,7 +3551,7 @@
 					lastTap = { t: now, x: event.clientX, y: event.clientY };
 					// 한 번 톡: 영상은 틀고 멈춘다. 두 번 톡인지 잠깐 기다렸다가 한다.
 					clearTimeout(tapTimer);
-					if (video) {
+					if (video || gif) {
 						tapTimer = setTimeout(() => {
 							lastTap = null;
 							togglePlay();
@@ -3951,10 +4140,10 @@
 				time: unapplied.get(attachment)?.time,
 				strokes(time) {
 					const kept = unapplied.get(attachment);
-					return kept && (!video || Math.abs(kept.time - time) < 0.02) ? kept.strokes : video ? [] : source.strokes;
+					return kept && (kept.time === time || (video && Math.abs(kept.time - time) < 0.02)) ? kept.strokes : time !== undefined ? [] : source.strokes;
 				},
 				keep(strokes, time) {
-					const same = video ? !strokes.length : strokes.length === source.strokes.length && strokes.every((stroke, index) => stroke === source.strokes[index]);
+					const same = time !== undefined ? !strokes.length : strokes.length === source.strokes.length && strokes.every((stroke, index) => stroke === source.strokes[index]);
 					if (same) {
 						unapplied.delete(attachment);
 					} else {
@@ -3965,19 +4154,21 @@
 					const to = openFiles(list);
 					const title = attachment.name.replace(/\.[^.]*$/, '');
 					let next = source.base;
-					if (video || strokes.length || !next) {
-						next = canvasAttachment(canvas, video ? title + ' ' + time.toFixed(1) + '초' : title.replace(/( 표시)?$/, ' 표시'), DRAWN_BYTES, DRAWN_PNG_BYTES);
-						next.source = { src: video ? base.toDataURL('image/jpeg', 0.92) : source.src, strokes, base: video ? undefined : source.base };
+					const scene = time !== undefined;
+					if (scene || strokes.length || !next) {
+						const suffix = video ? time.toFixed(1) + '초' : time + '프레임';
+						next = canvasAttachment(canvas, scene ? title + ' ' + suffix : title.replace(/( 표시)?$/, ' 표시'), DRAWN_BYTES, DRAWN_PNG_BYTES);
+						next.source = { src: video ? base.toDataURL('image/jpeg', 0.92) : scene ? base.toDataURL() : source.src, strokes, base: scene ? undefined : source.base };
 					}
 					const at = to.indexOf(attachment);
-					const rest = video || at < 0 ? to : to.filter(item => item !== attachment);
+					const rest = scene || at < 0 ? to : to.filter(item => item !== attachment);
 					if (rest.length >= ATTACH_MAX) {
 						throw new Error('첨부는 한 번에 ' + ATTACH_MAX + '개까지 보낼 수 있습니다.');
 					}
 					if (rest.reduce((sum, item) => sum + (item.size || 0), 0) + (next.size || 0) > ATTACH_BYTES) {
 						throw new Error('첨부는 모두 합쳐 9MB 까지 보낼 수 있습니다.');
 					}
-					to.splice(at < 0 ? to.length : video ? at + 1 : at, video || at < 0 ? 0 : 1, next);
+					to.splice(at < 0 ? to.length : scene ? at + 1 : at, scene || at < 0 ? 0 : 1, next);
 					unapplied.delete(attachment);
 					(previewRefresh.get(to) || changed)();
 					if (to !== list) {

@@ -16,6 +16,7 @@ interface Frame {
 	name: string;
 	sessionId?: string;
 	time?: number;
+	gifFrame?: string;
 	reportText?: string;
 	model?: { close: () => void };
 }
@@ -28,8 +29,8 @@ function update(next?: Frame) {
 export function isMediaFeedbackOpen() {
 	return !!frame;
 }
-export function openMediaFeedback(source: HTMLCanvasElement, name: string, sessionId?: string, time?: number, reportText?: string) {
-	if (!frame) update({ source, name, sessionId, time, reportText });
+export function openMediaFeedback(source: HTMLCanvasElement, name: string, sessionId?: string, time?: number, reportText?: string, gifFrame?: string) {
+	if (!frame) update({ source, name, sessionId, time, reportText, gifFrame });
 }
 
 export function openModelFeedback(source: HTMLCanvasElement, name: string, close: () => void, sessionId?: string, reportText?: string) {
@@ -68,7 +69,7 @@ function Editor({ item }: { item: Frame }) {
 		</select>
 		{reviewing && <small>{session?.id === item.sessionId ? '검토 피드백 바로 전송' : '일감 상세에서 전송 확인'}</small>}</>
 	} onSend={async (file, text) => {
-		const media = item.model ? '3D' : item.time === undefined ? '이미지' : '영상 ' + item.time.toFixed(3) + '초 장면';
+		const media = item.model ? '3D' : item.gifFrame ? 'GIF ' + item.gifFrame + '프레임' : item.time === undefined ? '이미지' : '영상 ' + item.time.toFixed(3) + '초 장면';
 		const message = '[' + media + ' 피드백] ' + item.name + '\n' + text.trim();
 		const attachment = await readImage(file);
 		if (fresh || target === createdId) {
