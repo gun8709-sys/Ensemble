@@ -968,7 +968,11 @@ describe('휴대폰에서 세션 다루기', () => {
 		assert.equal((await feedback({ previous: 'doing', message: '표시한 곳 수정', attachments: mark }, '/api/board/feedback')).status, 200);
 		assert.deepEqual(send.mock.calls.at(-1).arguments, [undefined, owner.id, '[' + issueKey + '] 피드백: 표시한 곳 수정', undefined, mark], '진행 중 일감 피드백의 첨부도 전달한다');
 		send.mock.resetCalls();
-		const reviewing = async () => (await api(mobile, phone.token, '/api/overview')).json.sessions.find(s => s.id === owner.id).reviewing;
+		const reviewing = async () => {
+			const overview = (await api(mobile, phone.token, '/api/overview')).json;
+			assert.equal(overview.reportOwners[issueKey], owner.id, '진행·검토 보고 모두 현재 담당에게 연결');
+			return overview.sessions.find(s => s.id === owner.id).reviewing;
+		};
 		assert.equal(await reviewing(), false);
 		await hub.core.setTaskStatus(issueKey, 'review');
 		assert.equal(await reviewing(), true);

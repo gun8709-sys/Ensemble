@@ -1,3 +1,4 @@
+import type { ISessionReport } from '@core/sessionHub';
 // 그림을 화면 가득 크게 보는 창. 대화·보고·질문·첨부의 그림을 누르면 열린다.
 // 휠로 확대·축소(마우스 자리 기준), 끌어서 이동, 두 번 누르면 맞춤 ↔ 원본 크기, 여러 장이면 ←/→ 로 넘긴다.
 // 대화상자(role=dialog)라 떠 있는 동안 뒤로·앞으로 단축키는 화면을 바꾸지 않는다.
@@ -28,7 +29,7 @@ interface IViewerState {
 	readonly images: readonly IViewerImage[];
 	readonly index: number;
 	readonly sessionId?: string;
-	readonly reportText?: string;
+	readonly feedbackReport?: ISessionReport;
 }
 
 let state: IViewerState | undefined;
@@ -42,10 +43,10 @@ function set(next: IViewerState | undefined): void {
 }
 
 /** 그림 보기 창을 연다. 여러 장을 주면 index 번째부터 보이고 ←/→ 로 넘긴다. */
-export function openImageViewer(images: readonly IViewerImage[], index = 0, sessionId?: string, reportText?: string): void {
+export function openImageViewer(images: readonly IViewerImage[], index = 0, sessionId?: string, feedbackReport?: ISessionReport): void {
 	const list = images.filter(image => !!image.src);
 	if (list.length) {
-		set({ sessionId, reportText, images: list, index: Math.min(Math.max(index, 0), list.length - 1) });
+		set({ sessionId, feedbackReport, images: list, index: Math.min(Math.max(index, 0), list.length - 1) });
 	}
 }
 
@@ -69,7 +70,7 @@ function clampZoom(zoom: number): number {
 	return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }
 
-function Viewer({ images, index, sessionId, reportText }: IViewerState) {
+function Viewer({ images, index, sessionId, feedbackReport }: IViewerState) {
 	const image = images[index];
 	const stage = useRef<HTMLDivElement>(null);
 	// 읽은 크기·실패는 어느 그림 것인지 함께 둔다. 넘길 때 지우는 effect 를 두면, 캐시된 그림의 load 가
@@ -119,9 +120,9 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 
 	const go = useCallback((step: number) => {
 		if (images.length > 1) {
-			set({ images, sessionId, reportText, index: (index + step + images.length) % images.length });
+			set({ images, sessionId, feedbackReport, index: (index + step + images.length) % images.length });
 		}
-	}, [images, index, sessionId, reportText]);
+	}, [images, index, sessionId, feedbackReport]);
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
@@ -265,7 +266,7 @@ function Viewer({ images, index, sessionId, reportText }: IViewerState) {
 						const frame = gif.player && gif.canvas.current;
 						ctx.drawImage(frame || img, 0, 0);
 						ctx.getImageData(0, 0, 1, 1);
-						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId, undefined, reportText, frame?.dataset.frame);
+						openMediaFeedback(canvas, image.path || name || '첨부 이미지', sessionId, undefined, feedbackReport, frame?.dataset.frame);
 					} catch {
 						toast('이 그림은 복사할 수 없습니다. 로컬 파일로 열거나 앱을 업데이트하세요.', 'error');
 					}
@@ -344,10 +345,10 @@ export function ImageViewerHost() {
 }
 
 /** 누르면 그림 보기 창을 여는 작은 그림. 여러 장 묶음(gallery)을 주면 그 안에서 넘길 수 있다. */
-export function ZoomableImage({ image, gallery, className, alt, sessionId, reportText }: { sessionId?: string; reportText?: string; image: IViewerImage; gallery?: readonly IViewerImage[]; className?: string; alt?: string }) {
+export function ZoomableImage({ image, gallery, className, alt, sessionId, feedbackReport }: { sessionId?: string; feedbackReport?: ISessionReport; image: IViewerImage; gallery?: readonly IViewerImage[]; className?: string; alt?: string }) {
 	const open = () => {
 		const list = gallery ?? [image];
-		openImageViewer(list, Math.max(0, list.findIndex(item => item.src === image.src)), sessionId, reportText);
+		openImageViewer(list, Math.max(0, list.findIndex(item => item.src === image.src)), sessionId, feedbackReport);
 	};
 	return (
 		<img

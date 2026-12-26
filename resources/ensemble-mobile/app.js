@@ -215,7 +215,7 @@
 			}
 			const fresh = saved.newSession;
 			if (fresh && typeof fresh === 'object') {
-				state.newDraft = { reportFile: fresh.reportFile, hadScreen: !!fresh.hadScreen, name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
+				state.newDraft = { reportFile: fresh.reportFile, reportFeedback: !!fresh.reportFeedback, hadScreen: !!fresh.hadScreen, name: String(fresh.name || ''), message: String(fresh.message || ''), kind: String(fresh.kind || ''), cwd: String(fresh.cwd || ''), settings: fresh.settings && typeof fresh.settings === 'object' ? fresh.settings : undefined };
 			}
 		} catch {
 			// 기기 저장소를 쓸 수 없다. 쓰던 글은 이번에만 남는다.
@@ -2657,8 +2657,9 @@
 
 	// 원래 세션이 사라져도 새 세션에서 화면 피드백을 이어갈 수 있다.
 	function feedbackPanel(item, target, leave, close) {
-		const { sessionId } = item;
-		const session = sessionOf(sessionId);
+		let route = item.report && reportDestination(item.report);
+		let sessionId = route ? route.id : item.sessionId;
+		let session = sessionOf(sessionId);
 		const video = item.kind === 'video';
 		const width = video ? target.videoWidth : target.naturalWidth ?? target.width;
 		const height = video ? target.videoHeight : target.naturalHeight ?? target.height;
@@ -2673,9 +2674,14 @@
 		const recipient = el('select', 'notify-select');
 		recipient.style.minWidth = '0';
 		recipient.setAttribute('aria-label', '피드백 대상');
-		if (session) recipient.appendChild(new Option('받는 세션 · ' + session.name, 'current'));
-		recipient.appendChild(new Option('새 세션으로 피드백', 'new'));
-		if (item.report?.kind === 'done') recipient.value = 'new';
+		const aim = () => {
+			recipient.replaceChildren(...(session ? [new Option('받는 세션 · ' + session.name, 'current')] : []), new Option('새 세션으로 피드백', 'new'));
+			if (route) {
+				recipient.value = route.fresh ? 'new' : 'current';
+				recipient.disabled = true;
+			}
+		};
+		aim();
 		head.append(item.draw ? el('div', 'viewer-caption', '그리기 · ' + source) : recipient, cancel);
 		const area = el('div', 'feedback-area');
 		const base = el('canvas');
@@ -2860,7 +2866,7 @@
 				return;
 			}
 			const fresh = recipient.value === 'new';
-			if (!fresh && !sessionOf(sessionId)) {
+			if (!fresh && !route && !sessionOf(sessionId)) {
 				status.textContent = '받는 세션을 찾을 수 없습니다.';
 				return;
 			}
@@ -2869,18 +2875,21 @@
 			}
 			const busy = value => {
 				panel.setAttribute('aria-busy', String(value));
-				send.disabled = recipient.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = value;
+				recipient.disabled = !!route || value;
+				send.disabled = cancel.disabled = input.disabled = tools.inert = area.inert = value;
 			};
 			busy(true);
 			status.textContent = '전송 중…';
 			try {
+				const checked = route && await checkReportDestination(item.report, route);
 				const shots = [canvasAttachment(canvas, 'feedback-' + Date.now())];
 				const text = '[화면 피드백] ' + source + '\n' + instruction;
 				if (fresh) {
 					const opened = await openFeedbackDraft({
 						reportFile: reportFileRef(item.report, item.fileIndex),
+						reportFeedback: !!route,
 						name: ('피드백 · ' + source).slice(0, 80),
-						message: [item.report?.kind === 'done' && reportContext(item.report), text].filter(Boolean).join('\n\n'),
+						message: [route && reportContext(item.report), text].filter(Boolean).join('\n\n'),
 						cwd: item.report?.feedbackCwd || session?.cwd || '',
 					}, shots, panel.parentElement);
 					if (opened) close(true);
@@ -2889,17 +2898,26 @@
 				}
 				const issueKey = session.issueKey;
 				if (sessionOf(sessionId)?.issueKey !== issueKey) throw new Error('담당 일감이 변경되었습니다.');
-				const review = issueKey && (await api('/api/tasks')).tasks.some(task => task.issueKey === issueKey && task.status === 'review');
+				const review = checked ? checked.status === 'review' : !route && issueKey && (await api('/api/tasks')).tasks.some(task => task.issueKey === issueKey && task.status === 'review');
 				const message = withPicks(sessionId, text);
 				const attachments = attachmentPayload(withPickFiles(sessionId, text, shots));
-				if (review) {
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId, message, attachments }, uploadTimeout(attachments));
+				if (checked || review) {
+					await api(review ? '/api/review-feedback' : '/api/board/feedback', { issueKey, previous: checked?.status || 'review', sessionId, message, attachments, reportFile: reportFileRef(item.report, item.fileIndex) }, uploadTimeout(attachments));
 				} else {
 					await api('/api/send', { sessionId, text: message, attachments }, uploadTimeout(attachments));
 				}
 				closeQuestions(sessionId, text);
 			} catch (error) {
 				status.textContent = error.message || '전송 실패. 다시 시도하세요.';
+				if (error.moved) {
+					// 그리는 사이 담당이나 일감이 바뀌었다. 그린 것은 두고 받는 곳만 바꿔 보인다.
+					await loadSnapshot().catch(() => undefined);
+					route = reportDestination(item.report);
+					sessionId = route.id;
+					session = sessionOf(sessionId);
+					aim();
+					recipient.onchange();
+				}
 				busy(false);
 				return;
 			}
@@ -6383,7 +6401,7 @@
 		open.setAttribute('aria-label', '보고 전문과 파일 보기');
 		foot.appendChild(open);
 		item.appendChild(foot);
-		if (report.kind === 'done') item.appendChild(reportFeedbackButton(report));
+		if (isShownReport(report)) item.appendChild(reportFeedbackButton(report));
 		return item;
 	}
 
@@ -7735,7 +7753,7 @@
 		box.appendChild(foot);
 		const actions = el('div', 'rfile-actions');
 		box.appendChild(actions);
-		if (report?.kind === 'done') foot.appendChild(reportFeedbackButton(report, index));
+		if (report && isShownReport(report)) foot.appendChild(reportFeedbackButton(report, index));
 
 		const forget = async () => {
 			await forgetFiles([file.url], true);
@@ -7994,7 +8012,7 @@
 				task.href = '#/t/' + encodeURIComponent(report.issueKey);
 				links.appendChild(task);
 			}
-			if (report.kind === 'done') links.appendChild(reportFeedbackButton(report));
+			if (isShownReport(report)) links.appendChild(reportFeedbackButton(report));
 			if (links.childNodes.length) head.appendChild(links);
 			page.appendChild(head);
 
@@ -8360,7 +8378,7 @@
 		if (creatingSession || location.hash !== from || state.newDraft !== draft || (viewer && !viewer.isConnected)) return false;
 		releaseAttachments(newAttachments);
 		newAttachments = attachments;
-		state.newDraft = { ...draft, reportFile: undefined, ...fields, hadScreen: !!attachments.length };
+		state.newDraft = { ...draft, reportFile: undefined, reportFeedback: undefined, ...fields, hadScreen: !!attachments.length };
 		saveDrafts(true);
 		// 뷰어의 방문 기록을 교체해 뒤로 가기와 화면 전환이 경합하지 않게 한다.
 		if (viewer) location.replace('#/new');
@@ -8369,27 +8387,95 @@
 	}
 
 	function reportContext(report) {
-		return ['[완료 보고서 피드백] ' + [report.issueKey, report.sessionName || report.sessionId, report.id].filter(Boolean).join(' · '),
-			report.body || report.text, '기존 일감은 완료 상태로 두고 새 일감으로 진행해 주세요.'].filter(Boolean).join('\n');
+		return ['[보고서 피드백] ' + [report.issueKey, report.sessionName || report.sessionId, report.id].filter(Boolean).join(' · '),
+			report.body || report.text, '기존 일감은 그대로 두고 새 일감으로 진행해 주세요.'].filter(Boolean).join('\n');
 	}
 
 	function reportFileRef(report, index) {
 		const file = report?.files?.[index];
-		return report?.kind === 'done' && file ? { id: report.id, index, name: file.name } : undefined;
+		return report && isShownReport(report) && file ? { id: report.id, index, name: file.name } : undefined;
+	}
+
+	/** 보고 피드백을 받을 수 있는 담당이면 그 ID. 도우미·리뷰어는 사용자의 피드백을 받지 않는다. */
+	function feedbackOwner(id) {
+		const session = id ? sessionOf(id) : undefined;
+		return session && !isHelperSession(session) && !session.reviewer ? session.id : undefined;
+	}
+
+	/** 보고 피드백을 받을 곳. 열린 일감이면 지금 담당(id), 완료·지운 일감이나 담당이 없는 보고는 새 세션(fresh). PC 의 reportTarget 과 같은 규칙이다. */
+	function reportDestination(report) {
+		const key = report.issueKey;
+		let id;
+		if (!key) {
+			const session = sessionOf(report.sessionId);
+			// 그 세션이 그사이 맡은 다른 일감이 검토 중이면, 이 보고의 피드백으로 그 일감을 되돌리지 않는다.
+			id = session && !session.reviewing && !session.reviewLocked ? session.id : undefined;
+		} else {
+			const owners = state.snapshot?.reportOwners;
+			const card = owners ? undefined : boardCards()?.find(item => item.issueKey === key);
+			id = feedbackOwner(owners ? Object.hasOwn(owners, key) && owners[key] : card?.mainHolds && card.mainId);
+		}
+		return id ? { id } : { fresh: true };
+	}
+
+	/** 보내기 직전에 PC 의 지금 상태로 한 번 더 본다. 받을 곳이 바뀌었으면 moved 오류를 낸다. */
+	async function checkReportDestination(report, route) {
+		const task = report.issueKey && (await api('/api/tasks')).tasks.find(item => item.issueKey === report.issueKey);
+		const id = !report.issueKey ? reportDestination(report).id
+			: task && task.status !== 'done' && task.workSession?.working ? feedbackOwner(task.workSession.id) : undefined;
+		if (id !== route.id) {
+			throw Object.assign(new Error('받는 곳이 바뀌었습니다. 확인하고 다시 보내세요.'), { moved: true });
+		}
+		return task || undefined;
+	}
+
+	/** 담당에게 쓰다 만 보고 피드백(글·첨부). 판을 닫거나 받는 곳이 바뀌어도 남는다. */
+	const reportReplies = new Map();
+
+	/** 보고 피드백을 지금 받을 곳으로 연다. 열었으면 true. */
+	async function openReportFeedback(report, ref) {
+		const place = report.id + ':' + (ref ? ref.index : '');
+		let route = reportDestination(report);
+		try {
+			await checkReportDestination(report, route).catch(async error => {
+				if (!error.moved) throw error;
+				await loadSnapshot(); // 화면이 아직 모르는 변화다
+				route = reportDestination(report);
+				await checkReportDestination(report, route);
+			});
+		} catch (error) {
+			toast(error.message);
+			return false;
+		}
+		const kept = reportReplies.get(place) || { text: '', files: [] };
+		if (!route.fresh) {
+			reportReplies.set(place, kept);
+			openReviewFeedback(report.issueKey, sessionOf(route.id), { report, route, ref, kept, place });
+			return true;
+		}
+		const opened = await openFeedbackDraft({
+			reportFile: ref,
+			reportFeedback: true,
+			name: ('피드백 · ' + (ref?.name || report.sessionName || report.issueKey || report.id)).slice(0, 80),
+			message: reportContext(report) + (ref ? '\n대상 파일 · ' + ref.name : '') + '\n\n피드백: ' + kept.text,
+			cwd: report.feedbackCwd || sessionOf(report.sessionId)?.cwd || '',
+		}, kept.files);
+		if (opened) reportReplies.delete(place);
+		return opened;
 	}
 
 	function reportFeedbackButton(report, index) {
-		const ref = reportFileRef(report, index);
-		return button('chip-button', ref ? '이 파일로 피드백' : '새 세션으로 피드백', event => {
+		const node = button('chip-button report-feedback', '', event => {
 			event.stopPropagation();
-			const owner = sessionOf(report.sessionId);
-			return openFeedbackDraft({
-				reportFile: ref,
-				name: ('피드백 · ' + (ref?.name || report.sessionName || report.issueKey || report.id)).slice(0, 80),
-				message: reportContext(report) + (ref ? '\n대상 파일 · ' + ref.name : '') + '\n\n피드백: ',
-				cwd: report.feedbackCwd || owner?.cwd || '',
-			});
+			return openReportFeedback(report, reportFileRef(report, index));
 		});
+		// 보고는 그대로여도 일감이 완료되거나 담당이 바뀌면 이름을 고친다 (renderForSnapshot).
+		node.relabel = () => {
+			const text = reportDestination(report).fresh ? '새 세션으로 피드백' : '담당 세션에 피드백';
+			if (node.textContent !== text) node.textContent = text;
+		};
+		node.relabel();
+		return node;
 	}
 
 	function doneFeedbackButton(task) {
@@ -9212,15 +9298,20 @@
 		return card;
 	}
 
-	function openReviewFeedback(issueKey, owner) {
-		sheet(issueKey + ' 검토 피드백', (body, close) => {
+	function openReviewFeedback(issueKey, owner, source) {
+		sheet(source ? (source.ref?.name || issueKey || owner.name) + ' · 담당 세션에 피드백' : issueKey + ' 검토 피드백', (body, close) => {
 			const input = el('textarea', 'report-search-input');
 			input.placeholder = owner.name + '에게 피드백';
 			input.setAttribute('aria-label', input.placeholder);
 			input.maxLength = 20000;
-			const files = [];
+			const files = source ? source.kept.files : [];
+			if (source) {
+				input.value = source.kept.text;
+				input.addEventListener('input', () => { source.kept.text = input.value; });
+			}
 			const previews = el('div', 'previews');
 			const showPreviews = () => drawAttachmentPreviews(previews, files, showPreviews);
+			showPreviews();
 			const { picker, attach } = attachPicker(() => files, showPreviews, input);
 			const send = button('primary', '피드백 보내기', async () => {
 				const message = input.value;
@@ -9228,15 +9319,25 @@
 				send.disabled = input.readOnly = previews.inert = attach.disabled = true;
 				try {
 					const attachments = attachmentPayload(withPickFiles(owner.id, message, files));
-					await api('/api/review-feedback', { issueKey, previous: 'review', sessionId: owner.id, message: withPicks(owner.id, message), attachments }, uploadTimeout(attachments));
+					const task = source && await checkReportDestination(source.report, source.route);
+					const prefix = source ? '[보고 피드백] ' + source.report.id + (source.ref ? ' · ' + source.ref.name : '') + '\n' : '';
+					const text = withPicks(owner.id, prefix + message);
+					if (source && !task) {
+						await api('/api/send', { sessionId: owner.id, text, attachments }, uploadTimeout(attachments));
+					} else {
+						await api(task && task.status !== 'review' ? '/api/board/feedback' : '/api/review-feedback', { issueKey, previous: task?.status || 'review', sessionId: owner.id, message: text, attachments, reportFile: source?.ref }, uploadTimeout(attachments));
+					}
 					releaseAttachments(files);
 					closeQuestions(owner.id, message);
+					if (source) reportReplies.delete(source.place);
 					close();
-					toast('검토 피드백 전송 완료');
-					refreshTask();
+					toast('피드백 전송 완료');
+					if (!source) refreshTask();
 				} catch (error) {
-					toast(error.message || '피드백 전송 실패');
 					send.disabled = input.readOnly = previews.inert = attach.disabled = false;
+					toast(error.message || '피드백 전송 실패');
+					// 쓰는 사이 담당이나 일감이 바뀌었다. 쓴 글과 첨부를 들고 새로 받을 곳을 연다.
+					if (error.moved && await openReportFeedback(source.report, source.ref)) close();
 				}
 			});
 			const line = el('div', 'attach-line');
@@ -9445,7 +9546,7 @@
 			list.appendChild(reportRow(report, !!match && match[1] === report.id));
 			const previews = reportPreviews(report);
 			if (previews) list.appendChild(previews);
-			if (report.kind === 'done') list.appendChild(reportFeedbackButton(report));
+			if (isShownReport(report)) list.appendChild(reportFeedbackButton(report));
 		});
 		restorePosition(list, position);
 	}
@@ -9599,7 +9700,7 @@
 			try {
 				const selection = picked?.kind === chosen ? picked : state.newDraft.settings;
 				const settings = selection?.kind === chosen ? { model: selection.model, effort: selection.effort, permissionMode: selection.permissionMode } : {};
-				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, reportFile: draft.reportFile, cwd: folder.value.trim(), ...settings,
+				const result = await api('/api/create', { kind: chosen, name: name.value.trim(), firstMessage: message.value, reportFile: draft.reportFile, reportFeedback: draft.reportFeedback, cwd: folder.value.trim(), ...settings,
 					...(newAttachments.length ? { attachments: attachmentPayload(newAttachments) } : {}) }, uploadTimeout(newAttachments));
 				if (state.newDraft !== draft) { toast('세션을 만들었습니다.'); return; }
 				releaseAttachments(newAttachments);
@@ -11748,6 +11849,7 @@
 
 	function renderForSnapshot() {
 		drawTopUsage();
+		document.querySelectorAll('.report-feedback').forEach(node => node.relabel());
 		const hash = location.hash || '#/';
 		if (state.sessionId) {
 			updateChatHeader();

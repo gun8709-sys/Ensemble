@@ -123,11 +123,12 @@ export function NewSessionDialog() {
 					task.purpose && task.purpose !== task.title ? '원래 요청\n' + task.purpose : '',
 					'새 요청\n' + feedback.trim(),
 				].filter(Boolean).join('\n\n') : [
-					'[완료 보고서 피드백] ' + report?.label,
+					'[보고서 피드백] ' + report?.label,
 					'참고할 이전 보고서\n' + report?.body,
 					'새 요청\n' + feedback.trim(),
 				].join('\n\n');
-				const sent = await attempt(hub.sendMessage(session.id, message, attachments).then(() => true), '새 세션에 보내지 못해 입력창에 남겼습니다');
+				// 보고 피드백은 새 일감이다. 보고 글에 적힌 옛 일감 번호로 그 일감을 다시 열지 않는 길로 보낸다.
+				const sent = await attempt((task ? hub.sendMessage(session.id, message, attachments) : hub.sendBetweenSessions(undefined, session.id, message, undefined, attachments)).then(() => true), '새 세션에 보내지 못해 입력창에 남겼습니다');
 				if (!sent) {
 					setDraft('chat:' + session.id, message);
 					updateAttachments('chat:' + session.id, () => attachments);
@@ -154,7 +155,7 @@ export function NewSessionDialog() {
 				) : (
 					<>
 						{followUp && <div {...(creating ? {} : dropProps)} className={cx('rounded-lg', dragging && 'ring-2 ring-accent')}><Field label={task ? task.issueKey + ' · ' + task.title : report?.label ?? '보고서 피드백'}>
-							<textarea value={feedback} disabled={creating} autoFocus onPaste={onPaste} placeholder="완료한 작업에 대한 피드백 입력"
+							<textarea value={feedback} disabled={creating} autoFocus onPaste={onPaste} placeholder={task ? '완료한 작업에 대한 피드백 입력' : '보고에 대한 피드백 입력'}
 								onChange={event => setFeedback(event.target.value)} className={inputClass + ' min-h-20 py-2'} />
 						</Field>
 							<div className="mt-1 flex items-end gap-1">

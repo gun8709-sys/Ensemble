@@ -1,3 +1,4 @@
+import type { ISessionReport } from '@core/sessionHub';
 import { ExternalLink, FolderOpen, PencilLine, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -13,7 +14,7 @@ interface VideoSource {
 	path: string;
 	src: string;
 	sessionId?: string;
-	reportText?: string;
+	feedbackReport?: ISessionReport;
 }
 
 let current: VideoSource | undefined;
@@ -31,7 +32,7 @@ export function setVideo(source?: VideoSource): void {
 	}
 }
 
-export function openVideoViewer(path: string, sessionId?: string, reportText?: string): void {
+export function openVideoViewer(path: string, sessionId?: string, feedbackReport?: ISessionReport): void {
 	const src = localVideoUrl(path);
 	if (!src) {
 		toast('PC 드라이브에 있는 영상만 열 수 있습니다', 'error');
@@ -39,10 +40,10 @@ export function openVideoViewer(path: string, sessionId?: string, reportText?: s
 	}
 	// 보고 카드에서 재생하던 영상을 멈춘다. 그대로 두면 보기 창과 소리가 겹친다.
 	document.querySelectorAll('video').forEach(video => video.pause());
-	setVideo({ src, path, sessionId, reportText });
+	setVideo({ src, path, sessionId, feedbackReport });
 }
 
-function Viewer({ src, path, sessionId, reportText }: VideoSource) {
+function Viewer({ src, path, sessionId, feedbackReport }: VideoSource) {
 	const player = useRef<HTMLVideoElement>(null);
 	const [ready, setReady] = useState(false);
 	const [failed, setFailed] = useState(false);
@@ -72,7 +73,7 @@ function Viewer({ src, path, sessionId, reportText }: VideoSource) {
 				toast('프레임을 불러온 뒤 다시 시도하세요', 'info');
 				return;
 			}
-			openMediaFeedback(canvas, path, sessionId, video.currentTime, reportText);
+			openMediaFeedback(canvas, path, sessionId, video.currentTime, feedbackReport);
 		} catch {
 			toast('현재 영상 프레임을 캡처하지 못했습니다', 'error');
 		}

@@ -27,9 +27,9 @@ const inFolder = (path: string) => (event: React.MouseEvent) => {
 	native?.showItemInFolder(path);
 };
 
-/** 파일 하나를 새 세션에서 피드백하는 단추. 완료 보고에만 있다. */
-function FeedbackButton({ file, onFeedback, overlay }: { file: ReportFile; onFeedback: () => void; overlay?: boolean }) {
-	const label = `${file.name} · 새 세션으로 피드백`;
+/** 보고와 같은 대상으로 파일 피드백을 보낸다. */
+function FeedbackButton({ file, onFeedback, overlay, label: action }: { label: string; file: ReportFile; onFeedback: () => void; overlay?: boolean }) {
+	const label = `${file.name} · ${action}`;
 	return (
 		<Tip label={label}>
 			<button type="button" aria-label={label} onClick={event => { event.stopPropagation(); onFeedback(); }}
@@ -66,13 +66,11 @@ function VideoTile({ file, src, onOpen, feedback }: { file: ReportFile; src: str
  * 보고에 딸린 파일을 종류별로 깐다. onFeedback 은 files 의 자리(index)를 받는다.
  * inlined: 펼친 본문에 이미 그려진 그림의 주소 (소문자, 되풀이하지 않는다). labels: 보고 글에 적힌 그림 설명 (경로 → 설명).
  */
-export function ReportMedia({ report, inlined, labels, onFeedback }: { report: ISessionReport; inlined?: ReadonlySet<string>; labels?: ReadonlyMap<string, string>; onFeedback: (index: number) => void }) {
+export function ReportMedia({ report, inlined, labels, onFeedback, feedbackLabel }: { feedbackLabel: string; report: ISessionReport; inlined?: ReadonlySet<string>; labels?: ReadonlyMap<string, string>; onFeedback: (index: number) => void }) {
 	const files = report.files ?? [];
 	if (!files.length) {
 		return null;
 	}
-	const done = report.kind === 'done';
-	const reportText = done ? report.text : undefined;
 	const at = (file: ReportFile) => files.indexOf(file);
 	const images = files.flatMap(file => {
 		const src = file.kind === 'image' ? localImageUrl(file.path) : undefined;
@@ -87,7 +85,7 @@ export function ReportMedia({ report, inlined, labels, onFeedback }: { report: I
 	const models = files.filter(file => isModelPath(file.path));
 	const rest = files.filter(file => !images.some(image => image.file === file) && !videos.some(video => video.file === file) && !models.includes(file));
 	const gallery: IViewerImage[] = images.map(({ file, src }) => ({ src, name: nameOf(file), path: file.path }));
-	const openImage = (file: ReportFile) => openImageViewer(gallery, images.findIndex(image => image.file === file), report.sessionId, reportText);
+	const openImage = (file: ReportFile) => openImageViewer(gallery, images.findIndex(image => image.file === file), report.sessionId, report);
 	const more = tiles.length - MAX_TILES;
 	return (
 		<div className="@container mt-2 space-y-2">
@@ -102,7 +100,7 @@ export function ReportMedia({ report, inlined, labels, onFeedback }: { report: I
 										: labels?.get(file.path) && <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-2 py-0.5 text-left text-[11px] text-white">{labels.get(file.path)}</span>}
 								</button>
 							</Tip>
-							{done && !(index === MAX_TILES - 1 && more > 0) && <span className="absolute right-1.5 top-1.5"><FeedbackButton file={file} overlay onFeedback={() => onFeedback(at(file))} /></span>}
+							{!(index === MAX_TILES - 1 && more > 0) && <span className="absolute right-1.5 top-1.5"><FeedbackButton label={feedbackLabel} file={file} overlay onFeedback={() => onFeedback(at(file))} /></span>}
 						</div>
 					))}
 				</div>
@@ -110,8 +108,8 @@ export function ReportMedia({ report, inlined, labels, onFeedback }: { report: I
 			{videos.length > 0 && (
 				<div className={cx('grid gap-2', videos.length > 1 && '@min-[34rem]:grid-cols-2')}>
 					{videos.map(({ file, src }) => (
-						<VideoTile key={file.path} file={file} src={src} onOpen={() => openVideoViewer(file.path, report.sessionId, reportText)}
-							feedback={done && <FeedbackButton file={file} onFeedback={() => onFeedback(at(file))} />} />
+						<VideoTile key={file.path} file={file} src={src} onOpen={() => openVideoViewer(file.path, report.sessionId, report)}
+							feedback={<FeedbackButton label={feedbackLabel} file={file} onFeedback={() => onFeedback(at(file))} />} />
 					))}
 				</div>
 			)}
@@ -119,7 +117,7 @@ export function ReportMedia({ report, inlined, labels, onFeedback }: { report: I
 				<div className={cx('grid gap-2', models.length > 1 && '@min-[34rem]:grid-cols-2')}>
 					{models.map(file => (
 						<div key={file.path} className="flex min-w-0 items-center gap-1 rounded-xl border border-line grad-soft pr-2">
-							<button type="button" onClick={event => { event.stopPropagation(); openModelViewer(file.path, report.sessionId, reportText); }} onContextMenu={inFolder(file.path)} title={file.path}
+							<button type="button" onClick={event => { event.stopPropagation(); openModelViewer(file.path, report.sessionId, report); }} onContextMenu={inFolder(file.path)} title={file.path}
 								className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-2 text-left hover:text-accent">
 								<span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-panel text-accent"><Box size={26} strokeWidth={1.5} /></span>
 								<span className="min-w-0">
@@ -127,7 +125,7 @@ export function ReportMedia({ report, inlined, labels, onFeedback }: { report: I
 									<span className="block truncate text-[11.5px] text-muted">3D 모델 · 눌러서 돌려 보기</span>
 								</span>
 							</button>
-							{done && <FeedbackButton file={file} onFeedback={() => onFeedback(at(file))} />}
+							<FeedbackButton label={feedbackLabel} file={file} onFeedback={() => onFeedback(at(file))} />
 						</div>
 					))}
 				</div>
@@ -142,7 +140,7 @@ export function ReportMedia({ report, inlined, labels, onFeedback }: { report: I
 									<button type="button" onClick={event => { event.stopPropagation(); openLocalFile(file.path); }} onContextMenu={inFolder(file.path)}
 										className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line bg-sunken px-2 text-[11.5px] text-muted hover:text-fg"><Icon size={13} className="shrink-0" /><span className="truncate">{file.name}</span></button>
 								</Tip>
-								{done && <FeedbackButton file={file} onFeedback={() => onFeedback(at(file))} />}
+								<FeedbackButton label={feedbackLabel} file={file} onFeedback={() => onFeedback(at(file))} />
 							</div>
 						);
 					})}

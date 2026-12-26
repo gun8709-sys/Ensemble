@@ -7,14 +7,18 @@ import { findMarkdownLinks } from '@core/markdownPaths';
 import type { ISessionReport } from '@core/sessionHub';
 import { Tip } from '../components/Floating';
 import { Markdown } from '../components/Markdown';
-import { Chip, EASE, Empty, Segmented } from '../components/ui';
+import { checkReportTarget, reportTarget } from '../lib/reportFeedback';
+import { useDraft } from '../lib/drafts';
+import { pickedFiles, withPicks } from '../lib/openPicks';
+import { dropAttachments } from '../lib/attachments';
+import { Chip, Dialog, EASE, Empty, Segmented } from '../components/ui';
 import { ReportMedia } from '../components/ReportMedia';
 import { hub } from '../lib/engine';
 import { cx, formatAgo, formatClock, formatDuration } from '../lib/format';
 import { openNewSession } from './NewSession';
 import { useNow } from '../lib/hooks';
 import { navigate, openChat } from '../lib/nav';
-import { attempt, getState, useStore } from '../lib/store';
+import { attempt, getState, toast, useStore } from '../lib/store';
 
 type FeedKind = 'done' | 'failed' | 'progress' | 'answer';
 
@@ -84,20 +88,70 @@ function IssueChip({ issueKey }: { issueKey: string }) {
 	);
 }
 
+/** 새 세션 창과 초안을 함께 쓴다. 닫았다 다시 열거나, 쓰는 사이 일감이 완료되어 새 세션으로 바뀌어도 쓴 글이 남는다. */
+const draftId = (report: ISessionReport, index?: number) => index === undefined ? report.id : report.id + ':' + index;
+
+function ReportReply({ report, owner, index, close, reopen }: { report: ISessionReport; owner: { id: string; name: string }; index?: number; close: () => void; reopen: () => void }) {
+	const [text, setText, clearText] = useDraft('follow-up:report:' + draftId(report, index));
+	const [sending, setSending] = useState(false);
+	const file = index === undefined ? undefined : report.files?.[index];
+	const send = async () => {
+		if (sending || !text.trim()) return;
+		setSending(true);
+		try {
+			const { session, review } = await checkReportTarget(report);
+			if (session?.id !== owner.id) {
+				toast('받는 곳이 바뀌었습니다. 확인하고 다시 보내세요.', 'info');
+				reopen();
+				return;
+			}
+			const message = ['[보고 피드백] ' + (report.issueKey || report.sessionName) + ' · ' + formatClock(report.ts), file?.path, text.trim()].filter(Boolean).join('\n');
+			// 먼저 골라 둔 질문의 답도 함께 보낸다 (일감 상세의 피드백과 같다).
+			const files = pickedFiles(owner.id, message);
+			await hub.sendBetweenSessions(undefined, owner.id, withPicks(owner.id, message), review ? report.issueKey : undefined, files);
+			dropAttachments(files);
+			clearText();
+			toast(owner.name + '에 피드백을 보냈습니다', 'ok');
+			close();
+		} catch (error) {
+			toast(error instanceof Error ? error.message : '피드백을 보내지 못했습니다', 'error');
+			setSending(false);
+		}
+	};
+	return <Dialog open title="담당 세션에 피드백" onClose={() => { if (!sending) close(); }}>
+		<div className="space-y-3">
+			<div className="break-all text-sm">{owner.name} · {file?.name || report.issueKey || report.sessionName}</div>
+			<textarea autoFocus rows={4} value={text} readOnly={sending} onChange={event => setText(event.target.value)} placeholder="피드백 입력" className="w-full rounded-lg border border-line bg-sunken p-3 text-sm" />
+			<div className="flex justify-end"><button disabled={sending || !text.trim()} onClick={() => void send()} className="rounded-lg bg-accent px-3 py-2 text-sm text-white disabled:opacity-50">피드백 보내기</button></div>
+		</div>
+	</Dialog>;
+}
+
 export function ReportItem({ report, dense }: { report: ISessionReport; dense?: boolean }) {
 	const [open, setOpen] = useState(false);
 	const [body, setBody] = useState<string | undefined>();
-	const feedback = async (index?: number) => {
+	// 일감 상세에서는 쓰는 사이 새 보고가 오면 이 칸의 보고가 바뀐다. 누른 보고를 붙들어 둔다.
+	const [reply, setReply] = useState<{ report: ISessionReport; owner: { id: string; name: string }; index?: number }>();
+	const fresh = useStore(state => reportTarget(report, state.tasks, state.snapshot?.sessions ?? []) === 'new');
+	const feedbackLabel = fresh ? '새 세션으로 피드백' : '담당 세션에 피드백';
+	const feedback = async (index?: number, about = report) => {
+		const target = await attempt(checkReportTarget(about), '피드백 대상을 확인하지 못했습니다');
+		if (!target) return;
+		if (target.session) {
+			setReply({ report: about, owner: target.session, index });
+			return;
+		}
 		// 누를 때만 읽는다. 여기서 세션을 지켜보면 세션 상태가 바뀔 때마다(1초에도 여러 번) 보고 카드를 모두 다시 그린다.
-		const source = getState().snapshot?.sessions.find(session => session.id === report.sessionId);
-		const file = index === undefined ? undefined : report.files?.[index];
-		const full = report.long && body === undefined
-			? await attempt(hub.getReport(report.id), '보고 전문을 받지 못했습니다') : undefined;
-		const content = full?.body ?? body ?? report.text;
+		const source = getState().snapshot?.sessions.find(session => session.id === about.sessionId);
+		const file = index === undefined ? undefined : about.files?.[index];
+		const read = about === report ? body : undefined;
+		const full = about.long && read === undefined
+			? await attempt(hub.getReport(about.id), '보고 전문을 받지 못했습니다') : undefined;
+		const content = full?.body ?? read ?? about.text;
 		openNewSession({
-			cwd: source?.cwd, reportId: file ? report.id + ':' + index : report.id,
-			label: file?.name || (report.sessionName || '완료 보고서') + ' · ' + formatClock(report.ts),
-			body: file ? '피드백 대상 원본\n' + file.path + '\n\n' + content : [content, ...new Set(report.files?.map(file => file.path).filter(path => !content.includes(path)))].join('\n'),
+			cwd: source?.cwd, reportId: draftId(about, file && index),
+			label: file?.name || (about.sessionName || '보고서') + ' · ' + formatClock(about.ts),
+			body: file ? '피드백 대상 원본\n' + file.path + '\n\n' + content : [content, ...new Set(about.files?.map(file => file.path).filter(path => !content.includes(path)))].join('\n'),
 		});
 	};
 	const kind = KIND[report.kind as FeedKind] ?? KIND.done;
@@ -156,10 +210,10 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 						</button>
 					</Tip>
 				)}
-				{report.kind === 'done' && <Tip label="새 세션에서 보고서 피드백 시작">
-					<button type="button" aria-label="새 세션에서 보고서 피드백 시작" className="shrink-0 rounded p-1 text-accent hover:bg-sunken"
+				<Tip label={feedbackLabel}>
+					<button type="button" aria-label={feedbackLabel} className="shrink-0 rounded p-1 text-accent hover:bg-sunken"
 						onClick={event => { event.stopPropagation(); void feedback(); }}><MessageSquareReply size={15} /></button>
-				</Tip>}
+				</Tip>
 				{report.sessionId && (
 					<Tip label="대화 열기">
 						<button type="button" onClick={event => { event.stopPropagation(); openChat(report.sessionId!); }} className="shrink-0 text-faint opacity-70 transition-opacity hover:text-fg group-hover:opacity-100" aria-label="대화 열기"><ArrowUpRight size={13} /></button>
@@ -173,14 +227,15 @@ export function ReportItem({ report, dense }: { report: ISessionReport; dense?: 
 				onPointerDown={foldable && !open ? onPress : undefined}
 				onClick={foldable && !open ? onFoldClick : undefined}
 			>
-				<Markdown reportText={report.kind === 'done' ? body ?? report.text : undefined} sessionId={report.sessionId} text={open ? body ?? report.text : brief.rest} />
+				<Markdown feedbackReport={body ? { ...report, text: body } : report} sessionId={report.sessionId} text={open ? body ?? report.text : brief.rest} />
 			</div>
 			{foldable && (
 				<button type="button" onClick={() => void toggle()} className="mt-1 inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-faint hover:bg-sunken hover:text-fg">
 					<ChevronDown size={12} className={cx('transition-transform', open && 'rotate-180')} />{open ? '접기' : '전체 보기'}
 				</button>
 			)}
-			<ReportMedia report={report} inlined={open ? drawn : undefined} labels={brief.labels} onFeedback={index => void feedback(index)} />
+			{reply && <ReportReply {...reply} close={() => setReply(undefined)} reopen={() => { setReply(undefined); void feedback(reply.index, reply.report); }} />}
+			<ReportMedia feedbackLabel={feedbackLabel} report={report} inlined={open ? drawn : undefined} labels={brief.labels} onFeedback={index => void feedback(index)} />
 		</motion.div>
 	);
 }

@@ -3555,12 +3555,15 @@ export class SessionHubCore implements Omit<ISessionHubService, ModuleHubMethod>
 		}
 		const from = fromSessionId ? this.runtimes.get(fromSessionId) : undefined;
 		if (!from) {
-			// 사용자가 보드·흐름에서 보낸 피드백이다.
-			this.assertAvailable(to.record.issueKey);
+			// 사용자가 보드·흐름·보고에서 보낸 피드백이다. 앞 피드백을 고치는 중이면 대화에서 덧붙인 말처럼 받는다.
+			if (!this.fixesFeedback(to)) { this.assertAvailable(to.record.issueKey); }
 			if (to.record.issueKey) {
 				this.appendTaskEvent({ issueKey: to.record.issueKey, kind: 'feedback', summary: oneLine(text), sessionId: toSessionId, sessionName: to.record.name, toSessionId });
 			}
-			await this.sendMessage(toSessionId, text, feedbackFiles);
+			// 글머리에 적힌 일감에 대한 말이다. 본문이나 파일 경로에 다른 일감 번호가 있어도 그 일감으로 옮기지 않는다.
+			const addressed = addressedTaskKey(text);
+			const adoptKey = addressed && this.journal.statusOf(addressed) !== undefined ? addressed : undefined;
+			await this.submit(to, text, feedbackFiles, { chat: true, adopt: !!adoptKey, adoptKey });
 			return;
 		}
 		await this.receiveFromSession(to, { id: from.record.id, name: from.record.name }, text);

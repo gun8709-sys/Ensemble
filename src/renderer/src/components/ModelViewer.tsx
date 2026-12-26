@@ -1,3 +1,4 @@
+import type { ISessionReport } from '@core/sessionHub';
 // 3D 모델(.glb·.fbx·.obj) 보기 창. 원본을 엔진(hub.readModelFile, 상한 GLB 256MB · FBX·OBJ 128MB)으로 읽어 modelViewer.js 의 window.ensembleModelViewer 에 넘긴다.
 // 뷰어 코드(three)는 처음 열 때만 불러온다.
 
@@ -14,7 +15,7 @@ import { isMediaFeedbackOpen, openModelFeedback } from './MediaFeedback';
 
 interface ModelSource {
 	sessionId?: string;
-	reportText?: string;
+	feedbackReport?: ISessionReport;
 	path: string;
 	/** 몇 번째로 열었는지. 보는 중에 같은 파일을 다시 놓으면(다시 내보낸 모델) 새로 읽는다. */
 	turn: number;
@@ -36,7 +37,7 @@ function setModel(source?: ModelSource): void {
 	}
 }
 
-export function openModelViewer(path: string, sessionId?: string, reportText?: string): void {
+export function openModelViewer(path: string, sessionId?: string, feedbackReport?: ISessionReport): void {
 	if (!isReadableModelPath(path)) {
 		toast('PC 드라이브에 있는 3D 파일만 열 수 있습니다', 'error');
 		return;
@@ -45,17 +46,17 @@ export function openModelViewer(path: string, sessionId?: string, reportText?: s
 		toast('3D 모델 보기 기능이 꺼져 있습니다. 설정 › 기능에서 켜세요', 'error');
 		return;
 	}
-	setModel({ path, sessionId, reportText, turn: ++turns });
+	setModel({ path, sessionId, feedbackReport, turn: ++turns });
 }
 
-function Viewer({ path, sessionId, reportText }: ModelSource) {
+function Viewer({ path, sessionId, feedbackReport }: ModelSource) {
 	const [capture, setCapture] = useState<ModelCapture>();
 	const canMark = useModule('media-feedback');
 	function feedback() {
 		if (!capture) return;
 		try {
 			const { image, detail } = capture();
-			openModelFeedback(image, path + detail, () => setModel(), sessionId, reportText);
+			openModelFeedback(image, path + detail, () => setModel(), sessionId, feedbackReport);
 		} catch {
 			toast('현재 3D 화면을 캡처하지 못했습니다', 'error');
 		}

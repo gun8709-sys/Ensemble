@@ -1363,6 +1363,17 @@ export class MobileConnectCore implements IMobileConnectService {
 		return values;
 	}
 
+	/** 피드백할 보고의 파일을 글머리에 적는다. 휴대폰에는 경로를 노출하지 않고 보고에 기록된 원본만 지정한다. */
+	private async reportFileLead(value: unknown): Promise<string> {
+		if (value === undefined) { return ''; }
+		const ref = value as { id?: string; index?: number; name?: string } | null;
+		const index = ref?.index;
+		const report = typeof ref?.id === 'string' && /^[\w-]{1,80}$/.test(ref.id) ? await this.options.hub.getReport(ref.id) : undefined;
+		const file = report && (report.kind === 'done' || report.kind === 'progress' || report.kind === 'answer' || report.kind === 'failed') && typeof index === 'number' && Number.isInteger(index) && index >= 0 ? report.files?.[index] : undefined;
+		if (!file || file.name !== ref?.name) { throw new RequestError(400, '보고서의 첨부 파일을 다시 선택하세요.'); }
+		return '피드백 대상 원본\n' + file.path + '\n\n';
+	}
+
 	/** 관리 화면 한 장에 필요한 것: 일감 카드(안에 일하는 세션들), 답을 기다리는 질문, 최근 보고, AI 별 사용량. */
 	private async overview(): Promise<object> {
 		const hub = this.options.hub;
@@ -1416,6 +1427,11 @@ export class MobileConnectCore implements IMobileConnectService {
 				cards: question.cards,
 				answered: question.answered,
 				entry: mobileQuestion(question.sessionId, question.entry),
+			})),
+			// 보고 종류와 별개로, 아직 열린 일감의 현재 담당을 전달한다. 담당이 없는 일감은 싣지 않는다 (피드백은 새 세션이 받는다).
+			reportOwners: Object.fromEntries(tasks.filter(task => task.status !== 'done').flatMap(task => {
+				const work = taskWorkSession(task.sessionIds, task.issueKey, byId);
+				return work?.working ? [[task.issueKey, work.id]] : [];
 			})),
 			reports: reports.map(mobileReport),
 		};
@@ -1783,11 +1799,14 @@ export class MobileConnectCore implements IMobileConnectService {
 						throw new RequestError(409, '담당 세션을 다시 확인하세요.');
 					}
 					const files = phoneAttachments(data['attachments']);
+					// 오래되어 지워진 보고면 이름만 적힌 채 보낸다.
+					const lead = await this.reportFileLead(data['reportFile']).catch(() => '');
+					const body = lead.length + message.length > 20000 ? message : lead + message;
 					if (review) {
-						if (files.length) await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey, files);
-						else await tasksHub.sendBetweenSessions(undefined, owner.id, message, issueKey);
+						if (files.length) await tasksHub.sendBetweenSessions(undefined, owner.id, body, issueKey, files);
+						else await tasksHub.sendBetweenSessions(undefined, owner.id, body, issueKey);
 					} else {
-						const text = '[' + issueKey + '] 피드백: ' + message;
+						const text = '[' + issueKey + '] 피드백: ' + body;
 						if (files.length) await tasksHub.sendBetweenSessions(undefined, owner.id, text, undefined, files);
 						else await tasksHub.sendBetweenSessions(undefined, owner.id, text);
 					}
@@ -2127,18 +2146,13 @@ export class MobileConnectCore implements IMobileConnectService {
 					throw new RequestError(400, 'PC에 있는 로컬 작업 폴더의 절대 경로를 확인하세요.');
 				}
 				let firstMessage = text('firstMessage');
-				// 휴대폰에는 경로를 노출하지 않고 보고에 기록된 원본만 지정한다.
-				if (data['reportFile'] !== undefined) {
-					const ref = data['reportFile'] as { id?: string; index?: number; name?: string } | null;
-					const index = ref?.index;
-					const report = typeof ref?.id === 'string' && /^[\w-]{1,80}$/.test(ref.id) ? await hub.getReport(ref.id) : undefined;
-					const file = report?.kind === 'done' && typeof index === 'number' && Number.isInteger(index) && index >= 0 ? report.files?.[index] : undefined;
-					if (!file || file.name !== ref?.name) throw new RequestError(400, '보고서의 첨부 파일을 다시 선택하세요.');
-					firstMessage = '피드백 대상 원본\n' + file.path + '\n\n' + firstMessage;
-				}
+				firstMessage = await this.reportFileLead(data['reportFile']) + firstMessage;
 				const session = await hub.createSession({ kind, cwd, name: text('name').slice(0, 80) || undefined, ...await this.creationChoices(kind, data) });
 				const files = phoneAttachments(data['attachments']);
-				if (firstMessage.trim() || files.length) {
+				if (data['reportFeedback'] === true && firstMessage.trim()) {
+					// 보고 글에 적힌 옛 일감 번호로 그 일감을 다시 열지 않고 새 일감으로 받는다.
+					await hub.sendBetweenSessions(undefined, session.id, firstMessage, undefined, files);
+				} else if (firstMessage.trim() || files.length) {
 					await hub.sendMessage(session.id, firstMessage, files);
 				}
 				return { id: session.id };
