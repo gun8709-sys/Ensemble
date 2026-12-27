@@ -95,4 +95,16 @@ test('도구가 다 있을 때만 안내하고, 세션 종류에 맞는 방법�
 	assert.match(lines('codex'), /node_repl[^]*대화 기록 파일에도[^]*levels\.mjs/);
 	assert.match(lines('claude'), /들을 수 없으니[^]*levels\.mjs/);
 	assert.doesNotMatch(lines('claude'), /node_repl/);
+	const kinds = ['codex', 'claude'];
+	const plain = kinds.map(lines);
+	for (const text of plain) { assert.doesNotMatch(text, /auto\.mjs/); }
+	await writeFile(join(dir, 'auto.mjs'), '');
+	kinds.forEach((kind, index) => {
+		assert.ok(lines(kind).startsWith(plain[index] + '\n')); // 듣기 안내는 그대로 두고 뒤에 붙인다.
+		const added = lines(kind).slice(plain[index].length);
+		assert.match(added, /도우미에 맡기지[^]*README\.md[^]*먼저 읽고[^]*auto\.mjs[^]*길이는 묻지/);
+		assert.match(added, /READY[^]*바로 재생해도[^]*RECORDING[^]*SAVED·NO_FILE·오류가 나올 때까지 같은 차례/);
+	});
+	await removeDir(join(dir, 'listen.exe'));
+	for (const kind of kinds) { assert.equal(lines(kind), ''); }
 });
