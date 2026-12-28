@@ -6039,6 +6039,37 @@
 		});
 	}
 
+	/** 카드를 연 누름 뒤 이 시간 안에 같은 자리를 또 누르면 이어 누른 것으로 본다. */
+	const BOARD_TAP_GUARD_MS = 500;
+
+	/**
+	 * 화면이 바뀐 직후 같은 자리를 이어 눌러 질문에 답하거나 권한을 허용하지 않게 한다. 세 번 넘게 이어 눌러도 막는다.
+	 * 타이머가 아니라 누른 시각(timeStamp)으로 가른다. 대화를 그리느라 늦게 처리돼도 같다.
+	 */
+	function guardBoardTap(event) {
+		if (!event.detail) return;
+		const { clientX, clientY } = event;
+		let last = event.timeStamp;
+		const guard = next => {
+			if (next.timeStamp - last > BOARD_TAP_GUARD_MS) {
+				window.removeEventListener('click', guard, true);
+			} else if (next.detail && Math.hypot(next.clientX - clientX, next.clientY - clientY) <= 24) {
+				last = next.timeStamp;
+				next.preventDefault();
+				next.stopPropagation();
+			}
+		};
+		window.addEventListener('click', guard, true);
+	}
+
+	/** 빈 곳을 누르기 시작한 카드의 ID. 일하는 카드는 누르는 사이에도 새로 그려지므로 카드 노드에 두지 않는다. */
+	let boardPress = '';
+
+	/** 글을 치던 중이라 화면 자판이 올라와 있는지. 이때 빈 곳을 누르면 자판만 내린다. */
+	function typing() {
+		return !!document.activeElement?.matches('textarea, input:not([type=checkbox])') && (window.visualViewport?.height ?? window.innerHeight) < screen.height * 0.75;
+	}
+
 	/** 일감 하나: 진행률과 지금 하는 일이 먼저, 자잘한 정보와 단추는 뒤에. */
 	function boardCard(card, report) {
 		const key = card.issueKey;
@@ -6072,7 +6103,22 @@
 		node.appendChild(top);
 
 		const title = act('title', el('a', 'board-title'));
-		title.href = key ? '#/t/' + encodeURIComponent(key) : '#/s/' + card.mainId;
+		const detail = key && '#/t/' + encodeURIComponent(key);
+		const destination = card.mainId ? '#/s/' + card.mainId : detail;
+		if (destination) title.href = destination;
+		// 단추에서 누르기 시작해 밖에서 놓은 경우와 세션·보고 링크는 카드 이동에서 제외한다.
+		const blank = target => !target.closest('a, button, label, input');
+		node.addEventListener('pointerdown', event => { boardPress = blank(event.target) && !typing() ? card.id : ''; }, true);
+		node.addEventListener('pointercancel', () => { boardPress = ''; });
+		node.addEventListener('click', event => {
+			if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+			if (event.target.closest('.board-title, .board-row, .board-report')) {
+				guardBoardTap(event);
+			} else if (boardPress === card.id && blank(event.target) && destination) {
+				guardBoardTap(event);
+				location.hash = destination;
+			}
+		});
 		title.append(el('span', 'task-title', card.title), svgIcon('chevron'));
 		node.appendChild(title);
 		if (typeof card.progress === 'number') {
@@ -6134,8 +6180,11 @@
 				actions.appendChild(act('hurry', hurrySessionButton(card.mainId, card.title)));
 			}
 		}
-		if (card.mainId) {
-			actions.appendChild(act('chat', iconButton('message', '담당 대화 열기', () => { location.hash = '#/s/' + card.mainId; })));
+		if (detail) {
+			actions.appendChild(act('detail', iconButton('tasks', '일감 상세 열기', event => {
+				guardBoardTap(event);
+				location.hash = detail;
+			})));
 		}
 		foot.append(facts, actions);
 		node.appendChild(foot);
