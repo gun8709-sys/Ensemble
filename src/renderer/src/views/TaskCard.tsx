@@ -5,11 +5,11 @@ import {
 	AlarmClock, ArrowUpRight, Check, CheckCircle2, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FolderOpen, GitCommitHorizontal, Hourglass, KanbanSquare, Loader2, MessageCircle, MessageCircleQuestion,
 	MessagesSquare, MoreHorizontal, OctagonAlert, Send, Zap,
 } from 'lucide-react';
-import { memo, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { describeWork, type IWorkStep } from '@core/sessionWork';
 import { canInstruct, type ITaskBoardCard, type ITaskBoardSession, type TaskBoardRole } from '@core/taskBoard';
 import { ApproveButton, approveTask } from '../components/ApproveTask';
-import { ContextMenu, Menu, Tip } from '../components/Floating';
+import { closedFloating, ContextMenu, Menu, Tip } from '../components/Floating';
 import { HurryButton, hurryTask, isOpenTask, ReportButton, TASK_STATUS } from '../components/TaskActions';
 import { Bar, Chip, IconButton, KindGlyph, Ring, StateDot } from '../components/ui';
 import { native } from '../lib/engine';
@@ -34,11 +34,37 @@ export function cardLabel(card: ITaskBoardCard): string {
 	return card.issueKey ?? card.title;
 }
 
-function openCard(card: ITaskBoardCard): void {
+/**
+ * 누른 자리에 다른 화면이 온다. 두 번 누르면 둘째 누름이 그 화면의 다른 세션이나 질문의 선택지에 닿으므로 버린다.
+ * 새로 시작한 누름이 오면 그만둔다.
+ */
+function dropSecondClick(): void {
+	const onClick = (event: MouseEvent) => {
+		if (event.detail > 1) {
+			event.preventDefault();
+			event.stopPropagation();
+		} else {
+			window.removeEventListener('click', onClick, true);
+			window.removeEventListener('dblclick', onClick, true);
+		}
+	};
+	window.addEventListener('click', onClick, true);
+	window.addEventListener('dblclick', onClick, true);
+}
+
+function openDetail(card: ITaskBoardCard): void {
 	if (card.issueKey) {
+		dropSecondClick();
 		navigate({ name: 'tasks', issueKey: card.issueKey });
-	} else if (card.mainId) {
+	}
+}
+
+function openCard(card: ITaskBoardCard): void {
+	if (card.mainId) {
+		dropSecondClick();
 		openChat(card.mainId);
+	} else {
+		openDetail(card);
 	}
 }
 
@@ -162,7 +188,7 @@ function SessionLine({ item, title, now, steps }: { item: ITaskBoardSession; tit
 			<button
 				type="button"
 				// ‘더 보기’를 두 번 누르면 둘째 누름이 그 자리에 온 세션 줄에 닿는다.
-				onClick={event => { if (event.detail < 2) { openChat(item.id); } }}
+				onClick={event => { if (event.detail < 2) { dropSecondClick(); openChat(item.id); } }}
 				aria-label={`${ROLE_LABEL[item.role]} ${item.name} 대화 열기`}
 				style={{ paddingLeft: 6 + Math.min(item.depth, 3) * 14 }}
 				className={cx('flex w-full min-w-0 items-start gap-1.5 rounded-lg py-1 pr-1.5 text-left transition-colors hover:bg-sunken', item.questions > 0 && 'bg-warn-soft')}
@@ -220,12 +246,19 @@ interface ITaskCardProps {
 
 const INTERACTIVE = 'button, a, textarea, input, [role="button"], [role="menuitem"]';
 
+/** 카드의 빈 곳에 난 것인지. 카드가 띄운 메뉴에 난 것은 뺀다(포털이어도 React 사건은 카드를 지난다). */
+function onBlank(event: React.SyntheticEvent): boolean {
+	return event.currentTarget.contains(event.target as Node) && !(event.target as Element).closest(INTERACTIVE);
+}
+
 // 카드는 상태가 바뀔 때마다 새로 만들어지므로, 내용이 같으면 다시 그리지 않는다.
 const same = (a: ITaskCardProps, b: ITaskCardProps) => a.height === b.height && frameHeight(a.card, a.width) === frameHeight(b.card, b.width) && a.selected === b.selected && a.selecting === b.selecting && a.instructing === b.instructing && a.onToggle === b.onToggle && a.onInstruct === b.onInstruct
 	&& (a.card === b.card || JSON.stringify(a.card) === JSON.stringify(b.card));
 
 export const TaskCard = memo(function TaskCard({ card, width, height, selected, selecting, instructing, onToggle, onInstruct }: ITaskCardProps) {
 	const [open, setOpen] = useState(false);
+	/** 지금 누름이 빈 곳에서 시작했다. 단추를 누른 채 벗어나거나 메뉴를 닫으려고 누른 것으로는 카드를 열거나 고르지 않는다. */
+	const pressed = useRef(false);
 	const now = useNow(card.working ? 1000 : 30_000);
 	const label = cardLabel(card);
 	const active = isOpenTask(card.status);
@@ -253,7 +286,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 	const hiddenBusy = hidden.filter(item => item.state === 'busy').length;
 
 	const menu = () => [
-		...(card.issueKey ? [{ icon: KanbanSquare, label: '일감 상세 열기', onSelect: () => openCard(card) }] : []),
+		...(card.issueKey ? [{ icon: KanbanSquare, label: '일감 상세 열기', onSelect: () => openDetail(card) }] : []),
 		{ icon: MessagesSquare, label: '담당 대화 열기', onSelect: () => openChat(card.mainId!), disabled: !card.mainId },
 		...(instructable ? [{ icon: Send, label: review ? '검토 피드백 보내기' : '이 일감에 지시하기', onSelect: () => onInstruct(card) }] : []),
 		'divider' as const,
@@ -277,14 +310,15 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 						onToggle(card);
 					}
 				}}
+				onPointerDownCapture={event => { pressed.current = onBlank(event) && !closedFloating(event.nativeEvent); }}
 				onClick={event => {
-					if (selecting && !(event.target as Element).closest(INTERACTIVE)) {
-						onToggle(card);
+					if (!pressed.current || !onBlank(event)) {
+						return;
 					}
-				}}
-				onDoubleClick={event => {
-					if (!selecting && card.mainId && !(event.target as Element).closest(INTERACTIVE)) {
-						openChat(card.mainId);
+					if (selecting) {
+						onToggle(card);
+					} else if (event.detail < 2) {
+						openCard(card);
 					}
 				}}
 				className={cx(
@@ -301,7 +335,8 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 							aria-pressed={selected}
 							disabled={!instructable && !selected}
 							onClick={() => onToggle(card)}
-							className={cx('flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all', selected ? 'border-accent bg-accent text-white' : 'border-line-strong hover:border-accent disabled:opacity-30')}
+							// 네모가 작아 살짝 빗맞으면 카드가 열린다. 보이는 크기는 두고 눌리는 자리만 넓힌다.
+							className={cx('relative flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all before:absolute before:-inset-1.5', selected ? 'border-accent bg-accent text-white' : 'border-line-strong hover:border-accent disabled:opacity-30')}
 						>
 							{selected && <Check size={11} strokeWidth={3} />}
 						</button>
@@ -356,7 +391,7 @@ export const TaskCard = memo(function TaskCard({ card, width, height, selected, 
 						{active && reportId && <ReportButton id={reportId} label={label} size="xs" />}
 						{active && reportId && <HurryButton issueKey={card.issueKey} sessionId={card.mainId} label={label} size="xs" />}
 						{card.status === 'review' && card.issueKey && <ApproveButton task={{ issueKey: card.issueKey, title: card.title }} size="xs" />}
-						{card.mainId && <IconButton icon={ArrowUpRight} size="xs" label="담당 대화 열기" onClick={() => openChat(card.mainId!)} />}
+						{card.issueKey && <IconButton icon={ArrowUpRight} size="xs" label="일감 상세 열기" onClick={() => openDetail(card)} />}
 					</div>
 				</div>
 			</div>

@@ -18,6 +18,14 @@ const GAP = 8;
 const MARGIN = 8;
 const stop = (event: React.SyntheticEvent) => event.stopPropagation();
 
+/** 떠 있는 창을 닫은 마지막 누름. */
+let closing: PointerEvent | undefined;
+
+/** 떠 있는 창을 닫으려고 밖을 누른 것인지. 뒤의 카드가 그 누름에 다른 화면을 열지 않으려고 본다. */
+export function closedFloating(press: PointerEvent): boolean {
+	return press === closing;
+}
+
 function place(anchor: DOMRect, size: { width: number; height: number }, placement: Placement): IPosition {
 	const vw = window.innerWidth;
 	const vh = window.innerHeight;
@@ -273,6 +281,7 @@ export function Hovercard({ content, children, placement = 'bottom', className =
 		const onDown = (event: PointerEvent) => {
 			const target = event.target as Node;
 			if (!layer.current?.contains(target) && !anchor?.contains(target)) {
+				closing = event;
 				setPinned(false);
 				setHover(false);
 			}
@@ -358,6 +367,7 @@ function useDismiss(open: boolean, close: () => void, layer: React.RefObject<HTM
 			const target = event.target as Node;
 			// 메뉴를 연 단추는 누르면 스스로 닫는다. 오른쪽으로 누르면 그 자리의 메뉴가 따로 열리므로 닫는다.
 			if (!layer.current?.contains(target) && (event.button !== 0 || !anchor?.contains(target))) {
+				closing = event;
 				onClose();
 			}
 		};
