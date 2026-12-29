@@ -5198,7 +5198,7 @@
 	} else {
 		window.addEventListener('resize', sizeTopUsage);
 	}
-	// ---- PC 리소스 (맨 위 띠의 칸과 자세히, 설정의 쓰로틀링). 값과 글은 PC 가 정해 보낸다 (common/resourceUsage.ts) ----
+	// ---- PC 리소스 (맨 위 띠의 칸과 자세히, 설정의 리소스 제한). 값과 글은 PC 가 정해 보낸다 (common/resourceUsage.ts) ----
 
 	// picked: 토글을 눌러 PC 의 답을 기다리는 값. 그사이 온 옛 값이 누른 것을 되돌려 보이지 않게 한다.
 	const resources = { data: null, open: false, timer: 0, asking: false, picked: undefined };
@@ -5278,7 +5278,7 @@
 		}
 	}
 
-	/** 자세히: 리소스마다 사용률과 막대, 쓰로틀링 적용. */
+	/** 자세히: 리소스마다 사용률과 막대, 리소스 제한 적용. */
 	function resourceDetail(className) {
 		const box = el('div', 'resource-now ' + className);
 		box.dataset.kind = 'resources';
@@ -5291,7 +5291,7 @@
 			toggle.disabled = true;
 			try {
 				resources.data = await api('/api/resources/throttle', { enabled: toggle.checked });
-				toast(resources.data.throttle ? '쓰로틀링을 켰습니다.' : '쓰로틀링을 껐습니다.');
+				toast(resources.data.throttle ? '리소스 제한을 켰습니다.' : '리소스 제한을 껐습니다.');
 			} catch (error) {
 				toast(error.message || '바꾸지 못했습니다.');
 			} finally {
@@ -5299,7 +5299,7 @@
 			}
 			showResources();
 		});
-		label.append(toggle, el('span', null, '쓰로틀링 적용'));
+		label.append(toggle, el('span', null, '리소스 제한 적용'));
 		box.append(rows, label, el('p', 'usage-note'));
 		fillResources(box);
 		return box;
@@ -5333,10 +5333,10 @@
 			: '맨 위 %는 가장 많이 찬 리소스입니다. 켜면 ' + (data ? data.limit : 90) + '%에 가까울 때 일감을 순서대로 시작합니다.';
 	}
 
-	/** 설정: PC 리소스와 쓰로틀링. */
+	/** 설정: PC 리소스와 리소스 제한. */
 	function resourcesPanel() {
 		const panel = ofModule('resources', el('section', 'panel'));
-		panel.appendChild(el('h3', null, 'PC 리소스 · 쓰로틀링'));
+		panel.appendChild(el('h3', null, '리소스 제한'));
 		panel.appendChild(resourceDetail(''));
 		panel.appendChild(el('p', 'muted', '리소스가 차면 새로 시작할 일을 세워 두고 하나씩 시작합니다. 이미 하고 있는 일은 멈추지 않습니다.'));
 		pollResources();

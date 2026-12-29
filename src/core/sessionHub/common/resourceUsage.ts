@@ -24,7 +24,7 @@ export type ResourceKey = 'cpu' | 'gpu' | 'memory' | 'disk' | 'network';
 export const RESOURCE_LABELS: Readonly<Record<ResourceKey, string>> = { cpu: 'CPU', gpu: 'GPU', memory: '메모리', disk: '디스크', network: '네트워크' };
 export const RESOURCE_KEYS: readonly ResourceKey[] = ['cpu', 'gpu', 'memory', 'disk', 'network'];
 
-/** 쓰로틀링이 넘지 않으려는 사용량(%). */
+/** 리소스 제한이 넘지 않으려는 사용량(%). */
 export const RESOURCE_LIMIT = 90;
 /** 이만큼 차면 새 일을 순서대로 시작한다. 시작한 일이 리소스를 쓰는 데 시간이 걸려 한도보다 앞에서 막는다. */
 export const THROTTLE_AT = 85;
@@ -37,7 +37,7 @@ export const TURN_SHARE = 5;
 export interface IResourceState {
 	/** 아직 재지 못했으면 없다. */
 	readonly usage?: IResourceUsage;
-	/** 쓰로틀링 적용을 켰는지. */
+	/** 리소스 제한 적용을 켰는지. */
 	readonly throttle: boolean;
 	/** 지금 새 일을 순서대로 시작하는 중인지. */
 	readonly tight: boolean;

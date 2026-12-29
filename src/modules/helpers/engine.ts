@@ -280,7 +280,7 @@ export class HelpersModule extends HubModule implements HelpersService {
 		const sample = tasks.length ? await this.measureResources() : undefined;
 		let budget = sample ? this.helperBudget(sample) : 0;
 		const resources = this.hub.use('resources');
-		// 쓰로틀링이 더 적게 띄우게 했으면 CPU·메모리만 적은 줄로는 까닭이 맞지 않는다.
+		// 리소스 제한이 더 적게 띄우게 했으면 CPU·메모리만 적은 줄로는 까닭이 맞지 않는다.
 		const throttled = sample && (resources?.helperRoom() ?? Infinity) < agentRoom(sample) ? resources!.reason() : undefined;
 		const started: IStartedHelper[] = [];
 		const queued: (typeof tasks)[number][] = [];

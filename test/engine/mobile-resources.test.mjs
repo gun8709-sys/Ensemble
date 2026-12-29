@@ -1,10 +1,10 @@
-// 휴대폰의 PC 리소스 자세히: 쓰로틀링 토글이 누른 대로 보이고, 화면을 옮기면 닫힌다.
+// 휴대폰의 PC 리소스 자세히: 리소스 제한 토글이 누른 대로 보이고, 화면을 옮기면 닫힌다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('../../resources/ensemble-mobile/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-const code = src.slice(src.indexOf('	const resources = {'), src.indexOf('	/** 설정: PC 리소스와 쓰로틀링. */'));
+const code = src.slice(src.indexOf('	const resources = {'), src.indexOf('	/** 설정: PC 리소스와 리소스 제한. */'));
 
 /** 화면 요소 흉내. 만든 순서대로 아이를 담고, 이름과 클래스로 찾는다. */
 function el(tag, className, text) {

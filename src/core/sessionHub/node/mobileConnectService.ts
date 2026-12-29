@@ -80,7 +80,7 @@ interface IMobileHub extends Pick<import('../common/sessionHub.js').ISessionHubS
 	/** 관리창 지시를 AI 별 남은 사용량에 따라 나누는 설정 (휴대폰 설정에서 고친다). */
 	setContextOptimization?(value: Partial<IContextOptimization>): Promise<void>;
 	setEconomy?(value: IEconomySettings): Promise<void>;
-	/** PC 리소스 사용량과 쓰로틀링 (맨 위 띠의 리소스 칸). */
+	/** PC 리소스 사용량과 리소스 제한 (맨 위 띠의 리소스 칸). */
 	getResources?(): Promise<IResourceState>;
 	setThrottle?(enabled: boolean): Promise<IResourceState>;
 	applyBulkSettings?(kind: SessionKind, settings: IDispatchSettings): Promise<number>;

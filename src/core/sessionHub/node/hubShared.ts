@@ -199,7 +199,7 @@ export interface IStoredState {
 	sessionDefaults?: ISessionDefaults;
 	contextOptimization?: IContextOptimization;
 	economy?: IEconomySettings;
-	/** 쓰로틀링 적용 (resources 모듈). */
+	/** 리소스 제한 적용 (resources 모듈). */
 	throttle?: boolean;
 	usageRouting?: Partial<IUsageRouting>;
 	folderSettings?: Partial<IFolderSettings>;

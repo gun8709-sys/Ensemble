@@ -1,4 +1,4 @@
-// 쓰로틀링: PC 리소스가 한도에 가까우면 새 차례를 붙들어 두고 순서대로 시작한다.
+// 리소스 제한: PC 리소스가 한도에 가까우면 새 차례를 붙들어 두고 순서대로 시작한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -43,7 +43,7 @@ test('종합 사용량은 가장 많이 찬 리소스이고, 튀는 값은 섞�
 	assert.equal(usage.resourceDetail(sample(1, { disk: { percent: 1, read: 1536 * 1024, write: 512 } }), 'disk'), '읽기 1.5 MB/초 · 쓰기 512 B/초');
 });
 
-test('쓰로틀링을 끄면 리소스가 차 있어도 바로 시작하고, 켜면 앞선 일이 끝난 뒤 시작한다', async t => {
+test('리소스 제한을 끄면 리소스가 차 있어도 바로 시작하고, 켜면 앞선 일이 끝난 뒤 시작한다', async t => {
 	const { core, gauge, create, session, sent, agentFor } = await open(t);
 	const [a, b, c, d] = [await create(), await create(), await create(), await create()];
 	await core.getResources();
@@ -158,7 +158,7 @@ test('사용자의 답을 기다리는 세션은 일하는 것으로 세지 않�
 	assert.equal(sent(b.id).length, 1);
 });
 
-test('기다리다 앙상블이 꺼지면 다시 켤 때 받은 지시부터 이어서 하고, 쓰로틀링 설정도 남는다', async t => {
+test('기다리다 앙상블이 꺼지면 다시 켤 때 받은 지시부터 이어서 하고, 리소스 제한 설정도 남는다', async t => {
 	const first = await open(t);
 	const { core, gauge, create, dir } = first;
 	const [a, b] = [await create(), await create()];

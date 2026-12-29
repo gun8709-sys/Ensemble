@@ -81,7 +81,7 @@ export interface IHubServices {
 	resources: {
 		/** 이 세션의 차례를 지금 시작하지 않고 순서를 기다리게 할지. 기다리게 하면 순서가 왔을 때 hub.startHeld 를 부른다. */
 		holds(runtime: IRuntime): boolean;
-		/** 지금 더 띄워도 되는 도우미 수. 쓰로틀링을 켜지 않았으면 undefined. queuedAt: 줄 선 도우미 가운데 가장 먼저 선 것의 때. */
+		/** 지금 더 띄워도 되는 도우미 수. 리소스 제한을 켜지 않았으면 undefined. queuedAt: 줄 선 도우미 가운데 가장 먼저 선 것의 때. */
 		helperRoom(queuedAt?: number): number | undefined;
 		/** 가장 많이 찬 리소스 ("GPU 92%"). */
 		reason(): string;

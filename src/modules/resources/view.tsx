@@ -1,4 +1,4 @@
-// 맨 위 띠의 PC 리소스 사용량과 자세히 보기, 설정 › 쓰로틀링.
+// 맨 위 띠의 PC 리소스 사용량과 자세히 보기, 설정 › 리소스 제한.
 
 import { Gauge, Hourglass } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
@@ -57,7 +57,7 @@ const useResources = () => useSyncExternalStore(subscribe, () => current);
 
 function ThrottleToggle() {
 	const on = useStore(state => !!state.snapshot?.throttle);
-	return <Toggle on={on} label={on ? '쓰로틀링 끄기' : '쓰로틀링 적용'} onChange={value => void attempt(hub.setThrottle(value), '쓰로틀링 설정을 바꾸지 못했습니다').then(state => state && receive(state))} />;
+	return <Toggle on={on} label={on ? '리소스 제한 끄기' : '리소스 제한 적용'} onChange={value => void attempt(hub.setThrottle(value), '리소스 제한 설정을 바꾸지 못했습니다').then(state => state && receive(state))} />;
 }
 
 // ---- 자세히 ----
@@ -92,7 +92,7 @@ function ResourceDetail() {
 			<div className="space-y-2.5">{RESOURCE_KEYS.map(row)}</div>
 			<div className="border-t border-line pt-2.5">
 				<div className="flex items-center gap-2">
-					<span className="flex-1 font-medium">쓰로틀링 적용</span>
+					<span className="flex-1 font-medium">리소스 제한 적용</span>
 					<ThrottleToggle />
 				</div>
 				<div className={cx('mt-1 text-[11px] leading-relaxed', state.waiting ? 'text-warn' : 'text-faint')}>
@@ -125,7 +125,7 @@ function ThrottleSection() {
 	const state = useResources();
 	const busiest = state?.usage && busiestResource(state.usage);
 	return (
-		<Section icon={Gauge} title="PC 리소스 · 쓰로틀링 적용" action={<ThrottleToggle />}>
+		<Section icon={Gauge} title="리소스 제한 적용" action={<ThrottleToggle />}>
 			<p className="text-[12px] text-muted">
 				CPU·GPU·메모리·디스크·네트워크 가운데 가장 많이 찬 것이 {RESOURCE_LIMIT}%에 가까워지면 새로 시작할 일을 세워 두고, 앞선 일이 끝나거나 사용량이 내려가면 하나씩 시작합니다. 이미 하고 있는 일은 멈추지 않습니다.
 			</p>

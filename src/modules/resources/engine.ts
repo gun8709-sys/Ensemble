@@ -1,4 +1,4 @@
-// PC 리소스 사용량을 재고, 쓰로틀링을 켜면 한도에 가까울 때 새 차례를 순서대로 시작하게 한다.
+// PC 리소스 사용량을 재고, 리소스 제한을 켜면 한도에 가까울 때 새 차례를 순서대로 시작하게 한다.
 // 이미 시작한 차례는 멈추지 않는다. 멈추면 하던 명령이 끊기고 대화가 어긋난다.
 
 import { busiestResource, IResourceState, IResourceUsage, resourceReason, RESOURCE_LIMIT, THROTTLE_AT, THROTTLE_UNTIL, TURN_SHARE } from '../../core/sessionHub/common/resourceUsage.js';
@@ -6,7 +6,7 @@ import { HubModule, IHubServices } from '../../core/sessionHub/node/hubModule.js
 import { IRuntime, IStoredState } from '../../core/sessionHub/node/hubShared.js';
 import { IResourceMeter, ResourceMeter } from '../../core/sessionHub/node/resourceMeter.js';
 
-/** 화면이 이만큼 묻지 않으면 그만 잰다 (쓰로틀링을 껐을 때). */
+/** 화면이 이만큼 묻지 않으면 그만 잰다 (리소스 제한을 껐을 때). */
 const WATCH_MS = 60_000;
 /** 막 시작한 차례가 사용량에 드러나기까지 걸린다고 보는 시간. */
 const WARM_MS = 20_000;

@@ -211,7 +211,7 @@ export interface ISessionHubSnapshot {
 	/** 지시를 AI 별 남은 사용량에 따라 나누는 설정. */
 	readonly contextOptimization: IContextOptimization;
 	readonly economy: IEconomySettings;
-	/** PC 리소스가 한도에 가까우면 새 일을 순서대로 시작한다 (쓰로틀링 적용). */
+	/** PC 리소스가 한도에 가까우면 새 일을 순서대로 시작한다 (리소스 제한 적용). */
 	readonly throttle: boolean;
 	readonly sessionDefaults: ISessionDefaults;
 	readonly usageRouting: IUsageRouting;
@@ -724,7 +724,7 @@ export interface ISessionHubService {
 	 * 그 기능으로 하는 중인 일이 있으면 끄지 않고 까닭을 알린다.
 	 */
 	setModule(id: string, on: boolean, together?: boolean): Promise<void>;
-	/** 지금 PC 리소스 사용량. 부르는 동안만 재고, 부르지 않으면 멈춘다 (쓰로틀링을 켜면 늘 잰다). */
+	/** 지금 PC 리소스 사용량. 부르는 동안만 재고, 부르지 않으면 멈춘다 (리소스 제한을 켜면 늘 잰다). */
 	getResources(): Promise<IResourceState>;
 	setThrottle(enabled: boolean): Promise<IResourceState>;
 
